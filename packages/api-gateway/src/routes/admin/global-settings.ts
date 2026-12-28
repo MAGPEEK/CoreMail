@@ -151,6 +151,14 @@ export function definedOnly<T extends Record<string, unknown>>(o: T): { [K in ke
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as { [K in keyof T]?: Exclude<T[K], undefined> };
 }
 
+/**
+ * Only the columns that differ from the row that was read: sending an unchanged value
+ * must not undo a change another admin saves at the same moment.
+ */
+function changedOnly(row: object | null, data: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(data).filter(([k, v]) => (row as Record<string, unknown> | null)?.[k] !== v));
+}
+
 /** 10.5: the MFA policy fields of the security section (audited as `settings.mfa-policy.update`). */
 export const MFA_POLICY_FIELDS = [
   'requireMfaForAdmins', 'requireMfaForAllUsers', 'mfaEnforcementGraceDays', 'mfaEnforcementBlocksPrimaryPassword',
@@ -284,7 +292,7 @@ adminGlobalSettingsRouter.put('/security', async (req: Request, res: Response) =
   const nextPolicy = legacySwitchesToPolicy(beforePolicy, parsed.data);
   if (mfaSettingsWeakened(beforePolicy, { ...beforePolicy, ...nextPolicy }) && refuseWithoutFactor(req, res)) return;
   const policyData = mfaPolicyWriteData(beforePolicy, nextPolicy, now);
-  const data = { ...definedOnly(parsed.data), ...policyData, ...(mfa.since ? { mfaEnforcementSince: mfa.since } : {}) };
+  const data = changedOnly(before, { ...definedOnly(parsed.data), ...policyData, ...(mfa.since ? { mfaEnforcementSince: mfa.since } : {}) });
 
   const cfg = await prisma.serverSettings.upsert({
     where:  { id: 'singleton' },
@@ -442,7 +450,7 @@ adminGlobalSettingsRouter.put('/mfa-policy', async (req: Request, res: Response)
   for (const k of POLICY_KEYS) {
     if (next[k] !== undefined && next[k] !== before[k]) changes[k] = { from: String(before[k]), to: String(next[k]) };
   }
-  const data = mfaPolicyWriteData(before, next, new Date());
+  const data = changedOnly(row, mfaPolicyWriteData(before, next, new Date()));
   const cfg = await prisma.serverSettings.upsert({
     where: { id: 'singleton' },
     create: { id: 'singleton', ...data },

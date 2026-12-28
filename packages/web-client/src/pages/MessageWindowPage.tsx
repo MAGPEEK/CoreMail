@@ -27,10 +27,12 @@ import { mailboxKey, parseMailboxKey } from '../lib/mailboxContext.js';
 import { mailPath } from '../lib/mailLinks.js';
 import { handOffMessage, isMessageId, messageWindowMailbox, type HandOffMode } from '../lib/messageWindow.js';
 import { useT } from '../i18n/useT.js';
+import { useActivityShare } from '../hooks/useInactivityLogout.js';
 
 const BTN = 'btn min-h-11 md:min-h-9';
 
 export function MessageWindowPage() {
+  useActivityShare();
   const t = useT();
   const qc = useQueryClient();
   const { messageId = '' } = useParams<{ messageId: string }>();

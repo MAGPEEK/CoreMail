@@ -70,6 +70,9 @@ const STRENGTH: Record<MfaLevel, number> = { off: 0, optional: 1, required: 2 };
 export function weakensPolicy(saved: MfaPolicyForm, form: MfaPolicyForm): boolean {
   return STRENGTH[form.users] < STRENGTH[saved.users]
     || (saved.admins === 'required' && form.admins !== 'required')
+    // the admin rule replaces the users rule: admins get a new grace period and lose the mail-password block
+    || (saved.users === 'required' && saved.admins !== 'required' && form.admins === 'required'
+      && (saved.blocksPrimaryPassword || form.adminGraceDays > 0))
     || (saved.blocksPrimaryPassword && !form.blocksPrimaryPassword)
     || (['graceDays', 'adminGraceDays', 'rememberDays', 'rememberDaysAdmins'] as const).some((k) => form[k] > saved[k]);
 }

@@ -25,6 +25,7 @@ import {
   RESET_TOKEN_TTL,
   RECOVERY_CONFIRM_TTL,
   getRecoveryEmailState,
+  isHostedAddress,
   type ResetChannel,
 } from '@coremail/storage/auth';
 import { createLogger } from '@coremail/core';
@@ -36,6 +37,8 @@ const log = createLogger('api:password-reset');
 export const RESET_RATE_LIMIT = 3;
 const RESET_RATE_WINDOW = 3600;
 const RESET_RATE_PREFIX = 'pwreset:rate:';
+/** At once, after 1 and after 6 minutes; the next try would deliver an expired link (RESET_TOKEN_TTL). */
+const RESET_LINK_ATTEMPTS = 3;
 
 export interface ResetMail { to: string; subject: string; text: string; html: string }
 type ResetMailer = (m: ResetMail) => Promise<void>;
@@ -70,7 +73,9 @@ async function mailContext(): Promise<MailContext> {
 }
 
 /** Queues one mail to an external address (the submission port accepts nothing without a sign-in). */
-async function sendExternal(ctx: MailContext, m: ResetMail): Promise<void> {
+async function sendExternal(ctx: MailContext, m: ResetMail, attempts?: number): Promise<void> {
+  // the domain of a confirmed address may have moved to this server since: never deliver to whoever holds it now
+  if (await isHostedAddress(m.to)) { log.warn('Mail to a recovery address dropped: its domain is hosted on this server'); return; }
   if (mailerOverride) { await mailerOverride(m); return; }
   const raw = await buildCrlfMime({
     from: { name: ctx.orgName, address: ctx.fromAddr }, to: m.to, subject: m.subject, text: m.text, html: m.html,
@@ -82,7 +87,7 @@ async function sendExternal(ctx: MailContext, m: ResetMail): Promise<void> {
     from: ctx.fromAddr,
     to: [m.to],
     rawMessage: raw.toString('base64'),
-  }, await getOutboundJobOptions());
+  }, { ...await getOutboundJobOptions(), ...(attempts ? { attempts } : {}) });
 }
 
 function button(url: string, label: string): string {
@@ -176,7 +181,7 @@ export async function requestPasswordReset(emailRaw: string, ip: string, userAge
 async function deliverResetLink(ctx: MailContext, userId: string, email: string, c: ResetChannel, url: string): Promise<void> {
   try {
     if (c.kind === 'recovery') {
-      await sendExternal(ctx, resetMail(ctx, c.address, url, true));
+      await sendExternal(ctx, resetMail(ctx, c.address, url, true), RESET_LINK_ATTEMPTS);
     } else {
       const m = resetMail(ctx, email, url, false);
       await notifySecurityEvent({ userId, subject: m.subject, bodyText: m.text, bodyHtml: m.html });

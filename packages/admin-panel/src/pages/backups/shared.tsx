@@ -67,8 +67,9 @@ export function useJobs(enabled = true) {
   });
 }
 
-/** Dry run of the keep rules of a schedule. */
-const previewOf = (id: string, change: object) => api.post<RetentionPreview>(`/admin/backups/schedules/${id}/retention-preview`, change);
+/** Dry run of the keep rules of a schedule; `nextRunAt`: judged after a run at that time instead of the scheduled one. */
+const previewOf = (id: string, change: object, nextRunAt?: string | null) =>
+  api.post<RetentionPreview>(`/admin/backups/schedules/${id}/retention-preview${nextRunAt ? `?nextRunAt=${encodeURIComponent(nextRunAt)}` : ''}`, change);
 
 export function useRetentionPreview(id: string, rules: KeepRules | null) {
   return useQuery<RetentionPreview>({
@@ -82,7 +83,9 @@ export function useConfirmExpiry(): (id: string, change: object) => Promise<bool
   const fmt = useFmt();
   const confirm = useConfirm();
   return async (id, change) => {
-    const [after, before] = await Promise.all([previewOf(id, change), previewOf(id, {})]);
+    const after = await previewOf(id, change);
+    // both judged at the same moment: a changed time alone is no loss by the change
+    const before = await previewOf(id, {}, after.nextRunAt);
     const { runs, archives, bytes } = newlyExpiring(after, before);
     return archives === 0 || confirm({
       title: t('bkp_rules_confirm_title'), confirmLabel: t('bkp_rules_confirm_ok'), message: fill(t('bkp_rules_confirm'), { runs, archives, size: fmt.bytes(bytes) }),

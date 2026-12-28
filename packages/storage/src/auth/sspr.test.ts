@@ -89,6 +89,10 @@ test('plan: own mailbox is skipped while a delegate or a folder read grant exist
   const rec = await auth.planPasswordReset('alice@example.com', ON);
   assert.ok(rec.ok);
   assert.deepEqual(rec.channels, [{ kind: 'recovery', address: 'alice@private.example.net' }]);
+
+  // the domain moved to this server since: the mailbox may belong to somebody else
+  await db.domain.create({ data: { name: 'private.example.net', active: true } });
+  assert.deepEqual(await auth.planPasswordReset('alice@example.com', ON), { ok: false, reason: 'no_channel', userId: uid });
 });
 
 test('plan: own mailbox is skipped while an app password or a live ActiveSync device exists', async () => {

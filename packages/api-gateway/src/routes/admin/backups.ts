@@ -318,7 +318,8 @@ adminBackupsRouter.post('/settings/storage/detect', async (req: Request, res: Re
 // Dry run of the keep rules of a schedule
 adminBackupsRouter.post('/schedules/:id/retention-preview', async (req: Request, res: Response) => {
   const { id } = req.params as { id: string };
-  await forward(req, res, 'POST', `/backup/admin/schedules/${encodeURIComponent(id)}/retention-preview`, JSON.stringify(req.body ?? {}));
+  const next = typeof req.query['nextRunAt'] === 'string' ? `?nextRunAt=${encodeURIComponent(req.query['nextRunAt'])}` : '';
+  await forward(req, res, 'POST', `/backup/admin/schedules/${encodeURIComponent(id)}/retention-preview${next}`, JSON.stringify(req.body ?? {}));
 });
 
 // GET /api/v1/admin/backups/list — S3 backup objects

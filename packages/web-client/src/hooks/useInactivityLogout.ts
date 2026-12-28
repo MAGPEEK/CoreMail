@@ -12,8 +12,7 @@
 
 import { useEffect, useRef } from 'react';
 import toast from 'react-hot-toast';
-import { useAuthStore } from '../store/auth.js';
-import { logoutSession } from '../api/client.js';
+import { api, logoutSession } from '../api/client.js';
 import { logoutWithDraftFlush } from '../lib/compose-flush.js';
 import { translate } from '../i18n/useT.js';
 import { ACTIVITY_WRITE_MS, LAST_ACTIVITY_KEY, idleRemainingMs } from '../lib/inactivity.js';
@@ -30,6 +29,44 @@ function writeShared(now: number): void {
   try { localStorage.setItem(LAST_ACTIVITY_KEY, String(now)); } catch { /* see readShared */ }
 }
 
+/** Minutes of the global setting; null = not known right now. */
+async function globalMinutes(): Promise<number | null> {
+  const r = await fetch('/api/v1/admin/settings/public').catch(() => null);
+  return r?.ok ? ((await r.json()) as { inactivityTimeoutMinutes?: number }).inactivityTimeoutMinutes ?? 0 : null;
+}
+
+/** The personal setting, else the global one; null = not known right now (keep the limit in use). */
+async function loadMinutes(known: boolean): Promise<number | null> {
+  try {
+    // through the API client: the access token of an idle tab may have expired
+    const p = await api.get<{ inactivityTimeoutMinutes: number | null; inactivityTimeoutMinutesGlobal: number }>('/user/preferences');
+    return p.inactivityTimeoutMinutes ?? p.inactivityTimeoutMinutesGlobal;
+  } catch {
+    return known ? null : globalMinutes();
+  }
+}
+
+/** The setting must not keep an idle session open because the server does not answer. */
+const LIMIT_TIMEOUT_MS = 5_000;
+
+const EVENTS = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll'] as const;
+
+/** For windows without the app frame (a draft or a mail of its own): input there counts for the tabs, too. */
+export function useActivityShare() {
+  useEffect(() => {
+    let last = 0;
+    const mark = () => {
+      const now = Date.now();
+      if (Math.abs(now - last) < ACTIVITY_WRITE_MS) return;
+      last = now;
+      writeShared(now);
+    };
+    mark();
+    EVENTS.forEach((e) => window.addEventListener(e, mark, { passive: true }));
+    return () => EVENTS.forEach((e) => window.removeEventListener(e, mark));
+  }, []);
+}
+
 export function useInactivityLogout() {
   const timeoutRef    = useRef<ReturnType<typeof setTimeout> | null>(null);
   const warnTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -37,39 +74,25 @@ export function useInactivityLogout() {
   const limitMsRef     = useRef<number>(0); // 0 = disabled
   const lastInputRef   = useRef<number>(Date.now()); // opening the page counts as input
   const lastWriteRef   = useRef<number>(0);
+  const knownRef       = useRef(false); // the limit was read once
+  const checkingRef    = useRef(false); // deciding, or already signing out
+  const aliveRef       = useRef(true);
 
   useEffect(() => {
-    // 1. Load global setting
-    // 2. Load personal user setting (overrides global if set)
-    void Promise.all([
-      fetch('/api/v1/admin/settings/public')
-        .then((r) => r.ok ? r.json() as Promise<{ inactivityTimeoutMinutes?: number }> : null)
-        .catch(() => null),
-      fetch('/api/v1/user/preferences', {
-        headers: { Authorization: `Bearer ${useAuthStore.getState().accessToken ?? ''}` },
-      })
-        .then((r) => r.ok ? r.json() as Promise<{ inactivityTimeoutMinutes: number | null; inactivityTimeoutMinutesGlobal: number }> : null)
-        .catch(() => null),
-    ]).then(([globalCfg, userPrefs]) => {
-      let minutes: number;
-      if (userPrefs?.inactivityTimeoutMinutes !== null && userPrefs?.inactivityTimeoutMinutes !== undefined) {
-        // The user's personal setting takes precedence
-        minutes = userPrefs.inactivityTimeoutMinutes;
-      } else {
-        // Global fallback
-        minutes = globalCfg?.inactivityTimeoutMinutes ?? userPrefs?.inactivityTimeoutMinutesGlobal ?? 0;
-      }
-      limitMsRef.current = minutes > 0 ? minutes * 60_000 : 0;
-      if (limitMsRef.current > 0) scheduleLogout();
-    });
+    aliveRef.current = true;
+    void refreshLimit().then(() => { if (aliveRef.current) scheduleLogout(remaining()); });
+    return () => { aliveRef.current = false; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
     const reset = () => {
+      if (checkingRef.current) return;
+      // the time ran out while the timers slept (standby): this input comes too late
+      if (limitMsRef.current > 0 && remaining() <= 0) { check(); return; }
       const now = Date.now();
       lastInputRef.current = now;
-      if (now - lastWriteRef.current >= ACTIVITY_WRITE_MS) {
+      if (Math.abs(now - lastWriteRef.current) >= ACTIVITY_WRITE_MS) {
         lastWriteRef.current = now;
         writeShared(now);
       }
@@ -79,12 +102,11 @@ export function useInactivityLogout() {
     };
     reset();
 
-    const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll'] as const;
-    events.forEach((e) => window.addEventListener(e, reset, { passive: true }));
+    EVENTS.forEach((e) => window.addEventListener(e, reset, { passive: true }));
     document.addEventListener('visibilitychange', reset);
 
     return () => {
-      events.forEach((e) => window.removeEventListener(e, reset));
+      EVENTS.forEach((e) => window.removeEventListener(e, reset));
       document.removeEventListener('visibilitychange', reset);
       clearTimeouts();
     };
@@ -101,7 +123,38 @@ export function useInactivityLogout() {
     warnToastId.current = null;
   }
 
-  const remaining = () => idleRemainingMs(lastInputRef.current, readShared(), limitMsRef.current, Date.now());
+  function remaining(): number {
+    const now = Date.now();
+    // the clock was set back: count from now on, else nobody is signed out until it has caught up
+    lastInputRef.current = Math.min(lastInputRef.current, now);
+    if (Number(readShared()) > now) writeShared(now);
+    return idleRemainingMs(lastInputRef.current, readShared(), limitMsRef.current, now);
+  }
+
+  /** Reads the limit again: it may have changed since this tab was opened. */
+  async function refreshLimit(): Promise<void> {
+    const minutes = await Promise.race([
+      loadMinutes(knownRef.current).catch(() => null),
+      new Promise<null>((resolve) => { setTimeout(() => resolve(null), LIMIT_TIMEOUT_MS); }),
+    ]);
+    if (minutes === null) return;
+    knownRef.current = true;
+    limitMsRef.current = minutes > 0 ? minutes * 60_000 : 0;
+  }
+
+  /** The time is up as far as this tab knows: sign out, unless the limit or another tab says otherwise. */
+  function check() {
+    if (checkingRef.current) return;
+    checkingRef.current = true;
+    void refreshLimit().then(() => {
+      if (!aliveRef.current) return;
+      dismissWarning();
+      const left = remaining();
+      if (limitMsRef.current > 0 && left <= SLACK_MS) { signOut(); return; }
+      checkingRef.current = false;
+      scheduleLogout(left);
+    });
+  }
 
   function scheduleLogout(left = limitMsRef.current) {
     clearTimeouts();
@@ -111,29 +164,33 @@ export function useInactivityLogout() {
     // Advance warning (only if timeout is long enough)
     if (limit > WARN_BEFORE_MS * 2) {
       warnTimeoutRef.current = setTimeout(() => {
-        // another tab was used meanwhile
-        const now = remaining();
-        if (now > WARN_BEFORE_MS + SLACK_MS) { scheduleLogout(now); return; }
-        // the text says "one minute" = WARN_BEFORE_MS
-        warnToastId.current = toast(
-          translate('inactivity_warning'),
-          { duration: WARN_BEFORE_MS, style: { maxWidth: 400 } },
-        );
+        void refreshLimit().then(() => {
+          if (!aliveRef.current || checkingRef.current) return;
+          // another tab was used or the limit was changed meanwhile
+          const now = remaining();
+          if (limitMsRef.current === 0 || now > WARN_BEFORE_MS + SLACK_MS) { scheduleLogout(now); return; }
+          // the text says "one minute" = WARN_BEFORE_MS
+          dismissWarning();
+          warnToastId.current = toast(
+            translate('inactivity_warning'),
+            { duration: WARN_BEFORE_MS, style: { maxWidth: 400 } },
+          );
+        });
       }, Math.max(0, left - WARN_BEFORE_MS));
     }
 
     // Actual logout
-    timeoutRef.current = setTimeout(() => {
-      dismissWarning();
-      const now = remaining();
-      if (now > SLACK_MS) { scheduleLogout(now); return; }
-      toast(translate('inactivity_logged_out'), { duration: 5000 });
-      // Revoke the refresh token server-side, then clear local state
-      // 8.1: open compose drafts are saved first (max 3 s); the page reload below
-      // drops all cached data
-      void logoutWithDraftFlush({ logout: logoutSession, clearCache: () => undefined }).finally(() => {
-        setTimeout(() => { window.location.href = '/login'; }, 800);
-      });
-    }, left);
+    timeoutRef.current = setTimeout(check, Math.max(0, left));
+  }
+
+  function signOut() {
+    clearTimeouts();
+    toast(translate('inactivity_logged_out'), { duration: 5000 });
+    // Revoke the refresh token server-side, then clear local state
+    // 8.1: open compose drafts are saved first (max 3 s); the page reload below
+    // drops all cached data
+    void logoutWithDraftFlush({ logout: logoutSession, clearCache: () => undefined }).finally(() => {
+      setTimeout(() => { window.location.href = '/login'; }, 800);
+    });
   }
 }

@@ -22,6 +22,7 @@ import { hasPendingChanges } from '../lib/composeRules.js';
 import { tabTitle } from '../lib/composeTabs.js';
 import { mailboxKey, parseMailboxKey, type MailboxRef } from '../lib/mailboxContext.js';
 import { useT } from '../i18n/useT.js';
+import { useActivityShare } from '../hooks/useInactivityLogout.js';
 
 type Done = 'saved' | 'sending' | null;
 
@@ -68,6 +69,7 @@ function useDraftWindowIdentity(openedId: string, currentId: string | null | und
 }
 
 export function ComposePopoutPage() {
+  useActivityShare();
   const t = useT();
   const { draftId = '' } = useParams<{ draftId: string }>();
   const { search } = useLocation();

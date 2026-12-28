@@ -202,6 +202,9 @@ export function weakensMfaPolicy(before: MfaPolicyLevel, after: MfaPolicyLevel):
 export function mfaSettingsWeakened(before: MfaPolicySettings, after: MfaPolicySettings): boolean {
   return weakensMfaPolicy(before.users, after.users)
     || (before.admins === 'required' && after.admins !== 'required')
+    // the admin rule replaces the users rule for admins: a new grace period, and the mail-password block no longer applies to them
+    || (before.users === 'required' && before.admins !== 'required' && after.admins === 'required'
+      && (before.blocksPrimaryPassword || after.adminGraceDays > 0))
     || (before.blocksPrimaryPassword && !after.blocksPrimaryPassword)
     || (['graceDays', 'adminGraceDays', 'rememberDays', 'rememberDaysAdmins'] as const).some((k) => after[k] > before[k]);
 }

@@ -158,6 +158,7 @@ test('12.6: external mails go through the outbound queue, from the primary hoste
     await db.domain.create({ data: { name: 'other.example', primary: false, active: true } });
     await db.domain.create({ data: { name: 'example.com', primary: true, active: true } });
     await lib.sendRecoveryConfirmation('alice@private.example.net', 'ab'.repeat(32), 'alice@example.com');
+    await lib.sendRecoveryConfirmation('alice@other.example', 'ab'.repeat(32), 'alice@example.com'); // hosted here: dropped
   } finally {
     lib.setResetMailer(capture);
     delete (globalThis as Record<string, unknown>)['__outboundQueue'];

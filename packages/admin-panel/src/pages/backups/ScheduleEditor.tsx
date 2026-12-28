@@ -3,7 +3,7 @@ import { Info, X } from 'lucide-react';
 import { api } from '../../api/client.js';
 import { Modal } from '../../components/Modal.js';
 import { useT } from '../../i18n/useT.js';
-import { browserZone, cadenceCron, fill, parseCadence, scheduleTime, suggestSchedule, copyScheduleBody, copyTaken, KEEP_FIELDS, type Cadence, type Suggestion, type SuggestionKind } from '../../lib/backupOverview.js';
+import { browserZone, cadenceCron, fill, parseCadence, scheduleTime, suggestSchedule, copyScheduleBody, copyTaken, type Cadence, type Suggestion, type SuggestionKind } from '../../lib/backupOverview.js';
 import { formatLabel, scheduleFormat } from '../../lib/backupRestore.js';
 import { WEEKDAYS, WEEK_ORDER } from './ScheduleRow.js';
 import { Notice, useBackupUsers, useBackupWrite, useConfirmExpiry, useFmt, useSchedules, useStorageRoom, type BackupSchedule } from './shared.js';
@@ -70,7 +70,7 @@ export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
   const cron = freq === 'custom' ? customCron.trim() : cadenceCron({ kind: freq, minute: freq === 'hourly' ? minute : timeMinute, hour, weekdays, day });
   const missing = !name.trim() ? 'bkp_err_name' : freq === 'weekly' && !weekdays.length ? 'bsc_err_days' : !cron ? 'bkp_err_cron' : freq !== 'custom' && freq !== 'hourly' && !time ? 'bsc_err_time' : scope === 'user' && !targetUserId ? 'bkp_err_mailbox' : null;
 
-  // retention: an existing schedule sends its stored values back unchanged (the tab "Aufbewahrung" sets them);
+  // retention: an existing schedule keeps it, it is not sent (the tab "Aufbewahrung" sets it, maybe right now);
   // a new one without a used suggestion gets the server's default
   const save = useBackupWrite(async (_: void) => {
     if (copy) {
@@ -86,8 +86,7 @@ export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
     if (initial) {
       // the days, weeks and months of the keep rules follow the zone
       if ((initial.timeZone ?? null) !== timeZone && !(await confirmExpiry(initial.id, { cron, timeZone }))) return false;
-      const stored = Object.fromEntries((['retentionDays', ...KEEP_FIELDS] as const).map((k) => [k, initial[k]]));
-      await api.put(`/admin/backups/schedules/${initial.id}`, { ...body, ...stored });
+      await api.put(`/admin/backups/schedules/${initial.id}`, body);
       return null;
     }
     const retention = applied && applied.kind === scope ? { retentionDays: applied.retentionDays, ...applied.keep } : {};

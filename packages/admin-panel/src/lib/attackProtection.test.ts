@@ -84,6 +84,8 @@ test('unlockRow: lifts the block entry and the lock, also a lock that is not lis
   assert.deepEqual((await run(merge([], [rule('203.0.113.0/24')])[0]!)).calls, ['rule id-203.0.113.0/24']);
   assert.deepEqual((await run(merge([], [], [lock('account', 'hash-a')])[0]!)).calls, ['account hash-a']);
 
+  assert.deepEqual((await run(merge([], [rule('203.0.113.0/24', { coveredBy: ['203.0.0.0/16'] })])[0]!)).problem, { key: 'atk_unlock_covered', by: '203.0.0.0/16' });
+
   // one of the two fails: the other is still lifted and the rest is named
   const ruleLeft = await run(both, { removeRule: fail(500) });
   assert.equal(ruleLeft.calls.length, 2);

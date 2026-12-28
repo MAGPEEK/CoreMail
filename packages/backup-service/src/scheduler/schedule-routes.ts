@@ -140,7 +140,9 @@ export function registerScheduleRoutes(app: Express, requireAdmin: RequestHandle
     const parsed = parseScheduleInput(req.body, current as unknown as ScheduleData);
     if (!parsed.ok) { sendInvalid(res, parsed); return; }
     const s = { ...current, ...parsed.data };
-    res.json(await previewExpiry(id, s, new Date(), { next: cronTimes(s.cron, s.timeZone)?.next }));
+    const asked = new Date(String(req.query['nextRunAt'] ?? ''));
+    const next = Number.isNaN(asked.getTime()) ? cronTimes(s.cron, s.timeZone)?.next : asked;
+    res.json(await previewExpiry(id, s, new Date(), { next, kind: s }));
   });
 
   // DELETE /backup/admin/schedules/:id

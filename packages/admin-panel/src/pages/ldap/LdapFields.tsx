@@ -7,6 +7,7 @@ import type { TranslationKey } from '../../i18n/translations.js';
 import { fill } from '../../lib/backupOverview.js';
 import {
   intervalLabel, intervalOptions, passwordNeeded, withEncryption, type Encryption, type LdapConfig, type LdapForm, type LoginName,
+  isLoopbackHost,
 } from '../../lib/ldap.js';
 
 const ENCRYPTIONS: Record<Encryption, TranslationKey> = { ldaps: 'ldp_enc_ldaps', starttls: 'ldp_enc_starttls', none: 'ldp_enc_none' };
@@ -75,8 +76,8 @@ export function LdapFields({ stored, domains, form, onChange, invalid, testEmail
   );
   const required = (k: keyof LdapForm) => invalid.has(k) && t('ldp_required');
   const askPassword = passwordNeeded(stored, form);
-  // an unencrypted connection is only offered where one is stored
-  const encryptions: Encryption[] = stored && !stored.ssl && !stored.startTls ? ['ldaps', 'starttls', 'none'] : ['ldaps', 'starttls'];
+  // an unencrypted connection is only offered where one is stored or chosen, and for a directory on this machine
+  const encryptions: Encryption[] = (stored && !stored.ssl && !stored.startTls) || form.encryption === 'none' || isLoopbackHost(form.host) ? ['ldaps', 'starttls', 'none'] : ['ldaps', 'starttls'];
 
   return (
     <>
@@ -90,7 +91,7 @@ export function LdapFields({ stored, domains, form, onChange, invalid, testEmail
           </Field>
         )}
         <Field label={t('ldp_host')} error={required('host')}>{text('host', 'dc.example.com')}</Field>
-        <Field label={t('ldp_encryption')} warning={form.encryption === 'none' && t(stored?.transportRefused ? 'ldp_enc_refused' : 'ldp_enc_warning')}>
+        <Field label={t('ldp_encryption')} warning={form.encryption === 'none' && !isLoopbackHost(form.host) && t(stored?.transportRefused ? 'ldp_enc_refused' : 'ldp_enc_warning')}>
           <select className="input" value={form.encryption} onChange={(e) => onChange(withEncryption(form, e.target.value as Encryption))}>
             {encryptions.map((m) => <option key={m} value={m}>{t(ENCRYPTIONS[m])}</option>)}
           </select>

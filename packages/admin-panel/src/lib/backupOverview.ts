@@ -92,6 +92,7 @@ export interface RetentionPreview {
     archives: number; sizeBytes: number; expiringArchives: number; expiringBytes: number;
   }>;
   expiring: { runs: number; archives: number; bytes: number };
+  nextRunAt?: string | null;
   lastRunBytes: number | null;
   /** Incremental schedules: size of the store and what a day adds (null = not measured yet). */
   growth: { storeBytes: number | null; dailyBytes: number | null } | null;

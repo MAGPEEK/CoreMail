@@ -83,7 +83,8 @@ A change that protects less than before is refused with `403 MFA_NOT_VERIFIED` u
 session (or the session an MCP token was created with) was verified with a second factor — the same
 rule as for exceptions. Without it an administrator without a factor could switch the requirement
 off during the own grace period. "Less" is any single one of: a lower level for users, admins from
-*Pflicht* to *Wie Benutzer*, a longer grace period, a longer "Gerät merken", lifting the block of the
+*Pflicht* to *Wie Benutzer*, admins to *Pflicht* while all users already are (they would get a new
+grace period and lose the block of the main password), a longer grace period, a longer "Gerät merken", lifting the block of the
 main password in mail programs — also when another setting gets stricter in the same save, and also
 for a value that has no effect yet (storage `mfaSettingsWeakened()`). It applies to
 `PUT /settings/mfa-policy` and to the MFA fields of `PUT /settings/security`; nothing of a refused

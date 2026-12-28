@@ -211,6 +211,11 @@ test('release names the block entries that still cover the address, not expired,
   add('BLOCK', '192.0.0.0/16', new Date(Date.now() - 1000));
   add('BLOCK', '2001:db8:1:2::5/128');
   assert.deepEqual(await release('192.0.2.10'), ['192.0.2.0/24']);
+  add('BLOCK', '192.0.2.128/25');
+  const listed = (await call('GET', '/rules', 'VIEW_ONLY_ORG')).json['block'] as Row[];
+  assert.deepEqual(Object.fromEntries(listed.map((r) => [r['cidr'], r['coveredBy']])),
+    { '192.0.2.0/24': [], '192.0.0.0/16': [], '2001:db8:1:2::5/128': [], '192.0.2.128/25': ['192.0.2.0/24'] }, 'active wider entries only');
+  rules.pop();
   assert.deepEqual(await release('198.51.100.1'), []);
   assert.deepEqual(await release('2001:db8:1:2::/64'), []);
   assert.deepEqual(await release('2001:db8:1:2::5'), ['2001:db8:1:2::5/128']);

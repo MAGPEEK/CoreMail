@@ -11,6 +11,6 @@ export const ACTIVITY_WRITE_MS = 5_000;
 export function idleRemainingMs(own: number, shared: string | null, limitMs: number, now: number): number {
   const other = Number(shared);
   // a time in the future (changed clock) counts as "now", else nobody would ever be signed out
-  const last = Math.max(own, Number.isFinite(other) ? Math.min(other, now) : 0);
+  const last = Math.max(Math.min(own, now), Number.isFinite(other) ? Math.min(other, now) : 0);
   return last + limitMs - now;
 }

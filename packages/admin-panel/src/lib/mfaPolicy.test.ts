@@ -49,6 +49,9 @@ test('weakensPolicy: any single weaker setting counts, stricter or equal ones do
   ];
   for (const w of weaker) assert.equal(weakensPolicy(strict, { ...strict, ...w }), true, JSON.stringify(w));
   assert.equal(weakensPolicy(strict, strict), false);
+  const usersOnly: MfaPolicyForm = { ...FORM, users: 'required' };
+  assert.equal(weakensPolicy(usersOnly, { ...usersOnly, admins: 'required' }), true, 'admins get a new grace period');
+  assert.equal(weakensPolicy(usersOnly, { ...usersOnly, admins: 'required', adminGraceDays: 0 }), false);
   assert.equal(weakensPolicy(FORM, { ...strict, graceDays: 0, adminGraceDays: 0, rememberDays: 0, rememberDaysAdmins: 0 }), false);
 });
 

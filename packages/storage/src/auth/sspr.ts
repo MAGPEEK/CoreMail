@@ -23,6 +23,7 @@
 import { prisma } from '../prisma/index.js';
 import { getAuthFactors } from './factors.js';
 import type { AuthFactors } from '../auth-factors.js';
+import { isHostedAddress } from './recovery-email.js';
 
 export interface SsprPolicy {
   /** Master switch (ServerSettings.selfServicePasswordReset). */
@@ -185,7 +186,8 @@ export async function planPasswordReset(email: string, policy: SsprPolicy): Prom
   const channels: ResetChannel[] = [];
   if (policy.recoveryEmail) {
     const rec = await prisma.recoveryEmail.findUnique({ where: { userId: id }, select: { address: true, verifiedAt: true } });
-    if (rec?.address && rec.verifiedAt) channels.push({ kind: 'recovery', address: rec.address });
+    // its domain may have moved to this server since: then somebody else can hold that mailbox
+    if (rec?.address && rec.verifiedAt && !(await isHostedAddress(rec.address))) channels.push({ kind: 'recovery', address: rec.address });
   }
   if (policy.ownMailbox) {
     const hasMailbox = (await prisma.mailbox.count({ where: { userId: id } })) > 0;

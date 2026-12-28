@@ -244,7 +244,7 @@ function RateLimitDialog({ settings, onClose }: { settings: GlobalSettings; onCl
         <p className="text-xs text-fg-muted">{switchNote ?? (enabled ? null : t('gst_rate_off_hint'))}</p>
       </div>
       {showFields && RATE_FIELDS.map(([k, label, unit, min, max]) => (
-        <NumberRow key={k} label={t(label)} unit={t(unit)} value={envNote(k) ? '' : text[k]} onChange={(v) => setText({ ...text, [k]: v })} disabled={!!envNote(k)}
+        <NumberRow key={k} label={t(label)} unit={t(unit === 'gst_minutes' && text[k].trim() === '1' ? 'gst_minutes_one' : unit)} value={envNote(k) ? '' : text[k]} onChange={(v) => setText({ ...text, [k]: v })} disabled={!!envNote(k)}
           note={envNote(k) ?? (k === 'apiRateLimitPerIp' ? t('gst_rate_ip_hint') : undefined)}
           error={parseWhole(text[k], min, max) === null ? fill(t('gst_number_invalid'), { min, max }) : null} />
       ))}

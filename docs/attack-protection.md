@@ -306,7 +306,7 @@ see [rbac.md](rbac.md).
 |---|---|---|
 | `GET /locks` | locked IPs and accounts (scope, id, e-mail, protocol, failures, strikes, remaining time, locks in 7 days, `country` since 10.14.0; IP locks: `exempt` = an exception covers it, since 12.6.0); 503 without Redis | — |
 | `POST /locks/release` `{scope: ip\|account, id, resetStrikes?}` | deletes lock + failure counter + info (+ backoff level and repeat counter with `resetStrikes`); `id` = IP (an IPv6 address or its `/64`), account hash or e-mail. The answer's `stillBlockedBy` (12.6.0) lists the block list entries that still cover the address | `security.lock.release` |
-| `GET /rules` | block list + exceptions (single-address entries with `country` since 10.14.0), the caller's IP (`callerVerdict`, `callerPrivate`), the env exemptions; block entries with `exempt` since 12.6.0 | — |
+| `GET /rules` | block list + exceptions (single-address entries with `country` since 10.14.0), the caller's IP (`callerVerdict`, `callerPrivate`), the env exemptions; block entries with `exempt` and `coveredBy` (other active entries that hold all of it) since 12.6.0 | — |
 | `POST /rules` `{kind, cidr, note?, expiresInDays?, confirmOwnIp?}` | add an entry (validation above; an expired entry of the same range is replaced) | `security.ip-rule.create` |
 | `DELETE /rules/:id` | remove an entry | `security.ip-rule.delete` |
 | `GET /settings`, `PUT /settings` | notifications + repeat offenders (+ the effective recipient; 12.6.0: `lockLimits` = failures and window per IP and account in effect, `autoBlockSteps` in days with 0 = permanent, `repeatWindowDays`, `failureWindowSec`) | `security.protection.settings.update` |

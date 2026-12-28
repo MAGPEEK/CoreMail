@@ -83,6 +83,8 @@ export function Modal({
   return (
     <div
       className={`${overlayClassName} ${layout === 'dialog' ? 'overflow-y-auto' : ''}`}
+      // a parent with space-y-* would push the backdrop down
+      style={{ margin: 0 }}
       onMouseDown={(e) => {
         if (e.target !== e.currentTarget) return;
         // a backdrop click that does not close must not move focus out of the dialog either

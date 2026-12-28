@@ -67,13 +67,13 @@ export class StorePlaceUnknownError extends Error {
 
 const JOB_SELECT = {
   id: true, userId: true, scope: true, status: true, createdAt: true, downloadUrl: true, sizeBytes: true,
-  errorClass: true, progressMeta: true, parentJobId: true, scheduleId: true, pinnedAt: true, keepReasons: true, expiresAt: true,
+  errorClass: true, progressMeta: true, parentJobId: true, scheduleId: true, pinnedAt: true, keepReasons: true, expiresAt: true, durationMs: true,
 } as const;
 
 export interface JobRow {
   id: string; userId: string | null; scope: string; status: string; createdAt: Date; downloadUrl: string | null;
   sizeBytes: bigint | null; errorClass: string | null; progressMeta: unknown; parentJobId: string | null; scheduleId: string | null;
-  pinnedAt: Date | null; keepReasons: string[]; expiresAt: Date | null;
+  pinnedAt: Date | null; keepReasons: string[]; expiresAt: Date | null; durationMs?: number | null;
 }
 
 export interface BackupRun {
@@ -455,6 +455,8 @@ export interface RetentionPreview {
    * next time is unknown): the stored runs as of now.
    */
   includesNextRun: boolean;
+  /** Start of that next run; null without it. `?nextRunAt=` of another preview judges other rules at the same moment. */
+  nextRunAt: Date | null;
   /** Runs that no rule keeps and that would lose at least one archive. */
   expiring: { runs: number; archives: number; bytes: number };
   /** Size of the newest completed run (storage estimate: every kept run is a full copy); null for an incremental one, where that is not so. */
@@ -476,40 +478,52 @@ export function dailyGrowth(runs: ReadonlyArray<{ createdAt: Date; sizeBytes: nu
   return days >= 1 ? Math.round(runs.slice(0, -1).reduce((n, r) => n + r.sizeBytes, 0) / days) : null;
 }
 
-/** `loaded` as it will be after a successful run at `at` with the mailboxes of the newest complete one; null without one. */
-function withNextRun(loaded: LoadedRuns, at: Date): LoadedRuns | null {
-  const like = loaded.runs.filter((r) => r.master && r.master.status === 'COMPLETED' && holdsArchive(r) && runResult(r.master) === 'ok')
-    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0];
-  if (!like) return null;
+/** What a schedule backs up; runs of something else have keep rules of their own. */
+export interface RunKind { scope: string; targetUserId?: string | null }
+
+/**
+ * `loaded` as it will be after a successful run at `at` with the mailboxes of the newest complete one of the same
+ * kind, and when that run will have ended; null without a complete run.
+ */
+function withNextRun(loaded: LoadedRuns, at: Date, kind?: RunKind): (LoadedRuns & { ended: Date }) | null {
+  const complete = loaded.runs.filter((r) => r.master && r.master.status === 'COMPLETED' && holdsArchive(r) && runResult(r.master) === 'ok')
+    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  if (!complete.length) return null;
+  const like = complete.find((r) => !kind || (r.master!.scope === kind.scope && (kind.scope !== 'user' || r.master!.userId === kind.targetUserId)));
+  // the schedule backs up something else by now: its next run takes no place among these
+  if (!like) return { ...loaded, ended: at };
   const copy = (j: JobRow): JobRow => ({ ...j, id: `next:${j.id}`, createdAt: at, pinnedAt: null });
   const jobs = like.jobs.map(copy);
   const next: BackupRun = { id: `next:${like.id}`, createdAt: at, master: copy(like.master!), jobs };
   const stored = loaded.runs.flatMap((r) => r.jobs).sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-  return { runs: [next, ...loaded.runs], keep: protectedArchives([...jobs, ...stored]) };
+  return { runs: [next, ...loaded.runs], keep: protectedArchives([...jobs, ...stored]), ended: new Date(at.getTime() + (like.master!.durationMs ?? 0)) };
 }
 
 /** Dry run of the keep rules for a schedule; newest run first, nothing is written. `next`: when the schedule runs again. */
 export async function previewExpiry(
   scheduleId: string, policy: RetentionPolicy, now: Date = new Date(),
-  deps: { since?: Date; next?: Date | undefined } = {},
+  deps: { since?: Date; next?: Date | undefined; kind?: RunKind } = {},
 ): Promise<RetentionPreview> {
   const since = deps.since ?? await retentionEnforcedSince(scheduleId, now, false);
   const stored = await loadRuns(scheduleId);
-  const after = deps.next ? withNextRun(stored, deps.next) : null;
+  const after = deps.next ? withNextRun(stored, deps.next, deps.kind) : null;
   const loaded = after ?? stored;
-  // the pass follows the run: a minute later a run made at the same time of day is over the limit
-  const at = after ? new Date(deps.next!.getTime() + 60_000) : now;
+  // the pass follows the run, which takes about as long as the last one: a run made at the same time of day is over the limit by then
+  const at = after ? new Date(after.ended.getTime() + 60_000) : now;
   const runs = stored.runs.filter(holdsArchive).sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   const verdicts = verdictsOf(loaded, policy, at, since);
-  const out = runs.map((r) => {
+  const out = await Promise.all(runs.map(async (r) => {
     const v = verdicts.get(r.id)!;
     const archives = r.jobs.filter((j) => j.downloadUrl);
-    const going = v.due ? expiringJobs(r, loaded.keep) : [];
+    // an archive on a former storage stays, the pass cannot delete it
+    const stays = v.due ? await Promise.all(expiringJobs(r, loaded.keep).map(async (j) => [j, await jobElsewhere(j).catch(() => false)] as const)) : [];
+    const going = stays.filter(([, elsewhere]) => !elsewhere).map(([j]) => j);
+    if (going.length < stays.length) v.keepReasons = [...v.keepReasons, ELSEWHERE];
     return {
       id: r.id, createdAt: r.createdAt, ...v,
       archives: archives.length, sizeBytes: bytesOf(archives), expiringArchives: going.length, expiringBytes: bytesOf(going),
     };
-  });
+  }));
   const expiring = out.filter((r) => r.expiringArchives > 0);
   const last = runs.find((r) => r.master?.status === 'COMPLETED');
   const incremental = new Set(runs.filter((r) => r.jobs.some((j) => isSnapshotKey(j.downloadUrl ?? ''))).map((r) => r.id));
@@ -519,6 +533,7 @@ export async function previewExpiry(
   return {
     runs: out,
     includesNextRun: after !== null,
+    nextRunAt: after ? deps.next! : null,
     expiring: {
       runs: expiring.length,
       archives: expiring.reduce((n, r) => n + r.expiringArchives, 0),

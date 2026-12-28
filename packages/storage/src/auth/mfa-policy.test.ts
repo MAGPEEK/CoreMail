@@ -169,6 +169,11 @@ test('mfaSettingsWeakened: every setting on its own, also next to a stricter one
     [{ since: new Date() }, false],
   ];
   for (const [change, weaker] of table) assert.equal(auth.mfaSettingsWeakened(before, { ...before, ...change }), weaker, JSON.stringify(change));
+  // users required → admin rule on top: admins get a new grace period and lose the mail-password block
+  const usersOnly = S({ users: 'required', admins: 'as_users', blocksPrimaryPassword: false, adminGraceDays: 14 });
+  assert.equal(auth.mfaSettingsWeakened(usersOnly, { ...usersOnly, admins: 'required' }), true);
+  assert.equal(auth.mfaSettingsWeakened(usersOnly, { ...usersOnly, admins: 'required', adminGraceDays: 0 }), false);
+  assert.equal(auth.mfaSettingsWeakened({ ...usersOnly, blocksPrimaryPassword: true }, { ...usersOnly, blocksPrimaryPassword: true, admins: 'required', adminGraceDays: 0 }), true);
   // tightening from the defaults
   assert.equal(auth.mfaSettingsWeakened(S({ users: 'off' }), S({ users: 'required', admins: 'required', blocksPrimaryPassword: true })), false);
 

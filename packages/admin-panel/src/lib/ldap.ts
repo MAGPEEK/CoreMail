@@ -161,6 +161,9 @@ export function passwordNeeded(stored: LdapConfig | null, form: LdapForm): boole
   return key(ldapForm(stored)) !== key(form);
 }
 
+/** This machine itself: the only place where the server accepts an unencrypted connection by default (auth-ldap client.ts). */
+export const isLoopbackHost = (host: string): boolean => /^(localhost|::1|127(\.\d{1,3}){1,3})$/.test(host.trim());
+
 /** Another encryption brings its usual port, unless an own port is set. */
 export const withEncryption = (f: LdapForm, encryption: Encryption): LdapForm => ({
   ...f, encryption, port: f.port === DEFAULT_PORT[f.encryption] ? DEFAULT_PORT[encryption] : f.port,

@@ -197,6 +197,8 @@ test('preview: what would go and why the rest stays; writes and deletes nothing'
 test('preview: judged as the pass after the next run, which takes a place in every rule itself', async () => {
   for (const d of [1, 8, 15]) addFullRun(`r${d}`, day(d, 2), ['a', 'b']);
   const at = day(16);
+  const ids4 = async (policy: { retentionDays: number }) => (await previewExpiry('s', policy, at, { since: day(0), next: day(22, 2) }))
+    .runs.filter((r) => r.expiringArchives > 0).map((r) => r.id);
   const ids = async (policy: { retentionDays: number; keepLast?: number }) => {
     const p = await previewExpiry('s', policy, at, { since: day(0), next: day(22, 2) });
     assert.deepEqual([p.includesNextRun, p.runs.length], [true, 3], 'the run to come is not listed');
@@ -205,6 +207,17 @@ test('preview: judged as the pass after the next run, which takes a place in eve
   assert.deepEqual(await ids({ retentionDays: 1, keepLast: 3 }), ['r1']);
   assert.deepEqual(await ids({ retentionDays: 1 }), ['r15', 'r8', 'r1'], 'the newest one loses its protection to the next');
   assert.deepEqual(await ids({ retentionDays: 14 }), ['r8', 'r1'], 'a run made at the same time of day is over the limit by then');
+  // the pass starts when the run has ended
+  addFullRun('late', new Date(day(21, 2).getTime() + 30 * 60_000), ['a', 'b']);
+  job('r15')!['durationMs'] = 3_600_000;
+  job('late')!['durationMs'] = 3_600_000;
+  assert.ok((await ids4({ retentionDays: 1 })).includes('late'), 'a run of one hour');
+  job('late')!['durationMs'] = 0;
+  assert.ok(!(await ids4({ retentionDays: 1 })).includes('late'));
+  for (const id of ['late', 'late-a', 'late-b']) jobs.rows.splice(jobs.rows.findIndex((r) => r['id'] === id), 1);
+  // the schedule backs up something else by now: its next run takes no place here
+  const other = await previewExpiry('s', { retentionDays: 1, keepLast: 3 }, at, { since: day(0), next: day(22, 2), kind: { scope: 'user', targetUserId: 'x' } });
+  assert.equal(other.expiring.runs, 0);
   // the prediction is what the pass does
   addFullRun('r22', day(22, 2), ['a', 'b']);
   await expireRuns(S, { retentionDays: 14 }, new Date(day(22, 2).getTime() + 60_000), deps);

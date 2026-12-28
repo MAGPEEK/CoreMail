@@ -63,7 +63,7 @@ function Segments<T extends string>({ name, label, value, options, onChange, can
   const t = useT();
   if (!canWrite) return <p className="text-fg">{options.filter(([v]) => v === value).map(([, key]) => t(key))}</p>;
   return (
-    <fieldset className="inline-flex max-w-full overflow-hidden rounded border border-line-strong">
+    <fieldset className="inline-flex min-w-0 max-w-full flex-wrap overflow-hidden rounded border border-line-strong">
       <legend className="sr-only">{label}</legend>
       {options.map(([v, key]) => (
         <label key={v} className="cursor-pointer border-l border-line first-of-type:border-l-0">
@@ -119,9 +119,9 @@ function Days({ value, onChange, min, max, label, canWrite }: {
 }
 
 /** The grace period of a group, or why there is none. */
-function Grace({ scope, count, ...days }: { scope: ReturnType<typeof requiredFor>; count: number } & Parameters<typeof Days>[0]) {
+function Grace({ scope, count, none, ...days }: { scope: ReturnType<typeof requiredFor>; count: number; none: TranslationKey } & Parameters<typeof Days>[0]) {
   const t = useT();
-  if (scope === 'none') return <p className="text-fg-muted sm:pt-1.5">{t('mfp_only_required')}</p>;
+  if (scope === 'none') return <p className="text-fg-muted sm:pt-1.5">{t(none)}</p>;
   return (
     <>
       <Days {...days} />
@@ -141,11 +141,17 @@ function Remember({ value, onChange, max, label, canWrite }: {
   const t = useT();
   const text = (d: number) => (d === 0 ? t('mfp_remember_off') : `${d} ${t(d === 1 ? 'unit_day' : 'unit_days')}`);
   if (!canWrite) return <p className="text-fg">{text(value)}</p>;
-  const choice = rememberChoice(value);
+  // stays while typing: 300 passes 30 on its way
+  const [custom, setCustom] = useState(false);
+  const choice = custom && value > 0 ? 'custom' : rememberChoice(value);
   return (
     <div className="flex flex-wrap items-center gap-2">
       <select className="input w-40" value={choice} aria-label={label}
-        onChange={(e) => onChange(e.target.value === 'custom' ? Math.min(14, max) : Number(e.target.value))}>
+        onChange={(e) => {
+          const own = e.target.value === 'custom';
+          setCustom(own);
+          onChange(own ? value || Math.min(14, max) : Number(e.target.value));
+        }}>
         {REMEMBER_PRESETS.filter((d) => d <= max || d === value).map((d) => <option key={d} value={String(d)}>{text(d)}</option>)}
         {max > 0 && <option value="custom">{t('mfp_remember_custom')}</option>}
       </select>
@@ -300,7 +306,7 @@ function Exceptions({ form }: { form: MfaPolicyForm }) {
           {data.items.length === 0 && <li className="px-4 py-3.5 text-fg-muted">{t('mfp_exceptions_none')}</li>}
           {data.items.map((a) => (
             <li key={a.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
-              <span className="min-w-[12rem] flex-1"><AccountText account={a} /></span>
+              <span className="min-w-0 flex-1 basis-48"><AccountText account={a} /></span>
               <span className="text-fg">
                 {a.mfaPolicy && t(LEVEL_KEYS[a.mfaPolicy])}
                 <span className="block text-xs text-fg-muted">{t(a.enrolled ? 'mfp_factor_yes' : 'mfp_factor_no')}</span>
@@ -347,7 +353,9 @@ function PolicyTable({ data }: { data: PolicyResponse }) {
   const saved = data.policy;
   // only the edits are kept: a refetch (after a changed exception) must not wipe them
   const [edits, setEdits] = useState<Partial<MfaPolicyForm>>({});
-  const form: MfaPolicyForm = { ...saved, ...edits };
+  const typed: MfaPolicyForm = { ...saved, ...edits };
+  // never longer for administrators than for users; the typed value comes back when the other one allows it
+  const form: MfaPolicyForm = { ...typed, rememberDaysAdmins: Math.min(typed.rememberDaysAdmins, typed.rememberDays) };
   const set = (e: Partial<MfaPolicyForm>) => setEdits((old) => ({ ...old, ...e }));
   const changes = changedFields(saved, form);
   const count = Object.keys(changes).length;
@@ -396,9 +404,9 @@ function PolicyTable({ data }: { data: PolicyResponse }) {
               <Hint>{t(`mfp_users_${form.users}_hint`)}</Hint>
             </>} />
           <Row label={t('mfp_grace')}
-            admins={<Grace scope={adminScope} count={data.counts.admins.requiredByException} value={form.adminGraceDays} min={0} max={ADMIN_GRACE_MAX_DAYS}
+            admins={<Grace scope={adminScope} none={form.users === 'required' ? 'mfp_as_users' : 'mfp_only_required'} count={data.counts.admins.requiredByException} value={form.adminGraceDays} min={0} max={ADMIN_GRACE_MAX_DAYS}
               label={forGroup('mfp_grace', 'mfp_admins')} onChange={(adminGraceDays) => set({ adminGraceDays })} canWrite={canWrite} />}
-            users={<Grace scope={userScope} count={data.counts.users.requiredByException} value={form.graceDays} min={0} max={90}
+            users={<Grace scope={userScope} none="mfp_only_required" count={data.counts.users.requiredByException} value={form.graceDays} min={0} max={90}
               label={forGroup('mfp_grace', 'mfp_users')} onChange={(graceDays) => set({ graceDays })} canWrite={canWrite} />} />
           {userScope !== 'none' && (
             <Row label={t('mfp_mail')} admins={null} users={<>
@@ -415,8 +423,7 @@ function PolicyTable({ data }: { data: PolicyResponse }) {
             admins={<Remember value={form.rememberDaysAdmins} max={form.rememberDays} label={forGroup('mfp_remember', 'mfp_admins')}
               onChange={(rememberDaysAdmins) => set({ rememberDaysAdmins })} canWrite={canWrite} />}
             users={<Remember value={form.rememberDays} max={REMEMBER_MAX_DAYS} label={forGroup('mfp_remember', 'mfp_users')}
-              // never longer for administrators than for users
-              onChange={(rememberDays) => set({ rememberDays, rememberDaysAdmins: Math.min(form.rememberDaysAdmins, rememberDays) })} canWrite={canWrite} />} />
+              onChange={(rememberDays) => set({ rememberDays })} canWrite={canWrite} />} />
         </div>
         <p className="flex items-start gap-1.5 text-xs text-fg-muted"><Info size={14} className="mt-px shrink-0" aria-hidden="true" />{t('mfp_app_password')}</p>
       </div>

@@ -10,4 +10,5 @@ test('idleRemainingMs: input in another tab keeps this one signed in; broken or 
   assert.equal(idleRemainingMs(now - 5_000, String(now - 90_000), limit, now), 55_000, 'an old stored time (yesterday) does not count');
   assert.equal(idleRemainingMs(now - 60_000, 'abc', limit, now), 0);
   assert.equal(idleRemainingMs(now - 60_000, String(now + 9_999_999), limit, now), 60_000, 'clamped to now');
+  assert.equal(idleRemainingMs(now + 9_999_999, null, limit, now), 60_000, 'this tab as well, after the clock was set back');
 });

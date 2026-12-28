@@ -45,6 +45,8 @@ export interface IpRuleView {
   expired: boolean;
   /** Block entries: an exception covers all of it, the entry has no effect. */
   exempt?: boolean;
+  /** Block entries: other active ones that hold all of it. */
+  coveredBy?: string[];
 }
 
 export interface RulesView {
@@ -191,6 +193,7 @@ export async function unlockRow(row: BlockedRow, api: UnlockApi): Promise<Unlock
   if (row.rule) {
     try {
       await api.removeRule(row.rule.id);
+      if (!row.exempt) result.stillBlockedBy = row.rule.coveredBy ?? [];
     } catch (err) {
       if ((err as { status?: number }).status !== 404) result.ruleError = err; // 404: already gone
     }

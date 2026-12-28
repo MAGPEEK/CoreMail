@@ -13,15 +13,32 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
-## [12.6.0] — 2026-12-28 — Backup schedules and retention
+## [12.6.0] — 2026-12-28 — Backup schedules, server status, sign-in and protection pages
 
 ### Added
+- `GET /admin/servers/health` also reports rspamd, ClamAV and the public HTTPS address, and per entry `state` (also `off`
+  and `absent`), `reason` and `downPorts`.
+- `GET /admin/settings/mfa-policy` returns `counts` of accounts with a second factor; the LDAP test accepts a connection
+  that is not saved yet (`config`); `/admin/security/protection` returns the lock limits in force, exempt addresses and
+  what still blocks an address after unlocking.
 - Backup schedules have a time zone (`timeZone`): a backup at 03:00 stays at 03:00 in summer. New schedules take the zone
   of the browser; existing ones keep running in UTC until "Uhrzeit fest einstellen" is clicked or they are edited.
 - A backup that was due while the server was off is started after the start, once per schedule.
 - `GET /admin/backups/schedules` returns `nextRunAt`; `GET /admin/backups/store/import` returns `available`.
 
 ### Changed
+- Admin panel, server status: the services come first, with one sentence that says whether everything runs. Below, every
+  service with its ports and the reason when it does not answer.
+- Admin panel, multi-factor sign-in: one table with a column for administrators and one for users; exceptions below.
+- Admin panel, LDAP: a short list of connections and one form in four parts; the test works before saving.
+- Admin panel, attack protection: three tabs (blocked, never block, automatic) with the effect next to each value.
+- Admin panel, global settings: four groups with one row per setting; retention of the logs, maintenance mode and API limit
+  open as dialogs.
+- Weakening the MFA policy needs a session signed in with a second factor (`403 MFA_NOT_VERIFIED`), also through the older
+  `PUT /admin/settings/security`.
+- LDAP: the bind password has to be entered again when server, port, transport security or CA change
+  (`400 BIND_PASSWORD_REQUIRED`); an unencrypted connection is refused when saving (`400 LDAP_TLS_REQUIRED`); a connection
+  that somebody else changed meanwhile is not overwritten (`409 LDAP_CHANGED`).
 - Admin panel, backup schedules: one row per schedule with time, last run and switch; edit, run now, retention and delete are in the
   "…" menu. What has no schedule yet (all mailboxes, users and settings) is a row with "Einrichten".
 - All times of the page are in the zone of the browser. Before, the next run was shown in UTC next to a local last run.
@@ -30,6 +47,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   the expected number. Rules are edited in a dialog that shows at once what they would delete.
 
 ### Fixed
+- Password reset and recovery mails to addresses outside the server were never delivered: they were handed to port 587
+  without a sign-in and refused. They go through the outbound queue now, from `noreply@<primary domain>`.
+- A recovery address whose domain was added to this server later no longer gets reset links: the mailbox may belong to
+  somebody else.
+- An expired entry of the block list kept the same address from being blocked again.
+- Signing out after inactivity: input in one tab or in a window with a draft or a mail counts for the other tabs as well;
+  a computer that slept longer than the limit is signed out; a changed limit is read again before signing out.
+- Editing a schedule sent the retention rules it was opened with and could undo a change made meanwhile.
+- The retention preview counts the duration of the next run, ignores archives on a former storage and does not mix up the
+  rules after a schedule was changed to another mailbox.
 - Retention counted days, weeks and months in UTC. With the new time zone a nightly backup before 02:00 would have lost
   a daily backup when the clocks change; the zone of the schedule counts now.
 - The expected number of backups was too high when weekly or monthly backups are kept (16 instead of about 14).

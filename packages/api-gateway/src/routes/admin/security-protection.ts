@@ -18,7 +18,7 @@
  *
  * 12.6.0, additive: locks and block entries carry `exempt` (an exception covers them, they
  * have no effect); the release answer names the block entries that still cover the address
- * (`stillBlockedBy`); the settings carry the limits in effect (`lockLimits`,
+ * (`stillBlockedBy`), a block entry the others that hold all of it (`coveredBy`); the settings carry the limits in effect (`lockLimits`,
  * `autoBlockSteps`, `repeatWindowDays`, `failureWindowSec`).
  */
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
@@ -144,8 +144,10 @@ adminSecurityProtectionRouter.get('/rules', async (req: Request, res: Response) 
   const ip = callerIp(req);
   const env = envExemptions();
   const exempt = exemptionOf(rows);
+  const active = activeCidrs(rows, 'BLOCK');
   res.json({
-    block: rows.filter((r) => r.kind === 'BLOCK').map((r) => ({ ...ruleView(r, now), exempt: exempt(r.cidr) })),
+    // coveredBy: what still blocks all of it when this entry goes
+    block: rows.filter((r) => r.kind === 'BLOCK').map((r) => ({ ...ruleView(r, now), exempt: exempt(r.cidr), coveredBy: covering(active, r.cidr).filter((c) => c !== r.cidr) })),
     allow: rows.filter((r) => r.kind === 'ALLOW').map((r) => ruleView(r, now)),
     callerIp: ip,
     // from the rows just read: the in-memory list may lag behind a change
