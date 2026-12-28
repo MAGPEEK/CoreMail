@@ -25,6 +25,7 @@ const user = (id: string, email: string) => ({
 });
 const users = [user('u1', 'bob@example.com'), user('u2', 'carol@example.com')];
 let countGate: Promise<void> | null = null;
+let gateReached = false;
 /** 9.4: ProtocolPolicy rows (protocol switches). */
 const policies: Array<Record<string, unknown>> = [];
 (globalThis as Record<string, unknown>)['__prisma'] = {
@@ -38,7 +39,7 @@ const policies: Array<Record<string, unknown>> = [];
   },
   domain: { findFirst: async () => ({ name: 'example.com' }) },
   // the folder check runs before the long-poll registers (gate = "still validating")
-  folder: { findMany: async () => { if (countGate) await countGate; return [{ id: 'f1', mailboxId: 'mb1' }]; } },
+  folder: { findMany: async () => { if (countGate) { gateReached = true; await countGate; } return [{ id: 'f1', mailboxId: 'mb1' }]; } },
   mailbox: { findUnique: async () => ({ highestModSeq: 0n }) },
   message: { findFirst: async () => null, findMany: async () => [] },
 };
@@ -80,8 +81,9 @@ const auth = (login: string, pw: string) => ({ authorization: `Basic ${Buffer.fr
 function ping(login: string, pw: string, hb = 60) {
   return fetch(`${base}/eas?hb=${hb}`, { method: 'POST', headers: auth(login, pw) });
 }
-async function settle(): Promise<void> {
-  await new Promise((r) => setTimeout(r, 80));
+/** Waits until bob's Ping is signed in and waiting: under load that takes longer than any fixed time. */
+async function settle(ready = () => easLiveRequests.count('u1') > 0): Promise<void> {
+  for (const end = Date.now() + 10_000; !ready() && Date.now() < end;) await new Promise((r) => setTimeout(r, 5));
 }
 async function expect401(p: Promise<Response>): Promise<void> {
   const r = await p;
@@ -110,7 +112,7 @@ describe('ActiveSync Ping after credential changes', () => {
   test('app password revoked: only the Ping that used it ends', async () => {
     const one = ping('bob@example.com', 'A111-B111-C111-D111');
     const two = ping('bob@example.com', 'A222-B222-C222-D222', 1);
-    await settle();
+    await settle(() => easLiveRequests.count('u1') === 2);
     await publish({ userId: 'u1', reason: 'app-password-revoked', appPasswordId: 'ap1' });
     await expect401(one);
     assert.equal((await two).status, 200);
@@ -129,7 +131,7 @@ describe('ActiveSync Ping after credential changes', () => {
     countGate = new Promise<void>((r) => { release = r; });
     try {
       const bob = ping('bob@example.com', 'pw');
-      await settle(); // authenticated, the folder check is blocked → not registered yet
+      await settle(() => gateReached); // authenticated, the folder check is blocked → not registered yet
       await publish({ userId: 'u1', reason: 'password-change' });
       countGate = null;
       release();

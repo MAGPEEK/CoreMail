@@ -88,8 +88,14 @@ export function coverage(cidrs: readonly string[]): (target: string) => string[]
 const activeCidrs = (rows: readonly RuleRow[], kind: RuleRow['kind']): string[] => rows.filter((r) => r.kind === kind && !isExpired(r)).map((r) => r.cidr);
 /** Tells whether an exception covers all of an address or range: exceptions win over locks and the block list. */
 function exemptionOf(rows: readonly RuleRow[]): (target: string) => boolean {
-  const allowed = coverage([...envExemptions().list, ...activeCidrs(rows, 'ALLOW')]);
-  return (target) => allowed(target).length > 0;
+  const env = envExemptions();
+  const allowed = coverage([...env.list, ...activeCidrs(rows, 'ALLOW')]);
+  // one address: also ask the matcher in effect, which lets an IPv6 entry like ::/0 hold IPv4 addresses
+  return (target) => {
+    if (allowed(target).length > 0) return true;
+    const t = parseCidr(target);
+    return !!t && t.prefix === (t.family === 4 ? 32 : 128) && env.isExempt(t.address);
+  };
 }
 
 const ruleView = (r: RuleRow, now = Date.now()) => ({

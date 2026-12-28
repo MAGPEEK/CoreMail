@@ -80,7 +80,7 @@ export function RecoveryEmailPanel() {
         ) : (
           <p className="text-fg-muted">{t('sspr_panel_none')}</p>
         )}
-        {data.addressHosted && <p className="text-xs text-warning-fg mt-1" role="status">{t('sspr_panel_hosted')}</p>}
+        {local && data.addressHosted && <p className="text-xs text-warning-fg mt-1" role="status">{t('sspr_panel_hosted')}</p>}
         {data.pendingAddress && (
           <p className="text-xs text-warning-fg mt-1" role="status">
             {fmt(t('sspr_panel_pending'), { address: data.pendingAddress, date: when(data.pendingExpiresAt) })}

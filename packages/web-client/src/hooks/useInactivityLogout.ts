@@ -46,7 +46,8 @@ async function loadMinutes(known: boolean): Promise<number | null> {
     const p = await api.get<{ inactivityTimeoutMinutes: number | null; inactivityTimeoutMinutesGlobal: number }>('/user/preferences');
     return p.inactivityTimeoutMinutes ?? p.inactivityTimeoutMinutesGlobal;
   } catch {
-    return known ? null : globalMinutes();
+    // no global limit says nothing about the personal one: ask again later
+    return known ? null : (await globalMinutes()) || null;
   }
 }
 

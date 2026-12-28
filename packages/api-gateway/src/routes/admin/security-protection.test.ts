@@ -213,6 +213,16 @@ test('release names the block entries that still cover the address, not expired,
   assert.deepEqual(await release('192.0.2.10'), ['192.0.2.0/24']);
   add('BLOCK', '192.0.2.128/25');
   const listed = (await call('GET', '/rules', 'VIEW_ONLY_ORG')).json['block'] as Row[];
+  // an exemption for everyone also holds IPv4 addresses, a range only when all of it is exempt
+  const envBefore = process.env['MAIL_AUTH_EXEMPT_CIDRS'];
+  process.env['MAIL_AUTH_EXEMPT_CIDRS'] = '::/0';
+  assert.deepEqual(await release('192.0.2.10'), []);
+  process.env['MAIL_AUTH_EXEMPT_CIDRS'] = '2001:db8::/64';
+  add('BLOCK', '2001:db8::/32');
+  const wide = ((await call('GET', '/rules', 'VIEW_ONLY_ORG')).json['block'] as Row[]).find((r) => r['cidr'] === '2001:db8::/32');
+  assert.equal(wide?.['exempt'], false);
+  rules.pop();
+  if (envBefore === undefined) delete process.env['MAIL_AUTH_EXEMPT_CIDRS']; else process.env['MAIL_AUTH_EXEMPT_CIDRS'] = envBefore;
   // a full list is answered at once (the page asks every 30 s)
   const many = Array.from({ length: 1000 }, (_, i) => `198.51.${i >> 8}.${i & 255}/32`);
   const started = Date.now();
