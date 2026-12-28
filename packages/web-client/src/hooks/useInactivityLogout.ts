@@ -39,15 +39,18 @@ async function globalMinutes(): Promise<number | null> {
   return r?.ok ? ((await r.json()) as { inactivityTimeoutMinutes?: number }).inactivityTimeoutMinutes ?? 0 : null;
 }
 
-/** The personal setting, else the global one; null = not known right now (keep the limit in use). */
-async function loadMinutes(known: boolean): Promise<number | null> {
+/**
+ * The personal setting; while it was never read, the global one for the time being (`personal: false`).
+ * null = not known right now (keep the limit in use).
+ */
+async function loadMinutes(known: boolean): Promise<{ minutes: number; personal: boolean } | null> {
   try {
     // through the API client: the access token of an idle tab may have expired
     const p = await api.get<{ inactivityTimeoutMinutes: number | null; inactivityTimeoutMinutesGlobal: number }>('/user/preferences');
-    return p.inactivityTimeoutMinutes ?? p.inactivityTimeoutMinutesGlobal;
+    return { minutes: p.inactivityTimeoutMinutes ?? p.inactivityTimeoutMinutesGlobal, personal: true };
   } catch {
-    // no global limit says nothing about the personal one: ask again later
-    return known ? null : (await globalMinutes()) || null;
+    const minutes = known ? null : await globalMinutes();
+    return minutes === null ? null : { minutes, personal: false };
   }
 }
 
@@ -84,7 +87,7 @@ export function useInactivityLogout() {
   const limitMsRef     = useRef<number>(0); // 0 = disabled
   const lastInputRef   = useRef<number>(Date.now()); // opening the page counts as input
   const lastWriteRef   = useRef<number>(0);
-  const knownRef       = useRef(false); // the limit was read once
+  const knownRef       = useRef(false); // the personal limit was read once
   const checkingRef    = useRef(false); // deciding, or already signing out
   const aliveRef       = useRef(true);
 
@@ -93,7 +96,8 @@ export function useInactivityLogout() {
     let retry: ReturnType<typeof setTimeout> | undefined;
     const load = () => void refreshLimit().then(() => {
       if (!aliveRef.current) return;
-      if (knownRef.current) scheduleLogout(remaining()); else retry = setTimeout(load, RETRY_MS);
+      if (limitMsRef.current > 0) scheduleLogout(remaining());
+      if (!knownRef.current) retry = setTimeout(load, RETRY_MS);
     });
     load();
     return () => { aliveRef.current = false; clearTimeout(retry); };
@@ -150,12 +154,14 @@ export function useInactivityLogout() {
   async function refreshLimit(): Promise<void> {
     const loading = loadMinutes(knownRef.current).catch(() => null);
     // the first answer is waited for: without it nobody would be signed out
-    const minutes = !knownRef.current ? await loading : await Promise.race([
+    const read = !knownRef.current && limitMsRef.current === 0 ? await loading : await Promise.race([
       loading,
       new Promise<null>((resolve) => { setTimeout(() => resolve(null), LIMIT_TIMEOUT_MS); }),
     ]);
-    if (minutes === null) return;
-    knownRef.current = true;
+    // a slower read that only found the global limit does not replace the personal one
+    if (!read || (knownRef.current && !read.personal)) return;
+    const { minutes, personal } = read;
+    knownRef.current ||= personal;
     limitMsRef.current = minutes > 0 ? minutes * 60_000 : 0;
     try { localStorage.setItem(LIMIT_KEY, String(limitMsRef.current)); } catch { /* see readShared */ }
   }
