@@ -105,6 +105,16 @@ async function call(method: string, path: string, role: string, extra: Record<st
 }
 const tick = () => new Promise((r) => setTimeout(r, 20));
 
+test('audit middleware: a change writes a row, the dry run of keep rules does not', async () => {
+  const n = audits.length;
+  await call('POST', '/backups/schedules/s1/retention-preview', 'USER');
+  await tick();
+  assert.equal(audits.length, n);
+  await call('POST', '/backups/schedules/s1/run-now', 'USER');
+  await tick();
+  assert.equal(audits.length, n + 1);
+});
+
 // ─── JSON Lines export ───────────────────────────────────────────────────────
 
 test('jsonl helpers: since parsing, limit clamps, strict after-row condition', () => {

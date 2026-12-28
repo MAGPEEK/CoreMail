@@ -95,10 +95,10 @@ function ScheduleRules({ schedule: s, onEdit }: { schedule: BackupSchedule; onEd
   const { data: users = [] } = useBackupUsers();
   const parsed = parseKeepForm(keepForm(s));
   const rules = 'rules' in parsed ? parsed.rules : null;
-  const { data: preview } = useRetentionPreview(s.id, rules);
+  const { data: preview, isError } = useRetentionPreview(s.id, rules);
   const what = s.scope === 'full' ? t('bsc_what_full') : s.scope === 'system' ? t('bsc_what_system')
     : users.find((u) => u.id === s.targetUserId)?.email ?? t('arx_bk_scope_single');
-  const stored = preview && (preview.runs.length ? fill(t('bsc_ret_stored'), { n: preview.runs.length }) : t('bsc_ret_stored_none'));
+  const stored = isError ? t('bsc_ret_stored_failed') : preview && (preview.runs.length ? fill(t('bsc_ret_stored'), { n: preview.runs.length }) : t('bsc_ret_stored_none'));
   // the monthly ZIP copy has no rules: only the newest one is kept
   if (s.secondCopy || !rules) return <Row id={scheduleCardId(s.id)} name={s.name} what={what} rule={t('bkp_copy_keep')} state={stored ?? null} />;
 

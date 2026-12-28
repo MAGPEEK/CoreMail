@@ -139,7 +139,8 @@ export function registerScheduleRoutes(app: Express, requireAdmin: RequestHandle
     if (!current) { res.status(404).json({ error: 'Schedule not found' }); return; }
     const parsed = parseScheduleInput(req.body, current as unknown as ScheduleData);
     if (!parsed.ok) { sendInvalid(res, parsed); return; }
-    res.json(await previewExpiry(id, { ...current, ...parsed.data }));
+    const s = { ...current, ...parsed.data };
+    res.json(await previewExpiry(id, s, new Date(), { next: cronTimes(s.cron, s.timeZone)?.next }));
   });
 
   // DELETE /backup/admin/schedules/:id

@@ -101,10 +101,11 @@ after the next run), and backups made before retention was first enforced on thi
   go after 400 days, like failed scheduled jobs. Each expired run writes one audit row
   `backup.expire` (actor System; schedule, date of the run, number of archives, bytes).
 - **Preview:** `POST /backups/schedules/:id/retention-preview` answers which runs the given rules
-  would remove and why the others stay. Nothing is saved or deleted. It judges the stored runs as of
-  now (`includesNextRun: false`): the rules are applied after the next successful run, which takes a
-  place in every `keep…` rule itself, so each rule may then release one more run than shown.
-- **When nothing is deleted:** a paused schedule has no runs, so its backups stay. The backups of a deleted schedule stay
+  would remove and why the others stay. Nothing is saved or deleted, and the audit log
+  has no row for it. It judges the stored runs as the pass after the next run will (`includesNextRun: true`): older
+  by then, and with that run, which takes a place in every `keep…` rule itself. Without a complete run yet it judges
+  them as of now (`false`). The panel asks before it saves rules or a time zone that delete backups the stored rules keep.
+- **When nothing is deleted:** a paused schedule has no runs of its own, so its backups stay; "run now" applies its rules like any run. The backups of a deleted schedule stay
   until they are deleted by hand; no rule applies to them any more (exception: the monthly ZIP copy, section 5b).
 - **Admin panel:** the tab "Aufbewahrung" has one row per schedule and one for the manual backups, with the rule, how many
   are stored and about how many stay in the long run. The dialog shows what the rules would delete while they are typed.

@@ -194,7 +194,8 @@ export function auditMiddleware(
   next: import('express').NextFunction,
 ): void {
   const mutating = ['POST', 'PUT', 'PATCH', 'DELETE'];
-  const isMutating = mutating.includes(req.method);
+  // a dry run changes nothing; the retention dialog asks for one at every typing pause
+  const isMutating = mutating.includes(req.method) && !/^\/backups\/schedules\/[^/]+\/retention-preview\/?$/.test(req.path);
   const isSensitiveGet = req.method === 'GET' && AUDIT_SENSITIVE_GET.some((re) => re.test(req.path));
 
   if (!isMutating && !isSensitiveGet) {

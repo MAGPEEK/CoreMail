@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { translations } from '../i18n/translations.ts';
 import {
   calendarKeyTarget, cronIntervalDays, estimateKeptRuns, fill, fullRunKeys, healthReasonKey, keepForm, mailboxLabel, mailboxSources,
-  monthWeeks, parseKeepForm, retentionChips, scheduleStatusLabel, scopeKey, shiftMonth, triggerKey, cadenceCron, scheduleTime, waitText, parseCadence, suggestSchedule, needsRetentionConfirm, retentionText, copyScheduleBody, copyTaken, settingsPath, settingsTabOf, settingsTabOfReason, SETTINGS_TABS, relativeDay, storeCareIssues,
+  monthWeeks, parseKeepForm, retentionChips, scheduleStatusLabel, scopeKey, shiftMonth, triggerKey, cadenceCron, scheduleTime, waitText, parseCadence, suggestSchedule, needsRetentionConfirm, newlyExpiring, retentionText, copyScheduleBody, copyTaken, settingsPath, settingsTabOf, settingsTabOfReason, SETTINGS_TABS, relativeDay, storeCareIssues,
   KEEP_REASON_KEYS, RESULT_LABELS, type KeepReason,
 } from './backupOverview.ts';
 import type { RestoreSource } from './backupRestore.ts';
@@ -189,6 +189,15 @@ test('retention in words: the age rule, then every keep rule that is set', () =>
   assert.deepEqual(retentionText(rules, 1, t), { all: 'all 30d', also: 'plus 6 months' }, 'the daily ones are among the 30 days');
   assert.deepEqual(retentionText(rules, 7, t), { all: 'all 30d', also: 'plus 7 days, 6 months' }, 'a weekly run: 7 days with a run are 7 weeks');
   assert.deepEqual(retentionText({ ...rules, retentionDays: 1, keepDaily: null, keepMonthly: null }, null, t), { all: 'last day', also: null });
+  assert.equal(retentionText({ ...rules, keepMonthly: 1 }, 1, t).also, null, 'one per month for 1 month: among the 30 days');
+  assert.equal(retentionText({ ...rules, keepMonthly: 2 }, 1, t).also, 'plus 2 months', 'on the 31st the newest one of last month is older than 30 days');
+});
+
+test('newly expiring: only what the stored rules would have kept', () => {
+  const run = (id: string, expiringArchives: number) => ({ id, createdAt: '', keepReasons: [], due: expiringArchives > 0, expiresAt: null, archives: 2, sizeBytes: 20, expiringArchives, expiringBytes: expiringArchives * 10 });
+  const of = (...runs: ReturnType<typeof run>[]) => ({ runs, expiring: { runs: 0, archives: 0, bytes: 0 }, lastRunBytes: null, growth: null });
+  assert.deepEqual(newlyExpiring(of(run('a', 0), run('b', 2), run('c', 2)), of(run('a', 0), run('b', 0), run('c', 2))), { runs: 1, archives: 2, bytes: 20 });
+  assert.equal(newlyExpiring(of(run('c', 2)), of(run('c', 2))).archives, 0);
 });
 
 test('settings page: tab and path in both directions, a health reason leads to its tab', () => {

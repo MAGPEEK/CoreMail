@@ -880,7 +880,7 @@ function backups(method, path, query, body) {
     if (m[2]) {
       const days = body.retentionDays ?? schedule.retentionDays;
       const runs = byDate.filter((r) => r.scheduleId === m[1] && r.archives).map((r, i) => {
-        const reasons = [...(Date.now() - Date.parse(r.createdAt) < days * DAY ? ['age'] : []), ...(i < (body.keepDaily ?? 0) ? ['daily'] : []), ...(r.pin ? ['pinned'] : []), ...(i === 0 ? ['newest'] : [])];
+        const reasons = [...(Date.now() - Date.parse(r.createdAt) < days * DAY ? ['age'] : []), ...(i < (body.keepDaily ?? schedule.keepDaily ?? 0) ? ['daily'] : []), ...(r.pin ? ['pinned'] : []), ...(i === 0 ? ['newest'] : [])];
         const gone = reasons.length === 0;
         return { id: r.id, createdAt: r.createdAt, keepReasons: reasons, due: gone, expiresAt: null, archives: r.archives, sizeBytes: r.sizeBytes, expiringArchives: gone ? r.archives : 0, expiringBytes: gone ? r.sizeBytes : 0 };
       });

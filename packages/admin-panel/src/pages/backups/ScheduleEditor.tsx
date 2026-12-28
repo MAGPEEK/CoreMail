@@ -6,7 +6,7 @@ import { useT } from '../../i18n/useT.js';
 import { browserZone, cadenceCron, fill, parseCadence, scheduleTime, suggestSchedule, copyScheduleBody, copyTaken, KEEP_FIELDS, type Cadence, type Suggestion, type SuggestionKind } from '../../lib/backupOverview.js';
 import { formatLabel, scheduleFormat } from '../../lib/backupRestore.js';
 import { WEEKDAYS, WEEK_ORDER } from './ScheduleRow.js';
-import { Notice, useBackupUsers, useBackupWrite, useFmt, useSchedules, useStorageRoom, type BackupSchedule } from './shared.js';
+import { Notice, useBackupUsers, useBackupWrite, useConfirmExpiry, useFmt, useSchedules, useStorageRoom, type BackupSchedule } from './shared.js';
 
 const clock = (hour: number, minute: number): string => `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 
@@ -20,6 +20,7 @@ export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
 }) {
   const t = useT();
   const titleId = useId();
+  const confirmExpiry = useConfirmExpiry();
   const { data: users = [] } = useBackupUsers();
   const { data: schedules = [] } = useSchedules(true);
   const inLocalTime = schedules.map((s) => ({ ...s, cron: scheduleTime(s).cron }));
@@ -83,6 +84,8 @@ export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
       targetUserId: scope === 'user' ? targetUserId : null,
     };
     if (initial) {
+      // the days, weeks and months of the keep rules follow the zone
+      if ((initial.timeZone ?? null) !== timeZone && !(await confirmExpiry(initial.id, { cron, timeZone }))) return false;
       const stored = Object.fromEntries((['retentionDays', ...KEEP_FIELDS] as const).map((k) => [k, initial[k]]));
       await api.put(`/admin/backups/schedules/${initial.id}`, { ...body, ...stored });
       return null;
@@ -90,6 +93,7 @@ export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
     const retention = applied && applied.kind === scope ? { retentionDays: applied.retentionDays, ...applied.keep } : {};
     return (await api.post<{ id: string }>('/admin/backups/schedules', { ...body, ...retention })).id;
   }, (id) => {
+    if (id === false) return undefined;
     onClose();
     if (id) onCreated?.(id);
     return t(initial ? 'arx_bk_sched_updated' : 'arx_bk_sched_created');

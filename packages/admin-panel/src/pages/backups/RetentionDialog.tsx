@@ -12,7 +12,7 @@ import {
   cronIntervalDays, estimateKeptRuns, fill, keepForm, needsRetentionConfirm, parseKeepForm, KEEP_REASON_KEYS,
   type KeepField, type KeepForm, type KeepRules, type RetentionPreview,
 } from '../../lib/backupOverview.js';
-import { previewOf, useBackupWrite, useFmt, useRetentionPreview, type BackupSchedule } from './shared.js';
+import { useBackupWrite, useConfirmExpiry, useFmt, useRetentionPreview, type BackupSchedule } from './shared.js';
 
 /** Order of the fields: from days to years, then the count. */
 const TIERS: ReadonlyArray<[KeepField, TranslationKey, TranslationKey]> = [
@@ -45,7 +45,7 @@ function Dialog({ title, onClose, onSubmit, canSave, busy, children }: {
 export function RetentionDialog({ schedule: s, onClose }: { schedule: BackupSchedule; onClose: () => void }) {
   const t = useT();
   const fmt = useFmt();
-  const confirm = useConfirm();
+  const confirmExpiry = useConfirmExpiry();
   const [stored] = useState(() => keepForm(s));
   const [keep, setKeep] = useState<KeepForm>(stored);
   const dirty = JSON.stringify(keep) !== JSON.stringify(stored);
@@ -65,12 +65,7 @@ export function RetentionDialog({ schedule: s, onClose }: { schedule: BackupSche
   const current = JSON.stringify(asked) === rulesKey ? preview.data : undefined;
 
   const save = useBackupWrite(async (r: KeepRules) => {
-    // a rule that deletes backups is saved only after the numbers were confirmed
-    const { expiring } = await previewOf(s.id, r);
-    if (expiring.archives > 0 && !(await confirm({
-      title: t('bkp_rules_confirm_title'), confirmLabel: t('bkp_rules_confirm_ok'),
-      message: fill(t('bkp_rules_confirm'), { runs: expiring.runs, size: fmt.bytes(expiring.bytes) }),
-    }))) return false;
+    if (!(await confirmExpiry(s.id, r))) return false;
     await api.put(`/admin/backups/schedules/${s.id}`, r);
     return true;
   }, (saved) => { if (!saved) return undefined; onClose(); return t('bsc_ret_saved'); });
@@ -87,7 +82,7 @@ export function RetentionDialog({ schedule: s, onClose }: { schedule: BackupSche
         <label htmlFor={id} className="min-w-0 flex-1 text-fg">{t(label)}</label>
         <input id={id} inputMode="numeric" autoComplete="off" className="input w-20 text-right tabular-nums" value={keep[k]} {...(k === 'retentionDays' ? {} : { placeholder: t('bsc_ret_off') })}
           onChange={(e) => setKeep({ ...keep, [k]: e.target.value })} aria-invalid={bad} aria-describedby={`${id}-unit${bad ? ` ${id}-err` : ''}`} />
-        <span id={`${id}-unit`} className="w-20 text-fg-muted">{t(k === 'retentionDays' && keep[k].trim() === '1' ? 'bsc_man_unit_one' : unit)}</span>
+        <span id={`${id}-unit`} className="w-20 text-fg-muted">{t(keep[k].trim() === '1' ? `${unit}_one` as TranslationKey : unit)}</span>
         {bad && <p id={`${id}-err`} className="mt-1 w-full text-right text-xs text-danger-fg">{t('bkp_rule_invalid')}</p>}
       </div>
     );
@@ -174,7 +169,7 @@ export function ManualRetentionDialog({ stored, onClose }: { stored: number | nu
         {option(!on, 'bsc_man_keep_title', 'bk-manual-keep')}
         {option(on, 'bkp_manual_expire', 'bk-manual-expire', <>
           <input inputMode="numeric" autoComplete="off" className="input w-20 text-right tabular-nums" aria-label={t('bsc_man_duration')} value={days} aria-invalid={!valid}
-            onFocus={() => setOn(true)} onChange={(e) => setDays(e.target.value)} {...(valid ? {} : { 'aria-describedby': 'bk-manual-err' })} />
+            onChange={(e) => { setOn(true); setDays(e.target.value); }} {...(valid ? {} : { 'aria-describedby': 'bk-manual-err' })} />
           <span className="text-fg-muted">{t(days.trim() === '1' ? 'bsc_man_unit_one' : 'bsc_unit_after')}</span>
         </>)}
       </fieldset>

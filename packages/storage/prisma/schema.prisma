@@ -1709,7 +1709,7 @@ model BackupSchedule {
   secondCopy   Boolean   @default(false)           // monthly ZIP copy next to the incremental backups: read back, checked against the budget
   targetUserId String?                              // null = all users
   retentionDays Int      @default(30)              // everything younger than this many days is kept
-  // Keep rules (UTC calendar buckets, they add up); all null = retentionDays only
+  // Keep rules (calendar buckets in timeZone, they add up); all null = retentionDays only
   keepLast     Int?
   keepDaily    Int?
   keepWeekly   Int?

@@ -496,14 +496,23 @@ export function fullRunKeys(runId: string, keys: readonly string[]): string[] {
   return keys.filter((k) => k.startsWith('full-backup/') && k.split('/').length >= 4 && (k.split('/')[2] === runId || k.split('/')[2]!.startsWith(`${runId}.ext.`))); // .ext.<id>: the copy lies on the external storage
 }
 
-/** The rules in two short lines: what is kept in full, and what stays of the time before (null = nothing). */
+/** What `after` deletes that `before` (the stored rules) would have kept. */
+export function newlyExpiring(after: RetentionPreview, before: RetentionPreview): RetentionPreview['expiring'] {
+  const had = new Map(before.runs.map((r) => [r.id, r.expiringArchives]));
+  const more = after.runs.filter((r) => r.expiringArchives > (had.get(r.id) ?? 0));
+  return { runs: more.length, archives: more.reduce((n, r) => n + r.expiringArchives, 0), bytes: more.reduce((n, r) => n + r.expiringBytes, 0) };
+}
+
+/** The rules in two short lines: what is kept in full, and what older backups stay (null = none). A rule whose periods end inside the full time says nothing. */
 export function retentionText(r: KeepRules, intervalDays: number | null, t: (key: TranslationKey) => string): { all: string; also: string | null } {
-  const daily = r.keepDaily && intervalDays && r.keepDaily * Math.max(1, intervalDays) <= r.retentionDays ? null : r.keepDaily; // all of them are kept anyway
-  const parts = ([[daily, 'bsc_say_daily'], [r.keepWeekly, 'bsc_say_weekly'], [r.keepMonthly, 'bsc_say_monthly'], [r.keepYearly, 'bsc_say_yearly'], [r.keepLast, 'bsc_say_last']] as const)
-    .flatMap(([n, key]) => (n ? [fill(t(key), { n })] : []));
+  // periods count from today, and the one that is running holds the newest backup
+  const adds = (n: number | null, period: number): n is number => !!n && n > 1 && !(intervalDays && (n - 1) * Math.max(period, intervalDays) <= r.retentionDays);
+  const tiers = ([[r.keepDaily, 1, 'bsc_say_daily'], [r.keepWeekly, 7, 'bsc_say_weekly'], [r.keepMonthly, 31, 'bsc_say_monthly'], [r.keepYearly, 366, 'bsc_say_yearly']] as const)
+    .flatMap(([n, period, key]) => (adds(n, period) ? [fill(t(key), { n })] : []));
+  const parts = [...(tiers.length ? [fill(t('bsc_say_also'), { list: tiers.join(', ') })] : []), ...(adds(r.keepLast, 0) ? [fill(t('bsc_say_last'), { n: r.keepLast })] : [])];
   return {
     all: fill(t(r.retentionDays === 1 ? 'bsc_say_day' : 'bsc_say_days'), { days: r.retentionDays }),
-    also: parts.length ? fill(t('bsc_say_also'), { list: parts.join(', ') }) : null,
+    also: parts.join(' · ') || null,
   };
 }
 

@@ -14,7 +14,7 @@ import { moveLive, type CopyTargetView } from '../../lib/backupStorage.js';
 import { restoreErrorKey } from '../../lib/backupItems.js';
 import { backupFileName, contentDispositionName } from '../../lib/backupNames.js';
 import type { ArchiveObjectLite, JobLite } from '../../lib/backupRestore.js';
-import { fill, relativeDay, type KeepRules, type Label, type RetentionPreview, type Tone } from '../../lib/backupOverview.js';
+import { fill, newlyExpiring, relativeDay, type KeepRules, type Label, type RetentionPreview, type Tone } from '../../lib/backupOverview.js';
 
 export interface BackupJob extends JobLite {
   errorClass: string | null;
@@ -68,12 +68,26 @@ export function useJobs(enabled = true) {
 }
 
 /** Dry run of the keep rules of a schedule. */
-export const previewOf = (id: string, rules: KeepRules) => api.post<RetentionPreview>(`/admin/backups/schedules/${id}/retention-preview`, rules);
+const previewOf = (id: string, change: object) => api.post<RetentionPreview>(`/admin/backups/schedules/${id}/retention-preview`, change);
 
 export function useRetentionPreview(id: string, rules: KeepRules | null) {
   return useQuery<RetentionPreview>({
     queryKey: [BACKUPS_KEY, 'retention-preview', id, rules], queryFn: () => previewOf(id, rules!), enabled: !!rules, staleTime: 60_000, meta: { silentError: true },
   });
+}
+
+/** Asks before a change of a schedule (rules, time zone) that deletes backups the stored rules keep; false = do not save. */
+export function useConfirmExpiry(): (id: string, change: object) => Promise<boolean> {
+  const t = useT();
+  const fmt = useFmt();
+  const confirm = useConfirm();
+  return async (id, change) => {
+    const [after, before] = await Promise.all([previewOf(id, change), previewOf(id, {})]);
+    const { runs, archives, bytes } = newlyExpiring(after, before);
+    return archives === 0 || confirm({
+      title: t('bkp_rules_confirm_title'), confirmLabel: t('bkp_rules_confirm_ok'), message: fill(t('bkp_rules_confirm'), { runs, archives, size: fmt.bytes(bytes) }),
+    });
+  };
 }
 
 const fetchArchives = () => api.get<ArchiveObjectLite[]>('/admin/backups/list');

@@ -194,6 +194,23 @@ test('preview: what would go and why the rest stays; writes and deletes nothing'
   assert.equal(JSON.stringify(jobs.rows, (_k, v) => (typeof v === 'bigint' ? String(v) : v)), before);
 });
 
+test('preview: judged as the pass after the next run, which takes a place in every rule itself', async () => {
+  for (const d of [1, 8, 15]) addFullRun(`r${d}`, day(d, 2), ['a', 'b']);
+  const at = day(16);
+  const ids = async (policy: { retentionDays: number; keepLast?: number }) => {
+    const p = await previewExpiry('s', policy, at, { since: day(0), next: day(22, 2) });
+    assert.deepEqual([p.includesNextRun, p.runs.length], [true, 3], 'the run to come is not listed');
+    return p.runs.filter((r) => r.expiringArchives > 0).map((r) => r.id);
+  };
+  assert.deepEqual(await ids({ retentionDays: 1, keepLast: 3 }), ['r1']);
+  assert.deepEqual(await ids({ retentionDays: 1 }), ['r15', 'r8', 'r1'], 'the newest one loses its protection to the next');
+  assert.deepEqual(await ids({ retentionDays: 14 }), ['r8', 'r1'], 'a run made at the same time of day is over the limit by then');
+  // the prediction is what the pass does
+  addFullRun('r22', day(22, 2), ['a', 'b']);
+  await expireRuns(S, { retentionDays: 14 }, new Date(day(22, 2).getTime() + 60_000), deps);
+  assert.deepEqual(stored(), ['r15-a', 'r15-b', 'r22-a', 'r22-b']);
+});
+
 test('manual backups: kept until deleted by default; with a retention only they expire, never scheduled runs or restores', async () => {
   const manual = (id: string, d: number) => jobs.add({ id, userId: 'a', createdAt: day(d), downloadUrl: `mailbox/a/${id}.zip.enc`, triggeredBy: 'MANUAL' });
   manual('m1', 1); manual('m2', 2); manual('m40', 40);

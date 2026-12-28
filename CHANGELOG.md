@@ -34,6 +34,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   a daily backup when the clocks change; the zone of the schedule counts now.
 - The expected number of backups was too high when weekly or monthly backups are kept (16 instead of about 14).
 - Deleting a schedule now says that its backups are no longer deleted automatically.
+- What the keep rules delete is judged as the pass after the next backup will do it. Before, the preview could say
+  "nothing" and the next backup deleted one per rule.
+- Saving a time zone asks first when it would delete backups that the stored rules keep.
+- The dry run of the keep rules no longer fills the audit log.
 
 ---
 

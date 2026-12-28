@@ -174,6 +174,15 @@ export const loadRuns = (scheduleId: string | null): Promise<LoadedRuns> => load
 
 interface LoadedRuns { runs: BackupRun[]; keep: Set<string> }
 
+/** What no rule may delete; `jobs` newest first. */
+function protectedArchives(jobs: readonly JobRow[]): Set<string> {
+  // The newest completed archive of every mailbox is always kept, over ALL completed jobs.
+  const keep = newestArchivePerMailbox(jobs.filter((j) => j.status === 'COMPLETED'));
+  // and the newest one with every message, when a newer one is incomplete
+  for (const id of newestArchivePerMailbox(jobs.filter((j) => j.status === 'COMPLETED' && j.downloadUrl && runResult(j) === 'ok'))) keep.add(id);
+  return keep;
+}
+
 async function loadRunsWhere(where: object): Promise<LoadedRuns> {
   const jobs = await prisma.backupJob.findMany({
     // an EXPIRED system backup can still own its object manifest (dump deleted by hand)
@@ -181,10 +190,7 @@ async function loadRunsWhere(where: object): Promise<LoadedRuns> {
     orderBy: { createdAt: 'desc' },
     select: JOB_SELECT,
   }) as JobRow[];
-  // The newest completed archive of every mailbox is always kept, over ALL completed jobs.
-  const keep = newestArchivePerMailbox(jobs.filter((j) => j.status === 'COMPLETED'));
-  // and the newest one with every message, when a newer one is incomplete
-  for (const id of newestArchivePerMailbox(jobs.filter((j) => j.status === 'COMPLETED' && j.downloadUrl && runResult(j) === 'ok'))) keep.add(id);
+  const keep = protectedArchives(jobs);
   const byRun = new Map<string, JobRow[]>();
   for (const j of jobs) {
     const id = runIdOf(j);
@@ -444,11 +450,12 @@ export async function dailyExpiry(now: Date = new Date(), deps: ExpiryDeps = {})
 export interface RetentionPreview {
   runs: Array<RetentionVerdict & { id: string; createdAt: Date; archives: number; sizeBytes: number; expiringArchives: number; expiringBytes: number }>;
   /**
-   * Only stored runs are judged, as of now. The next pass runs after another backup,
-   * which takes a place in every keep rule itself: each rule may then release one more run.
+   * true: judged as the pass after the next run will do it — older by then, and with that run
+   * (a copy of the newest complete one) in the keep rules. false (no complete run yet, or the
+   * next time is unknown): the stored runs as of now.
    */
-  includesNextRun: false;
-  /** Runs that no rule keeps now and that would lose at least one archive. */
+  includesNextRun: boolean;
+  /** Runs that no rule keeps and that would lose at least one archive. */
   expiring: { runs: number; archives: number; bytes: number };
   /** Size of the newest completed run (storage estimate: every kept run is a full copy); null for an incremental one, where that is not so. */
   lastRunBytes: number | null;
@@ -469,22 +476,38 @@ export function dailyGrowth(runs: ReadonlyArray<{ createdAt: Date; sizeBytes: nu
   return days >= 1 ? Math.round(runs.slice(0, -1).reduce((n, r) => n + r.sizeBytes, 0) / days) : null;
 }
 
-/** Dry run of the keep rules for a schedule; newest run first, nothing is written. */
+/** `loaded` as it will be after a successful run at `at` with the mailboxes of the newest complete one; null without one. */
+function withNextRun(loaded: LoadedRuns, at: Date): LoadedRuns | null {
+  const like = loaded.runs.filter((r) => r.master && r.master.status === 'COMPLETED' && holdsArchive(r) && runResult(r.master) === 'ok')
+    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0];
+  if (!like) return null;
+  const copy = (j: JobRow): JobRow => ({ ...j, id: `next:${j.id}`, createdAt: at, pinnedAt: null });
+  const jobs = like.jobs.map(copy);
+  const next: BackupRun = { id: `next:${like.id}`, createdAt: at, master: copy(like.master!), jobs };
+  const stored = loaded.runs.flatMap((r) => r.jobs).sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  return { runs: [next, ...loaded.runs], keep: protectedArchives([...jobs, ...stored]) };
+}
+
+/** Dry run of the keep rules for a schedule; newest run first, nothing is written. `next`: when the schedule runs again. */
 export async function previewExpiry(
   scheduleId: string, policy: RetentionPolicy, now: Date = new Date(),
-  deps: { since?: Date } = {},
+  deps: { since?: Date; next?: Date | undefined } = {},
 ): Promise<RetentionPreview> {
   const since = deps.since ?? await retentionEnforcedSince(scheduleId, now, false);
-  const loaded = await loadRuns(scheduleId);
-  const runs = loaded.runs.filter(holdsArchive).sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-  const verdicts = verdictsOf(loaded, policy, now, since);
+  const stored = await loadRuns(scheduleId);
+  const after = deps.next ? withNextRun(stored, deps.next) : null;
+  const loaded = after ?? stored;
+  // the pass follows the run: a minute later a run made at the same time of day is over the limit
+  const at = after ? new Date(deps.next!.getTime() + 60_000) : now;
+  const runs = stored.runs.filter(holdsArchive).sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  const verdicts = verdictsOf(loaded, policy, at, since);
   const out = runs.map((r) => {
     const v = verdicts.get(r.id)!;
-    const stored = r.jobs.filter((j) => j.downloadUrl);
+    const archives = r.jobs.filter((j) => j.downloadUrl);
     const going = v.due ? expiringJobs(r, loaded.keep) : [];
     return {
       id: r.id, createdAt: r.createdAt, ...v,
-      archives: stored.length, sizeBytes: bytesOf(stored), expiringArchives: going.length, expiringBytes: bytesOf(going),
+      archives: archives.length, sizeBytes: bytesOf(archives), expiringArchives: going.length, expiringBytes: bytesOf(going),
     };
   });
   const expiring = out.filter((r) => r.expiringArchives > 0);
@@ -495,7 +518,7 @@ export async function previewExpiry(
     ? await prisma.backupStoreRun.findFirst({ where: { kind: 'check', bytesTotal: { not: null } }, orderBy: { startedAt: 'desc' }, select: { bytesTotal: true } }) : null;
   return {
     runs: out,
-    includesNextRun: false,
+    includesNextRun: after !== null,
     expiring: {
       runs: expiring.length,
       archives: expiring.reduce((n, r) => n + r.expiringArchives, 0),

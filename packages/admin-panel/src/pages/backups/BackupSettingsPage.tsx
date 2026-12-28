@@ -20,7 +20,7 @@ import { MissingRow, ScheduleRow } from './ScheduleRow.js';
 import { ScheduleEditor } from './ScheduleEditor.js';
 import { StorageBudget } from './StorageSettings.js';
 import {
-  scheduleCardId, ACTION_BTN, BACKUPS_KEY, LoadError, Notice, useBackupUsers, useBackupWrite, useSchedules, type BackupSchedule,
+  scheduleCardId, ACTION_BTN, BACKUPS_KEY, LoadError, Notice, useBackupUsers, useBackupWrite, useConfirmExpiry, useSchedules, type BackupSchedule,
 } from './shared.js';
 
 const TAB_UI: Record<SettingsTab, { label: TranslationKey; title: TranslationKey; desc: TranslationKey; icon: LucideIcon }> = {
@@ -119,6 +119,7 @@ function useNow(): Date {
 function Schedules({ editing, setEditing, onStarted }: { editing: Editing | null; setEditing: (e: Editing | null) => void; onStarted: () => void }) {
   const t = useT();
   const confirm = useConfirm();
+  const confirmExpiry = useConfirmExpiry();
   const now = useNow();
   const { data: schedules, isError, refetch } = useSchedules(true);
   const { data: users = [] } = useBackupUsers();
@@ -127,6 +128,11 @@ function Schedules({ editing, setEditing, onStarted }: { editing: Editing | null
   const [created, setCreated] = useState<string | null>(null);
   const runNow = useBackupWrite((id: string) => api.post(`/admin/backups/schedules/${id}/run-now`, {}), () => { onStarted(); return t('arx_bk_sched_triggered'); });
   const change = useBackupWrite(({ id, body }: { id: string; body: object }) => api.put(`/admin/backups/schedules/${id}`, body), () => t('arx_bk_sched_updated'));
+  const toLocalTime = useBackupWrite(async ({ id, body }: { id: string; body: object }) => {
+    if (!(await confirmExpiry(id, body))) return false;
+    await api.put(`/admin/backups/schedules/${id}`, body);
+    return true;
+  }, (saved) => (saved ? t('arx_bk_sched_updated') : undefined));
   const remove = useBackupWrite((id: string) => api.delete(`/admin/backups/schedules/${id}`), () => t('arx_bk_sched_deleted'));
   // future runs only; what the old ZIP backups would free is counted right away and shown below
   const toIncremental = useBackupWrite(async (s: BackupSchedule) => {
@@ -157,7 +163,7 @@ function Schedules({ editing, setEditing, onStarted }: { editing: Editing | null
       <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
         {schedules.map((s) => (
           <ScheduleRow key={s.id} schedule={s} users={users} now={now} busy={busy}
-            onToggle={() => change.mutate({ id: s.id, body: { enabled: !s.enabled } })} onLocalTime={(body) => change.mutate({ id: s.id, body })}
+            onToggle={() => change.mutate({ id: s.id, body: { enabled: !s.enabled } })} onLocalTime={(body) => toLocalTime.mutate({ id: s.id, body })}
             onRun={() => runNow.mutate(s.id)} onEdit={() => setEditing(s)} onDelete={() => void askDelete(s)} onRetention={() => toRetention(s.id)} onSwitch={() => void askSwitch(s)} />
         ))}
         {missing.map((scope) => <MissingRow key={scope} scope={scope} onCreate={() => setEditing(scope)} />)}
