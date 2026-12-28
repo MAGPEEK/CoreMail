@@ -4,13 +4,14 @@
  * The rules add up: a run goes only when no rule keeps it. `age` (retentionDays)
  * is always one of them, so a policy without keep values is plain age-based
  * retention. The other rules keep the newest run of each of the last n calendar
- * days / ISO weeks / months / years (UTC, like the schedules); only buckets that
+ * days / ISO weeks / months / years (in the zone of the schedule, UTC without one); only buckets that
  * contain a run count, so a missed day never shortens the history. Within a bucket
  * a complete run goes before a newer partial one.
  */
+import { isValidTimeZone, utcToWallClockMs } from '@coremail/core/calendar';
 import { retentionCutoff, type KeepField } from './schedule-input.js';
 
-export type RetentionPolicy = { retentionDays: number } & { [K in KeepField]?: number | null };
+export type RetentionPolicy = { retentionDays: number; timeZone?: string | null } & { [K in KeepField]?: number | null };
 
 /**
  * Every value `keepReasons` of a run can have; the admin panel needs a text for each. `preexisting`: made before
@@ -53,12 +54,12 @@ function isoWeekKey(d: Date): string {
   return monday.toISOString().slice(0, 10);
 }
 
-const TIERS: ReadonlyArray<{ field: KeepField; reason: KeepReason; bucket: (r: RetentionRun) => string }> = [
+const TIERS: ReadonlyArray<{ field: KeepField; reason: KeepReason; /** `at`: wall clock of the run as UTC. */ bucket: (r: RetentionRun, at: Date) => string }> = [
   { field: 'keepLast', reason: 'last', bucket: (r) => r.id },
-  { field: 'keepDaily', reason: 'daily', bucket: (r) => r.createdAt.toISOString().slice(0, 10) },
-  { field: 'keepWeekly', reason: 'weekly', bucket: (r) => isoWeekKey(r.createdAt) },
-  { field: 'keepMonthly', reason: 'monthly', bucket: (r) => r.createdAt.toISOString().slice(0, 7) },
-  { field: 'keepYearly', reason: 'yearly', bucket: (r) => r.createdAt.toISOString().slice(0, 4) },
+  { field: 'keepDaily', reason: 'daily', bucket: (_, at) => at.toISOString().slice(0, 10) },
+  { field: 'keepWeekly', reason: 'weekly', bucket: (_, at) => isoWeekKey(at) },
+  { field: 'keepMonthly', reason: 'monthly', bucket: (_, at) => at.toISOString().slice(0, 7) },
+  { field: 'keepYearly', reason: 'yearly', bucket: (_, at) => at.toISOString().slice(0, 4) },
 ];
 
 /** Verdict per run id. `policy: null` = no retention at all (manual backups by default). */
@@ -67,6 +68,8 @@ export function evaluateRetention(
 ): Map<string, RetentionVerdict> {
   const tierReasons = new Map<string, KeepReason[]>();
   const newestFirst = [...runs].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  const zone = policy?.timeZone && isValidTimeZone(policy.timeZone) ? policy.timeZone : null;
+  const wallClock = new Map(zone ? runs.map((r) => [r.id, new Date(utcToWallClockMs(r.createdAt.getTime(), zone))]) : []);
   for (const { field, reason, bucket } of TIERS) {
     const max = policy?.[field] ?? 0;
     const seen = new Map<string, Map<string, RetentionRun>>(); // group → bucket → run that takes it
@@ -74,7 +77,7 @@ export function evaluateRetention(
       if (!r.counts) continue;
       const buckets = seen.get(r.group) ?? new Map<string, RetentionRun>();
       seen.set(r.group, buckets);
-      const key = bucket(r);
+      const key = bucket(r, wallClock.get(r.id) ?? r.createdAt);
       const taken = buckets.get(key);
       if (taken ? !taken.complete && r.complete : buckets.size < max) buckets.set(key, r);
     }

@@ -6,7 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
-- **v12.6.0** — Backup schedules: clearer page, a fixed local time in summer and winter, backups missed while the server was off are made up for.
+- **v12.6.0** — Backup schedules and retention: clearer pages, a fixed local time in summer and winter, backups missed while the server was off are made up for.
 - **v12.5.0** — Protocols & clients: clearer page that also checks the ports; webmail policies: clearer page, exceptions of domains and mailboxes visible, blocked file types also blocked inside a saved message ([release notes](releases/v12.5.0.md)).
 - **v12.4.0** — Clearer pages for permissions, queues, certificates, backup, MCP and self-registration; role and area saved together; queue fixes; new MCP revision ([release notes](releases/v12.4.0.md)).
 - **v12.3.0** — Audit log by day in plain words, with views, one search and details with old and new values ([release notes](releases/v12.3.0.md)).

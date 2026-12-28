@@ -22,6 +22,16 @@ test('daily: the newest run of a UTC day; 23:59:59 and 00:00 are different days'
   assert.equal(v.get('2026-02-28T02:00:00Z')!.due, true);
 });
 
+test('days and months follow the zone of the schedule, also over the change of the clocks', () => {
+  // daily 01:30 in Berlin: 00:30 UTC in winter, 23:30 UTC of the day before in summer (from 2026-03-29)
+  const runs = [run('2026-03-28T00:30:00Z'), run('2026-03-29T00:30:00Z'), run('2026-03-29T23:30:00Z'), run('2026-03-31T23:30:00Z')];
+  const now = new Date('2026-06-01T00:00:00Z');
+  const local = evaluateRetention(runs, P({ keepDaily: 10, keepMonthly: 10, timeZone: 'Europe/Berlin' }), now, SINCE);
+  assert.equal(keptBy(local, 'daily').length, 4);
+  assert.deepEqual(keptBy(local, 'monthly').sort(), ['2026-03-29T23:30:00Z', '2026-03-31T23:30:00Z'], 'the last one is of April 1');
+  assert.equal(keptBy(evaluateRetention(runs, P({ keepDaily: 10 }), now, SINCE), 'daily').length, 3, 'UTC');
+});
+
 test('weekly: one ISO week across the year change is one bucket; Sunday and Monday are two', () => {
   // ISO week 2026-W01 = Mon 2025-12-29 … Sun 2026-01-04
   const runs = [run('2025-12-28T02:00:00Z'), run('2025-12-29T02:00:00Z'), run('2025-12-31T02:00:00Z'), run('2026-01-01T02:00:00Z'), run('2026-01-04T02:00:00Z'), run('2026-01-05T02:00:00Z')];

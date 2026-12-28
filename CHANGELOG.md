@@ -13,7 +13,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
-## [12.6.0] — 2026-12-28 — Backup schedules
+## [12.6.0] — 2026-12-28 — Backup schedules and retention
 
 ### Added
 - Backup schedules have a time zone (`timeZone`): a backup at 03:00 stays at 03:00 in summer. New schedules take the zone
@@ -26,6 +26,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   "…" menu. What has no schedule yet (all mailboxes, users and settings) is a row with "Einrichten".
 - All times of the page are in the zone of the browser. Before, the next run was shown in UTC next to a local last run.
 - "Alte Sicherungen übernehmen" shows only while there are old ZIP backups to take over.
+- Admin panel, retention: one row per schedule and one for manual backups, with the rule, the number of stored backups and
+  the expected number. Rules are edited in a dialog that shows at once what they would delete.
+
+### Fixed
+- Retention counted days, weeks and months in UTC. With the new time zone a nightly backup before 02:00 would have lost
+  a daily backup when the clocks change; the zone of the schedule counts now.
+- The expected number of backups was too high when weekly or monthly backups are kept (16 instead of about 14).
+- Deleting a schedule now says that its backups are no longer deleted automatically.
 
 ---
 

@@ -56,7 +56,7 @@ export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
     if (!on && name === copyName) setName('');
   };
 
-  const suggestion = !initial && !copy && (scope === 'full' || scope === 'system') ? { kind: scope as SuggestionKind, ...suggestSchedule(scope, inLocalTime) } : null;
+  const suggestion = !initial && applied?.kind !== scope && !copy && (scope === 'full' || scope === 'system') ? { kind: scope as SuggestionKind, ...suggestSchedule(scope, inLocalTime) } : null;
   const applySuggestion = (sg: Suggestion & { kind: SuggestionKind }) => {
     setName(t(sg.nameKey));
     setFreq('daily');

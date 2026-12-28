@@ -14,7 +14,7 @@ import { moveLive, type CopyTargetView } from '../../lib/backupStorage.js';
 import { restoreErrorKey } from '../../lib/backupItems.js';
 import { backupFileName, contentDispositionName } from '../../lib/backupNames.js';
 import type { ArchiveObjectLite, JobLite } from '../../lib/backupRestore.js';
-import { fill, relativeDay, type KeepRules, type Label, type Tone } from '../../lib/backupOverview.js';
+import { fill, relativeDay, type KeepRules, type Label, type RetentionPreview, type Tone } from '../../lib/backupOverview.js';
 
 export interface BackupJob extends JobLite {
   errorClass: string | null;
@@ -64,6 +64,15 @@ export function useJobs(enabled = true) {
     queryFn: () => api.get<BackupJob[]>('/admin/backups/jobs?limit=200'),
     refetchInterval: (q) => (q.state.data?.some((j) => RUNNING.includes(j.status)) ? 3_000 : 60_000),
     enabled,
+  });
+}
+
+/** Dry run of the keep rules of a schedule. */
+export const previewOf = (id: string, rules: KeepRules) => api.post<RetentionPreview>(`/admin/backups/schedules/${id}/retention-preview`, rules);
+
+export function useRetentionPreview(id: string, rules: KeepRules | null) {
+  return useQuery<RetentionPreview>({
+    queryKey: [BACKUPS_KEY, 'retention-preview', id, rules], queryFn: () => previewOf(id, rules!), enabled: !!rules, staleTime: 60_000, meta: { silentError: true },
   });
 }
 

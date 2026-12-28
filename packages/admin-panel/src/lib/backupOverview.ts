@@ -422,11 +422,6 @@ export function storeCareIssues(
 
 // ─── Retention of manual backups ────────────────────────────────────────────
 
-/** Backups made before this moment are older than `days` (backup-service retentionCutoff). */
-export function retentionCutoffDate(days: number, now: Date = new Date()): Date {
-  return new Date(now.getTime() - days * DAY_MS);
-}
-
 /** True when saving `next` days can delete backups that the stored rule would keep. */
 export function needsRetentionConfirm(stored: number | null, next: number | null): boolean {
   return next !== null && (stored === null || next < stored);
@@ -471,7 +466,8 @@ export function estimateKeptRuns(r: KeepRules, intervalDays: number): number {
   for (const [n, days] of [[r.keepLast, 0], [r.keepDaily, 1], [r.keepWeekly, 7], [r.keepMonthly, 30], [r.keepYearly, 365]] as const) {
     if (!n) continue;
     const step = Math.max(days, intervalDays); // only periods that contain a run count
-    runs += Math.max(0, n - Math.floor(covered / step));
+    // the period that is still running always holds one of the newest runs
+    runs += Math.max(0, n - Math.floor(covered / step) - (step > intervalDays ? 1 : 0));
     covered = Math.max(covered, n * step);
   }
   return runs;
@@ -495,11 +491,15 @@ export function fullRunKeys(runId: string, keys: readonly string[]): string[] {
   return keys.filter((k) => k.startsWith('full-backup/') && k.split('/').length >= 4 && (k.split('/')[2] === runId || k.split('/')[2]!.startsWith(`${runId}.ext.`))); // .ext.<id>: the copy lies on the external storage
 }
 
-/** The retention of a schedule in plain words. `t` translates. */
-export function retentionSentence(r: KeepRules, t: (key: TranslationKey) => string): string {
-  const parts = ([['keepLast', 'bsc_say_last'], ['keepDaily', 'bsc_say_daily'], ['keepWeekly', 'bsc_say_weekly'], ['keepMonthly', 'bsc_say_monthly'], ['keepYearly', 'bsc_say_yearly']] as const)
-    .flatMap(([field, key]) => (r[field] ? [fill(t(key), { n: r[field]! })] : []));
-  return fill(t('bsc_say_days'), { days: r.retentionDays }) + (parts.length ? ` ${t('bsc_say_also')} ${parts.join(', ')}.` : '');
+/** The rules in two short lines: what is kept in full, and what stays of the time before (null = nothing). */
+export function retentionText(r: KeepRules, intervalDays: number | null, t: (key: TranslationKey) => string): { all: string; also: string | null } {
+  const daily = r.keepDaily && intervalDays && r.keepDaily * Math.max(1, intervalDays) <= r.retentionDays ? null : r.keepDaily; // all of them are kept anyway
+  const parts = ([[daily, 'bsc_say_daily'], [r.keepWeekly, 'bsc_say_weekly'], [r.keepMonthly, 'bsc_say_monthly'], [r.keepYearly, 'bsc_say_yearly'], [r.keepLast, 'bsc_say_last']] as const)
+    .flatMap(([n, key]) => (n ? [fill(t(key), { n })] : []));
+  return {
+    all: fill(t(r.retentionDays === 1 ? 'bsc_say_day' : 'bsc_say_days'), { days: r.retentionDays }),
+    also: parts.length ? fill(t('bsc_say_also'), { list: parts.join(', ') }) : null,
+  };
 }
 
 // ─── The monthly ZIP copy ───────────────────────────────────────────────────

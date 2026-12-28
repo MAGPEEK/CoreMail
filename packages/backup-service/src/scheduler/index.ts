@@ -333,7 +333,7 @@ export async function finishScheduleRun(schedule: ScheduleRow, outcome: JobOutco
     try {
       const cur = await prisma.backupSchedule.findUnique({
         where: { id: schedule.id },
-        select: { name: true, retentionDays: true, keepLast: true, keepDaily: true, keepWeekly: true, keepMonthly: true, keepYearly: true },
+        select: { name: true, timeZone: true, retentionDays: true, keepLast: true, keepDaily: true, keepWeekly: true, keepMonthly: true, keepYearly: true },
       });
       if (cur) await expireRuns({ id: schedule.id, name: cur.name }, cur, new Date(), { onProblem: notifyExpiryProblem });
     } catch (err) {

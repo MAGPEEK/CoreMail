@@ -54,7 +54,7 @@ of the browser, so a backup at 03:00 stays at 03:00 in summer and winter. In the
 doubled. `null` = UTC: schedules made before 12.6, by `/schedules/recommended` or by an API client that does not send the
 field. The page shows such a time in the zone of the browser and offers "Uhrzeit fest einstellen"; editing it does the
 same. Own cron expressions, and a monthly day that would become another one, stay UTC. `GET /schedules` answers with
-`nextRunAt`. Retention and the calendar of the overview count days in UTC.
+`nextRunAt`. Retention counts days in that zone too; the calendar of the overview counts them in UTC.
 
 **Missed runs (12.6):** one minute after the start of the backup-service every enabled schedule that was due since its last
 change (run, edit, switched on) is started, one per schedule and one after the other, however many runs were missed. A backup
@@ -83,7 +83,7 @@ that no rule keeps are removed. The rules add up — one of them is enough to ke
 | pin | a pinned run, until it is unpinned |
 
 The `keep…` fields are 1–3650 or `null` (rule off); all `null` = `retentionDays` alone. Days, weeks,
-months and years are UTC. A partial run (some mailboxes failed or incomplete) takes the place of
+months and years are those of the time zone of the schedule (12.6; UTC without one). A partial run (some mailboxes failed or incomplete) takes the place of
 a day, week, month or year only when that has no complete run; a run whose main job was deleted is
 treated like a partial one. A failed run is kept by `retentionDays` only. Every kept ZIP or MBOX run is a full copy; incremental
 runs share their messages (section 5a).
@@ -104,6 +104,10 @@ after the next run), and backups made before retention was first enforced on thi
   would remove and why the others stay. Nothing is saved or deleted. It judges the stored runs as of
   now (`includesNextRun: false`): the rules are applied after the next successful run, which takes a
   place in every `keep…` rule itself, so each rule may then release one more run than shown.
+- **When nothing is deleted:** a paused schedule has no runs, so its backups stay. The backups of a deleted schedule stay
+  until they are deleted by hand; no rule applies to them any more (exception: the monthly ZIP copy, section 5b).
+- **Admin panel:** the tab "Aufbewahrung" has one row per schedule and one for the manual backups, with the rule, how many
+  are stored and about how many stay in the long run. The dialog shows what the rules would delete while they are typed.
 - **Pin:** `PUT /backups/jobs/:id/pin` (`{ note }`, at most 200 characters) and `DELETE`. The pin
   belongs to the whole run, also when it is set through one mailbox archive. A pinned
   backup cannot be deleted by hand either (409 `BACKUP_PINNED`): unpin it first.

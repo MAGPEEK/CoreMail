@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { translations } from '../i18n/translations.ts';
 import {
   calendarKeyTarget, cronIntervalDays, estimateKeptRuns, fill, fullRunKeys, healthReasonKey, keepForm, mailboxLabel, mailboxSources,
-  monthWeeks, parseKeepForm, retentionChips, scheduleStatusLabel, scopeKey, shiftMonth, triggerKey, cadenceCron, scheduleTime, waitText, parseCadence, suggestSchedule, needsRetentionConfirm, retentionCutoffDate, retentionSentence, copyScheduleBody, copyTaken, settingsPath, settingsTabOf, settingsTabOfReason, SETTINGS_TABS, relativeDay, storeCareIssues,
+  monthWeeks, parseKeepForm, retentionChips, scheduleStatusLabel, scopeKey, shiftMonth, triggerKey, cadenceCron, scheduleTime, waitText, parseCadence, suggestSchedule, needsRetentionConfirm, retentionText, copyScheduleBody, copyTaken, settingsPath, settingsTabOf, settingsTabOfReason, SETTINGS_TABS, relativeDay, storeCareIssues,
   KEEP_REASON_KEYS, RESULT_LABELS, type KeepReason,
 } from './backupOverview.ts';
 import type { RestoreSource } from './backupRestore.ts';
@@ -96,7 +96,8 @@ test('storage estimate: rules add up, overlapping periods count once', () => {
   const rules = (o: object) => ({ retentionDays: 14, keepLast: null, keepDaily: null, keepWeekly: null, keepMonthly: null, keepYearly: null, ...o });
   assert.equal(estimateKeptRuns(rules({}), 1), 14);
   assert.equal(estimateKeptRuns(rules({ keepDaily: 7 }), 1), 14, 'the last 7 days are among the 14');
-  assert.equal(estimateKeptRuns(rules({ keepDaily: 7, keepWeekly: 4, keepMonthly: 6 }), 1), 22);
+  assert.equal(estimateKeptRuns(rules({ keepDaily: 7, keepWeekly: 4, keepMonthly: 6 }), 1), 20);
+  assert.equal(estimateKeptRuns(rules({ retentionDays: 7, keepDaily: 7, keepWeekly: 4, keepMonthly: 6 }), 1), 14, '13 to 15 when every night of four years is played through');
   assert.equal(estimateKeptRuns(rules({ keepDaily: 7 }), 7), 7, 'a weekly run: 7 days with a run');
   assert.equal(estimateKeptRuns(rules({ retentionDays: 1 }), 30), 1);
   assert.deepEqual(['0 2 * * *', '5 * * * *', '0 2 * * 1', '0 2 1 * *', '*/5 * * * *', '0 2 * 3 *', 'x'].map(cronIntervalDays), [1, 1 / 24, 7, 30, null, null, null]);
@@ -178,16 +179,16 @@ test('suggestion: default time, then 30 minutes after the latest schedule of the
   assert.deepEqual([full.cron, full.shifted], ['15 0 * * *', true]);
 });
 
-test('manual retention: cut-off date and when saving asks first', () => {
-  assert.equal(retentionCutoffDate(45, new Date('2026-12-27T12:00:00Z')).toISOString().slice(0, 10), '2026-11-12');
+test('manual retention: when saving asks first', () => {
   assert.deepEqual([[null, 30], [45, 30], [30, 45], [30, 30], [30, null]].map(([a, b]) => needsRetentionConfirm(a!, b!)), [true, true, false, false, false]);
 });
 
 test('retention in words: the age rule, then every keep rule that is set', () => {
   const rules = { retentionDays: 30, keepLast: null, keepDaily: 7, keepWeekly: null, keepMonthly: 6, keepYearly: null };
-  const t = (key: string) => ({ bsc_say_days: 'all {days}d.', bsc_say_also: 'Also', bsc_say_daily: '{n} days', bsc_say_monthly: '{n} months' }[key] ?? key);
-  assert.equal(retentionSentence(rules, t), 'all 30d. Also 7 days, 6 months.');
-  assert.equal(retentionSentence({ ...rules, keepDaily: null, keepMonthly: null }, t), 'all 30d.');
+  const t = (key: string) => ({ bsc_say_day: 'last day', bsc_say_days: 'all {days}d', bsc_say_also: 'plus {list}', bsc_say_daily: '{n} days', bsc_say_monthly: '{n} months' }[key] ?? key);
+  assert.deepEqual(retentionText(rules, 1, t), { all: 'all 30d', also: 'plus 6 months' }, 'the daily ones are among the 30 days');
+  assert.deepEqual(retentionText(rules, 7, t), { all: 'all 30d', also: 'plus 7 days, 6 months' }, 'a weekly run: 7 days with a run are 7 weeks');
+  assert.deepEqual(retentionText({ ...rules, retentionDays: 1, keepDaily: null, keepMonthly: null }, null, t), { all: 'last day', also: null });
 });
 
 test('settings page: tab and path in both directions, a health reason leads to its tab', () => {
