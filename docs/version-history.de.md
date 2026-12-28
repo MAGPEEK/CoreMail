@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v12.2.0** — Systemprotokolle nach Tagen und in klaren Worten, mit Ansichten und zusammengefassten Abweisungen; der Aufbewahrungslauf bricht nicht mehr an der Zeitgrenze ab ([Release Notes](releases/v12.2.0.md)).
 - **v12.1.0** — Alle Sicherungen auf dem externen Speicher (S3-kompatibel, Azure Blob oder eingebundener Ordner): Umzug mit Gegenlesen und Fortschritt, Rückweg, Leeren des alten Speichers als eigener Schritt ([Release Notes](releases/v12.1.0.md)).
 - **v12.0.0** — Breaking: Objektsperre für Sicherungen entfernt. Synology C2 Object Storage als externer Speicher, Prüfung des externen Speichers auf Knopfdruck, Reiter „Speicher“ auf zwei Karten aufgeräumt, Speicher-Ermittlung über alle Knoten, gelöschte Sicherungen verschwinden auf Buckets mit Versionen samt allen Versionen ([Release Notes](releases/v12.0.0.md)).
 - **v11.0.1** — Korrekturen am externen Backup-Speicher: keine falsche Zahl mehr im Hinweis nach einem Speicherwechsel, ein abgelehntes Verwerfen steht als fehlgeschlagen im Audit-Log, ein nicht schreibbarer Ordner wird als Ursache genannt ([Release Notes](releases/v11.0.1.md)).

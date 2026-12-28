@@ -1,6 +1,6 @@
 {
   "name": "coremail",
-  "version": "12.1.0",
+  "version": "12.2.0",
   "private": true,
   "packageManager": "pnpm@11.28.9",
   "description": "CoreMail — self-hosted open-source mail and groupware server",

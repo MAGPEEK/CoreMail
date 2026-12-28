@@ -11,6 +11,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+---
+
+## [12.2.0] — 2026-12-28 — System logs by day, retention fix
+
 ### Added
 
 - System logs: views for errors and warnings, refused mail, messages and security events; one search over the text and the client address; a period and a service filter. `GET /admin/logs` takes `view`, `reason` and `groupTz`, new `GET /admin/logs/services`.
