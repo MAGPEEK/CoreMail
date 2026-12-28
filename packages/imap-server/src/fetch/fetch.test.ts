@@ -307,7 +307,7 @@ test('UID STORE 1:* on 2500 messages runs in batches of 1000 ids, one transactio
   assert.ok(rows.every((r) => r.flags.includes('\\Flagged')));
 });
 
-test('UID COPY of 2500 messages stays one transaction (atomic, RFC 9051 §6.4.7) with a timeout scaled to the size', async () => {
+test('UID COPY of 2500 messages stays one transaction (atomic, RFC 9051 §6.4.7) with a long timeout', async () => {
   rows = Array.from({ length: 2500 }, (_, i) => baseRow({ id: `c${i}`, uid: i + 1, modSeq: 1n }));
   const fake = prismaFake as unknown as Record<string, Record<string, unknown>>;
   const saved = { folder: fake['folder']!['findFirst'], create: fake['message']!['create'] };
@@ -321,7 +321,7 @@ test('UID COPY of 2500 messages stays one transaction (atomic, RFC 9051 §6.4.7)
     await handleCopy(s as never, 'C1', ['1:*', 'Archive'], true);
     assert.match(text(), /C1 OK \[COPYUID 9 /);
     assert.equal(transactions, 1);
-    assert.equal(lastTimeout, 30_000);
+    assert.equal(lastTimeout, 120_000);
   } finally {
     fake['folder']!['findFirst'] = saved.folder;
     fake['message']!['create'] = saved.create;

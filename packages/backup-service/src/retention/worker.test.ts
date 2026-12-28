@@ -550,6 +550,19 @@ describe('retention evidence (10.13)', () => {
     assert.equal(run['itemsMarked'], 0);
   });
 
+  test('12.2: moves are written 100 at a time (a slow database must not end the transaction)', async () => {
+    oneUser('u');
+    folder('u-Trash', 'mb-u', 'Trash');
+    const trash = tag('trash-30', 'RPT', 'DELETE_AND_ALLOW_RECOVERY', 30, 'DELETED_ITEMS');
+    extra.tags.push(trash);
+    extra.policies.push(policy('p', [trash], [{ target: 'GLOBAL' }]));
+    for (let i = 0; i < 250; i++) msg(`t${String(i).padStart(3, '0')}`, 'u-Trash', 40);
+    const r = await runRetentionPolicies();
+    assert.deepEqual(r.errors, []);
+    assert.equal(r.itemsSoftDeleted, 250);
+    assert.deepEqual(extra.audits.map((a) => (a['changes'] as Row)['count']), [100, 100, 50]);
+  });
+
   test('RETENTION_DRY_RUN: no audit rows, run marked dryRun; the sweep counts beyond 500', async () => {
     oneUser('u');
     folder('u-RI', 'mb-u', 'Recoverable Items');

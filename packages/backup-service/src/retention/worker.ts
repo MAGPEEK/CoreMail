@@ -41,7 +41,7 @@
  *      purged; anything in "Recoverable Items/Purges" is purged.
  *   6. Throttling: RETENTION_WORK_CYCLE_SEC (default 24 h) per run; the run also
  *      stops between pages when its cluster lock is lost (AbortSignal).
- *   7. 10.13 evidence: every written batch (≤ BATCH_SIZE items of one tag in one
+ *   7. 10.13 evidence: every written batch (≤ BATCH_SIZE / WRITE_BATCH_SIZE items of one tag in one
  *      folder) gets one AuditLog row (actor "System", `retention.batch.delete|move|mark`,
  *      target = mailbox, tag, count, the first AUDIT_ID_CAP message ids).
  *      A dry run (RETENTION_DRY_RUN) and a preview
@@ -75,6 +75,8 @@ const DAY_MS                = 86_400_000;
 const PAGE_SIZE             = 2000;
 /** Messages written per transaction (and per audit row). */
 const BATCH_SIZE            = 500;
+/** Items moved or marked per transaction: one UPDATE each, and the mailbox stays locked until the commit. */
+const WRITE_BATCH_SIZE      = 100;
 /** Message ids listed in one batch audit row (the row always has the full count). */
 export const AUDIT_ID_CAP   = 200;
 /** Items listed in a preview response (the counts are never capped). */
@@ -701,7 +703,7 @@ async function applyForMailbox(
             OR: [...tagIds].map((retentionTagId) => ({ retentionTagId })),
           };
           ctx.preview?.add(mailboxId, owner?.email ?? null, folder, kind, ids.length);
-          for (const chunk of chunks(ids, BATCH_SIZE)) {
+          for (const chunk of chunks(ids, bucket === 'hardDelete' ? BATCH_SIZE : WRITE_BATCH_SIZE)) {
             if (bucket === 'hardDelete') {
               if (ctx.dryRun) { ctx.result.itemsHardDeleted += chunk.length; continue; }
               const { ids: removed, n } = await hardDelete(mailboxId, chunk, guard);
@@ -735,7 +737,7 @@ async function applyForMailbox(
         }
         for (const { tag, items } of marks.values()) {
           ctx.preview?.add(mailboxId, owner?.email ?? null, folder, 'mark', items.length);
-          for (const part of chunks(items, BATCH_SIZE)) {
+          for (const part of chunks(items, WRITE_BATCH_SIZE)) {
             if (!ctx.dryRun) {
               await prisma.$transaction(async (tx) => {
                 for (const { id, expiresAt } of part) await touchMessages(tx, [id], { retentionExpiresAt: expiresAt }, {

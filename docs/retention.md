@@ -56,7 +56,7 @@ The eye icon on a policy runs `POST /api/v1/admin/compliance/retention/:id/previ
 (area compliance, write; organisation-wide). The worker evaluates the policy **as if it were
 enabled**, merged with the other enabled policies, over the mailboxes it reaches — without any
 write and without the recovery sweep. It counts every matching item (writes happen in batches of
-500; the count is not capped):
+500, moves and marks of 100; the count is not capped):
 
 - counts per action, per mailbox (largest first, at most 500 listed) and per folder — complete;
 - a sample of at most 200 items (mailbox, folder, delivery date, due date, action, tag);

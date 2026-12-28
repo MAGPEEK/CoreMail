@@ -20,6 +20,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 - System logs: the list is divided by days, every entry is one line in plain words and opens its details. The log levels moved behind the button "Protokollstufen" and include `mapi-server`.
 
+### Fixed
+
+- Retention: a run that had to move some hundred items of one mailbox could end with "Transaction already closed" and leave them all in place. Moves and marks are written 100 at a time.
+- Database transactions may take 60 seconds instead of 5, so moving many messages at once in the webmail or over IMAP no longer fails on a slow database.
+
 ---
 
 ## [12.1.0] — 2026-12-27 — All backups on the external storage

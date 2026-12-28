@@ -12,6 +12,8 @@ declare global {
 
 function createPrismaClient(): PrismaClient {
   return new PrismaClient({
+    // the default of 5 s ends a move of some hundred messages when each write waits for the standby
+    transactionOptions: { timeout: 60_000 },
     log: [
       { level: 'error', emit: 'event' },
       { level: 'warn', emit: 'event' },

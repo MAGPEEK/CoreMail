@@ -665,7 +665,7 @@ export async function handleCopy(
   }
   // Fresh UIDs + one modSeq in the target, reserved atomically (never a stale uidNext).
   // RFC 9051 §6.4.7: a failed COPY leaves the target unchanged (a retry must not duplicate),
-  // so one transaction — not batches — with a timeout scaled to the number of messages.
+  // so one transaction — not batches — with a long timeout.
   const mapping = await prisma.$transaction(async (tx) => {
     const all: Array<{ oldUid: number; newUid: number }> = [];
     // flags re-read in the transaction: a STORE since loadMessages is copied, not overwritten;
@@ -680,7 +680,7 @@ export async function handleCopy(
       })).mapping);
     }
     return all.sort((a, b) => a.oldUid - b.oldUid);
-  }, { timeout: Math.min(120_000, 5_000 + sourceMsgs.length * 10), maxWait: 10_000 });
+  }, { timeout: 120_000, maxWait: 10_000 });
   if (mapping.length > 0) await refreshCounters([target.id]);
 
   if (mapping.length === 0) { await completeWithUpdates(session, tag, 'COPY completed (no messages matched)'); return; }
