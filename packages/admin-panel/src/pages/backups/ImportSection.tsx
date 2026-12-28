@@ -31,8 +31,9 @@ export function ImportSection() {
 
   if (!data) return isError ? <LoadError onRetry={() => void refetch()} /> : null;
   const view = importView(data);
-  // nothing to take over, nothing going on and nothing to tell: no section
-  const told = view.kind === 'idle' ? false : view.kind !== 'result' || !!view.run.errorMsg || view.run.pending > 0;
+  // nothing to take over, nothing going on and nothing to tell: no section. The result of an import stays for a day.
+  const told = view.kind === 'idle' ? false : view.kind !== 'result' || !!view.run.errorMsg || view.run.pending > 0
+    || Date.now() - Date.parse(view.run.finishedAt ?? view.run.startedAt) < 86_400_000;
   if (!data.available && !told) return null;
   const busy = view.kind === 'running' || view.kind === 'checking';
   const askStart = async (plan: ImportRun) => {

@@ -394,6 +394,11 @@ export function scheduleTime(s: { cron: string; timeZone?: string | null; nextRu
   return { cadence: local, cron: cadenceCron(local), timeZone: zone, converted: true };
 }
 
+/** The clocks of the browser's zone change during the year. */
+export function hasSummerTime(year: number = new Date().getFullYear()): boolean {
+  return new Date(year, 0, 1).getTimezoneOffset() !== new Date(year, 6, 1).getTimezoneOffset();
+}
+
 /** "in 5 Std." up to the next run; null once it has passed. */
 export function waitText(at: Date, now: Date): { key: TranslationKey; n: number } | null {
   const minutes = Math.ceil((at.getTime() - now.getTime()) / 60_000);

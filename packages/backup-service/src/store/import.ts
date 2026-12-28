@@ -776,12 +776,17 @@ export async function resumeImport(store: BackupStore, o: Pick<ImportOptions, 'o
   return startImport(store, { ...o, triggeredBy: 'CRON', dryRun: false, scope: { asOf: new Date(p.asOf), schedules: p.schedules } });
 }
 
-/** An old backup is there that an import could take over; by its rows only, the dry run looks closer. */
+/** An old backup is there that an import could take over; by its rows only, the dry run looks closer. What an import left behind is in its `pending`. */
 async function hasImportable(): Promise<boolean> {
-  const scope = await scopeNow(new Date());
-  const copies = new Set((await prisma.backupSchedule.findMany({ where: { secondCopy: true }, select: { id: true } })).map((s) => s.id));
-  return (await candidates(scope, [])).some((j) => leftoverZip(j) !== null || (j.format === 'zip' && archiveKeyInfo(j.downloadUrl!).format === 'zip'
-    && !j.caseReference && !metaOf(j)['secondCopy'] && !copies.has(j.scheduleId ?? '') && scope.schedules.includes(j.scheduleId)));
+  const { schedules } = await scopeNow(new Date());
+  const copies = (await prisma.backupSchedule.findMany({ where: { secondCopy: true }, select: { id: true } })).map((s) => s.id);
+  return await prisma.backupJob.findFirst({
+    where: {
+      scope: 'user', status: 'COMPLETED', downloadUrl: { not: null }, format: 'zip', caseReference: null,
+      OR: [{ scheduleId: null }, { scheduleId: { in: schedules.filter((id): id is string => id !== null && !copies.includes(id)) } }],
+    },
+    select: { id: true },
+  }) !== null;
 }
 
 /** `GET /store/import`: the newest run, the newest dry run, and whether there is anything to take over. */

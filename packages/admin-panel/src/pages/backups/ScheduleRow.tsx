@@ -9,7 +9,7 @@ import { Toggle } from '../../components/Toggle.js';
 import { useT } from '../../i18n/useT.js';
 import type { TranslationKey } from '../../i18n/translations.js';
 import { isSwitchable } from '../../lib/backupImport.js';
-import { browserZone, fill, scheduleStatusLabel, scheduleTime, waitText, RESULT_LABELS, type BackupRun } from '../../lib/backupOverview.js';
+import { browserZone, fill, hasSummerTime, scheduleStatusLabel, scheduleTime, waitText, RESULT_LABELS, type BackupRun } from '../../lib/backupOverview.js';
 import { BACKUPS_KEY, StateText, useFmt, type BackupSchedule, type UserItem } from './shared.js';
 
 /** Weekday texts, index 0 = Sunday like cron; shown Monday first. */
@@ -76,7 +76,7 @@ export function ScheduleRow({ schedule: s, users, now, busy, ...on }: Props) {
           <Toggle active={s.enabled} label={s.name} disabled={busy} onToggle={on.onToggle} />
         </Can>
       </div>
-      {local.converted && (
+      {local.converted && c.kind !== 'hourly' && hasSummerTime() && (
         <p className="order-2 col-span-full text-fg-muted">
           {t('bsc_utc_hint')}{' '}
           <Can area="servers" access="write" mode="hide">

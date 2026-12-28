@@ -52,7 +52,7 @@ every shared mailbox — since 10.9.3; before: active users only), `user` (one m
 **Time zone (12.6):** `timeZone` of a schedule is the IANA zone its cron expression is read in; the dialog stores the zone
 of the browser, so a backup at 03:00 stays at 03:00 in summer and winter. In the night the clocks change a run is neither left out nor
 doubled. `null` = UTC: schedules made before 12.6, by `/schedules/recommended` or by an API client that does not send the
-field. The page shows such a time in the zone of the browser and offers "Uhrzeit fest einstellen"; editing it does the
+field. A `PUT` without the field keeps the stored zone: send `null` with a cron expression meant in UTC. The page shows such a time in the zone of the browser and offers "Uhrzeit fest einstellen"; editing it does the
 same. Own cron expressions, and a monthly day that would become another one, stay UTC. `GET /schedules` answers with
 `nextRunAt`. Retention counts days in that zone too; the calendar of the overview counts them in UTC.
 

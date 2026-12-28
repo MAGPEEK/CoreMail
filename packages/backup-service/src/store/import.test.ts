@@ -668,7 +668,7 @@ test('something to take over: a manual ZIP and one of a switched schedule, never
   job('b', { scheduleId: 'copy' });
   job('c', { caseReference: 'x' });
   job('d', { format: 'mbox', downloadUrl: 'mailbox/u1/d.mbox.enc' });
-  job('e', { progressMeta: { secondCopy: true } });
+  job('e', { scheduleId: 'deleted', progressMeta: { secondCopy: true } });
   assert.equal((await importState()).available, false);
   job('f', {});
   assert.equal((await importState()).available, true);
