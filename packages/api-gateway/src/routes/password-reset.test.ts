@@ -39,6 +39,7 @@ const { authRouter, settleForgotPasswordWork } = await import('./auth.js');
 const { recoveryEmailRouter } = await import('./recovery-email.js');
 const { adminGlobalSettingsRouter } = await import('./admin/global-settings.js');
 const lib = await import('../lib/password-reset.js');
+const { outboundRetryStepMs } = await import('@coremail/storage/queue-options');
 
 const PW = 'correct horse battery';
 const SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
@@ -301,6 +302,7 @@ test('recovery address routes: re-auth, hosted address refused, confirmation, no
   assert.equal((await call('/auth/recovery-email/confirm', { token: confirmToken })).status, 200);
   assert.equal((await call('/auth/recovery-email/confirm', { token: confirmToken })).status, 400, 'single use');
   state = json((await call('/api/v1/user/recovery-email', undefined, { token })).text);
+  assert.equal(state['addressHosted'], false);
   assert.equal(state['address'], 'alice@private.example.net');
 
   // A change notifies the previously confirmed address and the own mailbox.
@@ -341,4 +343,9 @@ test('admin settings: read + partial update, audited diff, counts', async () => 
 
   const userToken = await loginToken('alice@example.com');
   assert.equal((await call('/api/v1/admin/settings/password-reset', undefined, { token: userToken })).status, 403);
+});
+
+test('a reset link is tried only while it is valid, whatever the retry setting', () => {
+  const tries = (first: number) => lib.attemptsWithin(900, (n) => outboundRetryStepMs(n, first));
+  assert.deepEqual([60_000, 3_600_000, 1000].map(tries), [3, 1, 3]);
 });

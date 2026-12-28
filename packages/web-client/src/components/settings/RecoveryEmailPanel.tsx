@@ -19,6 +19,8 @@ import { Group } from './controls.js';
 
 interface RecoveryState {
   address: string | null;
+  /** Its domain is hosted on this server by now: no reset link is sent there. */
+  addressHosted?: boolean;
   verifiedAt: string | null;
   pendingAddress: string | null;
   pendingExpiresAt: string | null;
@@ -72,12 +74,13 @@ export function RecoveryEmailPanel() {
       <div className="text-sm">
         {data.address ? (
           <p className="flex items-center gap-2 text-fg">
-            <MailCheck size={14} className="text-success-fg shrink-0" aria-hidden="true" />
+            <MailCheck size={14} className={data.addressHosted ? 'text-fg-muted shrink-0' : 'text-success-fg shrink-0'} aria-hidden="true" />
             <span>{t('sspr_panel_current')}: <strong className="font-medium">{data.address}</strong></span>
           </p>
         ) : (
           <p className="text-fg-muted">{t('sspr_panel_none')}</p>
         )}
+        {data.addressHosted && <p className="text-xs text-warning-fg mt-1" role="status">{t('sspr_panel_hosted')}</p>}
         {data.pendingAddress && (
           <p className="text-xs text-warning-fg mt-1" role="status">
             {fmt(t('sspr_panel_pending'), { address: data.pendingAddress, date: when(data.pendingExpiresAt) })}

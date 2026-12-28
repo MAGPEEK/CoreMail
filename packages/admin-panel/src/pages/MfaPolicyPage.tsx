@@ -140,9 +140,9 @@ function Remember({ value, onChange, max, label, canWrite }: {
 }) {
   const t = useT();
   const text = (d: number) => (d === 0 ? t('mfp_remember_off') : `${d} ${t(d === 1 ? 'unit_day' : 'unit_days')}`);
-  if (!canWrite) return <p className="text-fg">{text(value)}</p>;
   // stays while typing: 300 passes 30 on its way
   const [custom, setCustom] = useState(false);
+  if (!canWrite) return <p className="text-fg">{text(value)}</p>;
   const choice = custom && value > 0 ? 'custom' : rememberChoice(value);
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -353,6 +353,7 @@ function PolicyTable({ data }: { data: PolicyResponse }) {
   const saved = data.policy;
   // only the edits are kept: a refetch (after a changed exception) must not wipe them
   const [edits, setEdits] = useState<Partial<MfaPolicyForm>>({});
+  const [discards, setDiscards] = useState(0); // new fields after a discard
   const typed: MfaPolicyForm = { ...saved, ...edits };
   // never longer for administrators than for users; the typed value comes back when the other one allows it
   const form: MfaPolicyForm = { ...typed, rememberDaysAdmins: Math.min(typed.rememberDaysAdmins, typed.rememberDays) };
@@ -420,9 +421,9 @@ function PolicyTable({ data }: { data: PolicyResponse }) {
             </>} />
           )}
           <Row label={t('mfp_remember')}
-            admins={<Remember value={form.rememberDaysAdmins} max={form.rememberDays} label={forGroup('mfp_remember', 'mfp_admins')}
-              onChange={(rememberDaysAdmins) => set({ rememberDaysAdmins })} canWrite={canWrite} />}
-            users={<Remember value={form.rememberDays} max={REMEMBER_MAX_DAYS} label={forGroup('mfp_remember', 'mfp_users')}
+            admins={<Remember key={`a${discards}`} value={form.rememberDaysAdmins} max={form.rememberDays} label={forGroup('mfp_remember', 'mfp_admins')}
+              onChange={(days) => set({ rememberDaysAdmins: Math.min(days, form.rememberDays) })} canWrite={canWrite} />}
+            users={<Remember key={`u${discards}`} value={form.rememberDays} max={REMEMBER_MAX_DAYS} label={forGroup('mfp_remember', 'mfp_users')}
               onChange={(rememberDays) => set({ rememberDays })} canWrite={canWrite} />} />
         </div>
         <p className="flex items-start gap-1.5 text-xs text-fg-muted"><Info size={14} className="mt-px shrink-0" aria-hidden="true" />{t('mfp_app_password')}</p>
@@ -432,7 +433,7 @@ function PolicyTable({ data }: { data: PolicyResponse }) {
 
       {needsFactor && <FactorNotice text={t('mfp_weaken_needs_factor')} />}
       <SaveBar count={count} saving={save.isPending} canWrite={canWrite && !needsFactor && problem === null} error={count > 0 ? error : null}
-        onSave={() => save.mutate()} onDiscard={() => { setEdits({}); save.reset(); }} />
+        onSave={() => save.mutate()} onDiscard={() => { setEdits({}); setDiscards(discards + 1); save.reset(); }} />
     </>
   );
 }

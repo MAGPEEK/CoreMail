@@ -8,7 +8,7 @@
 import { prisma } from '@coremail/storage';
 import { createLogger, getRedisClient } from '@coremail/core';
 import { isSnapshotKey } from '../store/object-codec.js';
-import { deleteObject, objectSize, storeMovedAt, storePlace } from '../upload/s3.js';
+import { deleteObject, objectOnStore, objectSize, storeMovedAt, storePlace } from '../upload/s3.js';
 import { isExternalKey, onCurrentTarget } from '../upload/copy-target.js';
 import { COPY_VALUES, newestArchivePerMailbox } from './schedule-input.js';
 import { NO_BACKUP_SCOPES, RUNNING_STATUSES } from './job-progress.js';
@@ -512,18 +512,31 @@ export async function previewExpiry(
   const at = after ? new Date(after.ended.getTime() + 60_000) : now;
   const runs = stored.runs.filter(holdsArchive).sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   const verdicts = verdictsOf(loaded, policy, at, since);
-  const out = await Promise.all(runs.map(async (r) => {
+  const out: RetentionPreview['runs'] = [];
+  // one unanswered look is enough: the storage does not answer now, the archives count as expiring
+  let answers = true;
+  const look = async (key: string): Promise<boolean | null> => {
+    const on = answers ? await objectOnStore(key) : null;
+    answers &&= on !== null;
+    return on;
+  };
+  for (const r of runs) {
     const v = verdicts.get(r.id)!;
     const archives = r.jobs.filter((j) => j.downloadUrl);
     // an archive on a former storage stays, the pass cannot delete it
-    const stays = v.due ? await Promise.all(expiringJobs(r, loaded.keep).map(async (j) => [j, await jobElsewhere(j).catch(() => false)] as const)) : [];
-    const going = stays.filter(([, elsewhere]) => !elsewhere).map(([j]) => j);
-    if (going.length < stays.length) v.keepReasons = [...v.keepReasons, ELSEWHERE];
-    return {
+    const due = v.due ? expiringJobs(r, loaded.keep) : [];
+    const going: JobRow[] = [];
+    for (let i = 0; i < due.length; i += 20) {
+      const part = due.slice(i, i + 20);
+      const elsewhere = await Promise.all(part.map((j) => jobElsewhere(j, look).catch(() => false)));
+      going.push(...part.filter((_, n) => !elsewhere[n]));
+    }
+    if (going.length < due.length) v.keepReasons = [...v.keepReasons, ELSEWHERE];
+    out.push({
       id: r.id, createdAt: r.createdAt, ...v,
       archives: archives.length, sizeBytes: bytesOf(archives), expiringArchives: going.length, expiringBytes: bytesOf(going),
-    };
-  }));
+    });
+  }
   const expiring = out.filter((r) => r.expiringArchives > 0);
   const last = runs.find((r) => r.master?.status === 'COMPLETED');
   const incremental = new Set(runs.filter((r) => r.jobs.some((j) => isSnapshotKey(j.downloadUrl ?? ''))).map((r) => r.id));

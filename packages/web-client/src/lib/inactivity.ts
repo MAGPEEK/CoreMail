@@ -4,6 +4,7 @@
  * others read it before they warn or sign out.
  */
 export const LAST_ACTIVITY_KEY = 'coremail:last-activity';
+export const LIMIT_KEY = 'coremail:inactivity-limit';
 /** At most one write per this interval while somebody is working. */
 export const ACTIVITY_WRITE_MS = 5_000;
 

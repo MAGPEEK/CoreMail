@@ -20,6 +20,7 @@ import { prisma } from '@coremail/storage';
 import {
   authRedis,
   getRecoveryEmailState,
+  isHostedAddress,
   loadResetFactors,
   loadSsprPolicy,
   mailboxReadableByOthers,
@@ -60,12 +61,15 @@ recoveryEmailRouter.get('/', async (req: Request, res: Response) => {
     const [state, policy, factors, readable] = await Promise.all([
       getRecoveryEmailState(userId), loadSsprPolicy(), loadResetFactors(userId), mailboxReadableByOthers(userId),
     ]);
+    // its domain has moved to this server since: nothing is sent there any more
+    const addressHosted = state.address ? await isHostedAddress(state.address) : false;
     const reason = u?.authSource !== 'LOCAL' ? 'external_directory'
       : !ssprRoleAllowed(u.role, policy) ? 'admin_excluded'
         : factors.any && !factors.provable ? 'mfa_unprovable'
           : null;
     res.json({
       address: state.address,
+      addressHosted,
       verifiedAt: state.verifiedAt,
       pendingAddress: state.pendingAddress,
       pendingExpiresAt: state.pendingExpiresAt,

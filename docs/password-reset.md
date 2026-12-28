@@ -86,7 +86,7 @@ Single writer: storage `auth/recovery-email.ts`.
      audited as `auth.password-reset.refused` with the reason;
    - a reset token (256 bit, stored as SHA-256, 15 minutes, single use; earlier links stay valid
      until they expire) goes to the confirmed recovery address (outbound queue, sender
-     `noreply@<primary domain>`, three attempts within the validity; the queue and the mail flow log show
+     `noreply@<primary domain>`, tried again only while the link is valid; the queue and the mail flow log show
      admins this address, never the link; an address whose domain is hosted here meanwhile gets nothing) and/or the own
      INBOX (written directly — mail rules or forwarding never pass it on); audit
      `auth.password-reset.request` (channels, whether MFA is required).

@@ -60,7 +60,7 @@ installFakePrisma({
 const express = (await import('express')).default;
 const core = await import('@coremail/core');
 const storage = await import('@coremail/storage');
-const { adminSecurityProtectionRouter, setProtectionRedisForTests } = await import('./security-protection.js');
+const { adminSecurityProtectionRouter, coverage, setProtectionRedisForTests } = await import('./security-protection.js');
 
 const tok = (role: string, actor = role) => core.signAccessToken({
   sub: `actor-${actor}`, email: `${role}@ex.com`, role: role as Parameters<typeof core.signAccessToken>[0]['role'],
@@ -213,6 +213,14 @@ test('release names the block entries that still cover the address, not expired,
   assert.deepEqual(await release('192.0.2.10'), ['192.0.2.0/24']);
   add('BLOCK', '192.0.2.128/25');
   const listed = (await call('GET', '/rules', 'VIEW_ONLY_ORG')).json['block'] as Row[];
+  // a full list is answered at once (the page asks every 30 s)
+  const many = Array.from({ length: 1000 }, (_, i) => `198.51.${i >> 8}.${i & 255}/32`);
+  const started = Date.now();
+  const find = coverage([...many, '198.51.0.0/24', '2001:db8::/32']);
+  assert.deepEqual(find('198.51.0.7'), ['198.51.0.0/24', '198.51.0.7/32']);
+  assert.deepEqual(find('2001:db8:1::/48'), ['2001:db8::/32']);
+  assert.equal(many.filter((c) => find(c).length > 1).length, 256);
+  assert.ok(Date.now() - started < 1000);
   assert.deepEqual(Object.fromEntries(listed.map((r) => [r['cidr'], r['coveredBy']])),
     { '192.0.2.0/24': [], '192.0.0.0/16': [], '2001:db8:1:2::5/128': [], '192.0.2.128/25': ['192.0.2.0/24'] }, 'active wider entries only');
   rules.pop();

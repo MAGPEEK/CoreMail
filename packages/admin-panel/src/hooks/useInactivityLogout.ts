@@ -36,6 +36,8 @@ async function loadMinutes(): Promise<number | null> {
 
 /** The setting must not keep an idle session open because the server does not answer. */
 const LIMIT_TIMEOUT_MS = 5_000;
+/** Next try while the limit has never been read. */
+const RETRY_MS = 60_000;
 
 export function useInactivityLogout() {
   const timeoutRef     = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -50,8 +52,13 @@ export function useInactivityLogout() {
 
   useEffect(() => {
     aliveRef.current = true;
-    void refreshLimit().then(() => { if (aliveRef.current) scheduleLogout(remaining()); });
-    return () => { aliveRef.current = false; };
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const load = () => void refreshLimit().then(() => {
+      if (!aliveRef.current) return;
+      if (knownRef.current) scheduleLogout(remaining()); else retry = setTimeout(load, RETRY_MS);
+    });
+    load();
+    return () => { aliveRef.current = false; clearTimeout(retry); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -104,8 +111,10 @@ export function useInactivityLogout() {
 
   /** Reads the limit again: it may have changed since this tab was opened. */
   async function refreshLimit(): Promise<void> {
-    const minutes = await Promise.race([
-      loadMinutes().catch(() => null),
+    const loading = loadMinutes().catch(() => null);
+    // the first answer is waited for: without it nobody would be signed out
+    const minutes = !knownRef.current ? await loading : await Promise.race([
+      loading,
       new Promise<null>((resolve) => { setTimeout(() => resolve(null), LIMIT_TIMEOUT_MS); }),
     ]);
     if (minutes === null) return;

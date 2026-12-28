@@ -37,8 +37,12 @@ const log = createLogger('api:password-reset');
 export const RESET_RATE_LIMIT = 3;
 const RESET_RATE_WINDOW = 3600;
 const RESET_RATE_PREFIX = 'pwreset:rate:';
-/** At once, after 1 and after 6 minutes; the next try would deliver an expired link (RESET_TOKEN_TTL). */
-const RESET_LINK_ATTEMPTS = 3;
+/** Tries that fall within `validSec`: a later one would deliver an expired link. By default at once, after 1 and after 6 minutes. */
+export function attemptsWithin(validSec: number, stepMs: (attemptsMade: number) => number): number {
+  let attempts = 1;
+  for (let at = stepMs(1); at < validSec * 1000; at += stepMs(attempts)) attempts++;
+  return attempts;
+}
 
 export interface ResetMail { to: string; subject: string; text: string; html: string }
 type ResetMailer = (m: ResetMail) => Promise<void>;
@@ -73,7 +77,7 @@ async function mailContext(): Promise<MailContext> {
 }
 
 /** Queues one mail to an external address (the submission port accepts nothing without a sign-in). */
-async function sendExternal(ctx: MailContext, m: ResetMail, attempts?: number): Promise<void> {
+async function sendExternal(ctx: MailContext, m: ResetMail, validSec?: number): Promise<void> {
   // the domain of a confirmed address may have moved to this server since: never deliver to whoever holds it now
   if (await isHostedAddress(m.to)) { log.warn('Mail to a recovery address dropped: its domain is hosted on this server'); return; }
   if (mailerOverride) { await mailerOverride(m); return; }
@@ -81,13 +85,15 @@ async function sendExternal(ctx: MailContext, m: ResetMail, attempts?: number): 
     from: { name: ctx.orgName, address: ctx.fromAddr }, to: m.to, subject: m.subject, text: m.text, html: m.html,
     headers: { 'Auto-Submitted': 'auto-generated' },
   });
-  const [{ getOutboundQueue }, { getOutboundJobOptions }] = await Promise.all([import('../routes/mail.js'), import('@coremail/storage/queue-options')]);
+  const [{ getOutboundQueue }, { getOutboundJobOptions, outboundRetryStepMs }] = await Promise.all([import('../routes/mail.js'), import('@coremail/storage/queue-options')]);
+  const options = await getOutboundJobOptions();
+  const attempts = validSec && attemptsWithin(validSec, (n) => outboundRetryStepMs(n, options.backoff.delay));
   await getOutboundQueue().add('send', {
     messageId: `password-reset-${crypto.randomUUID()}`,
     from: ctx.fromAddr,
     to: [m.to],
     rawMessage: raw.toString('base64'),
-  }, { ...await getOutboundJobOptions(), ...(attempts ? { attempts } : {}) });
+  }, { ...options, ...(attempts ? { attempts } : {}) });
 }
 
 function button(url: string, label: string): string {
@@ -181,7 +187,7 @@ export async function requestPasswordReset(emailRaw: string, ip: string, userAge
 async function deliverResetLink(ctx: MailContext, userId: string, email: string, c: ResetChannel, url: string): Promise<void> {
   try {
     if (c.kind === 'recovery') {
-      await sendExternal(ctx, resetMail(ctx, c.address, url, true), RESET_LINK_ATTEMPTS);
+      await sendExternal(ctx, resetMail(ctx, c.address, url, true), RESET_TOKEN_TTL);
     } else {
       const m = resetMail(ctx, email, url, false);
       await notifySecurityEvent({ userId, subject: m.subject, bodyText: m.text, bodyHtml: m.html });

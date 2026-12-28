@@ -221,11 +221,13 @@ export function mfaPolicyProblem(s: Pick<MfaPolicySettings, 'adminGraceDays' | '
  * step (requireMfaForAllUsers = users required, requireMfaForAdmins = admin rule
  * required). `before` decides the activation times: switching the users policy
  * to required sets mfaEnforcementSince, switching the admin rule to required sets
- * mfaAdminEnforcementSince (new grace periods).
+ * mfaAdminEnforcementSince (new grace periods). Values already in effect are left out, also while their column
+ * is still empty: writing them could undo a change saved at the same moment.
  */
 export function mfaPolicyWriteData(
-  before: MfaPolicySettings, next: Partial<MfaPolicySettings>, now: Date,
+  before: MfaPolicySettings, wanted: Partial<MfaPolicySettings>, now: Date,
 ): Record<string, unknown> {
+  const next = Object.fromEntries(Object.entries(wanted).filter(([k, v]) => v !== before[k as keyof MfaPolicySettings])) as Partial<MfaPolicySettings>;
   const data: Record<string, unknown> = {};
   if (next.users !== undefined) {
     data['mfaUserPolicy'] = levelToDb(next.users);

@@ -67,16 +67,29 @@ function envExemptions(): { isExempt: (ip: string) => boolean; list: string[] } 
   return { isExempt, list: raw.split(/[\s,]+/).map((s) => s.trim()).filter((s) => s && !invalid.includes(s)) };
 }
 
-/** The entries whose range holds all of `target` (an address or a range). */
-function covering(cidrs: readonly string[], target: string): string[] {
-  const t = parseCidr(target);
-  return t ? cidrs.filter((text) => { const c = parseCidr(text); return !!c && c.prefix <= t.prefix && cidrContains(c, t.address); }) : [];
+/**
+ * Finds the entries whose range holds all of an address or a range, the widest first. Looks up the ranges around
+ * the target instead of comparing every entry: the lists hold up to MAX_IP_RULES_PER_KIND entries each.
+ */
+export function coverage(cidrs: readonly string[]): (target: string) => string[] {
+  const entries = new Map<string, string>();
+  const prefixes = new Set<number>();
+  for (const text of cidrs) {
+    const c = parseCidr(text);
+    if (c) { entries.set(c.cidr, text); prefixes.add(c.prefix); }
+  }
+  const widestFirst = [...prefixes].sort((a, b) => a - b);
+  return (target) => {
+    const t = parseCidr(target);
+    if (!t) return [];
+    return widestFirst.filter((p) => p <= t.prefix).flatMap((p) => entries.get(parseCidr(`${t.address}/${p}`)?.cidr ?? '') ?? []);
+  };
 }
 const activeCidrs = (rows: readonly RuleRow[], kind: RuleRow['kind']): string[] => rows.filter((r) => r.kind === kind && !isExpired(r)).map((r) => r.cidr);
 /** Tells whether an exception covers all of an address or range: exceptions win over locks and the block list. */
 function exemptionOf(rows: readonly RuleRow[]): (target: string) => boolean {
-  const allow = [...envExemptions().list, ...activeCidrs(rows, 'ALLOW')];
-  return (target) => covering(allow, target).length > 0;
+  const allowed = coverage([...envExemptions().list, ...activeCidrs(rows, 'ALLOW')]);
+  return (target) => allowed(target).length > 0;
 }
 
 const ruleView = (r: RuleRow, now = Date.now()) => ({
@@ -115,7 +128,7 @@ adminSecurityProtectionRouter.post('/locks/release', async (req: Request, res: R
   let stillBlockedBy: string[] = [];
   if (scope === 'ip') {
     const rows = await loadRules();
-    if (!exemptionOf(rows)(parsed.data.id)) stillBlockedBy = covering(activeCidrs(rows, 'BLOCK'), parsed.data.id);
+    if (!exemptionOf(rows)(parsed.data.id)) stillBlockedBy = coverage(activeCidrs(rows, 'BLOCK'))(parsed.data.id);
   }
   let result: Awaited<ReturnType<typeof releaseLock>>;
   try {
@@ -144,10 +157,10 @@ adminSecurityProtectionRouter.get('/rules', async (req: Request, res: Response) 
   const ip = callerIp(req);
   const env = envExemptions();
   const exempt = exemptionOf(rows);
-  const active = activeCidrs(rows, 'BLOCK');
+  const blocking = coverage(activeCidrs(rows, 'BLOCK'));
   res.json({
     // coveredBy: what still blocks all of it when this entry goes
-    block: rows.filter((r) => r.kind === 'BLOCK').map((r) => ({ ...ruleView(r, now), exempt: exempt(r.cidr), coveredBy: covering(active, r.cidr).filter((c) => c !== r.cidr) })),
+    block: rows.filter((r) => r.kind === 'BLOCK').map((r) => ({ ...ruleView(r, now), exempt: exempt(r.cidr), coveredBy: blocking(r.cidr).filter((c) => c !== r.cidr) })),
     allow: rows.filter((r) => r.kind === 'ALLOW').map((r) => ruleView(r, now)),
     callerIp: ip,
     // from the rows just read: the in-memory list may lag behind a change

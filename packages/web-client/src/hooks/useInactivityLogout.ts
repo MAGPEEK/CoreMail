@@ -15,7 +15,7 @@ import toast from 'react-hot-toast';
 import { api, logoutSession } from '../api/client.js';
 import { logoutWithDraftFlush } from '../lib/compose-flush.js';
 import { translate } from '../i18n/useT.js';
-import { ACTIVITY_WRITE_MS, LAST_ACTIVITY_KEY, idleRemainingMs } from '../lib/inactivity.js';
+import { ACTIVITY_WRITE_MS, LAST_ACTIVITY_KEY, LIMIT_KEY, idleRemainingMs } from '../lib/inactivity.js';
 
 const WARN_BEFORE_MS = 60_000; // 1 minute advance warning
 /** Timers may fire a little early or late; less than this is "now". */
@@ -24,6 +24,10 @@ const SLACK_MS = 500;
 /** Storage may be blocked in the browser: then every tab counts alone. */
 function readShared(): string | null {
   try { return localStorage.getItem(LAST_ACTIVITY_KEY); } catch { return null; }
+}
+/** The limit the tabs use, for the windows without their timer; 0 = none. */
+function readLimit(): number {
+  try { return Number(localStorage.getItem(LIMIT_KEY)) || 0; } catch { return 0; }
 }
 function writeShared(now: number): void {
   try { localStorage.setItem(LAST_ACTIVITY_KEY, String(now)); } catch { /* see readShared */ }
@@ -48,20 +52,25 @@ async function loadMinutes(known: boolean): Promise<number | null> {
 
 /** The setting must not keep an idle session open because the server does not answer. */
 const LIMIT_TIMEOUT_MS = 5_000;
+/** Next try while the limit has never been read. */
+const RETRY_MS = 60_000;
 
 const EVENTS = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll'] as const;
 
 /** For windows without the app frame (a draft or a mail of its own): input there counts for the tabs, too. */
 export function useActivityShare() {
   useEffect(() => {
-    let last = 0;
+    let last = Date.now(); // opening the window counts as input
+    writeShared(last);
     const mark = () => {
       const now = Date.now();
       if (Math.abs(now - last) < ACTIVITY_WRITE_MS) return;
+      // the time ran out during standby: this input comes too late, the tab signs out
+      const limit = readLimit();
+      if (limit > 0 && idleRemainingMs(last, readShared(), limit, now) <= 0) return;
       last = now;
       writeShared(now);
     };
-    mark();
     EVENTS.forEach((e) => window.addEventListener(e, mark, { passive: true }));
     return () => EVENTS.forEach((e) => window.removeEventListener(e, mark));
   }, []);
@@ -80,8 +89,13 @@ export function useInactivityLogout() {
 
   useEffect(() => {
     aliveRef.current = true;
-    void refreshLimit().then(() => { if (aliveRef.current) scheduleLogout(remaining()); });
-    return () => { aliveRef.current = false; };
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const load = () => void refreshLimit().then(() => {
+      if (!aliveRef.current) return;
+      if (knownRef.current) scheduleLogout(remaining()); else retry = setTimeout(load, RETRY_MS);
+    });
+    load();
+    return () => { aliveRef.current = false; clearTimeout(retry); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -133,13 +147,16 @@ export function useInactivityLogout() {
 
   /** Reads the limit again: it may have changed since this tab was opened. */
   async function refreshLimit(): Promise<void> {
-    const minutes = await Promise.race([
-      loadMinutes(knownRef.current).catch(() => null),
+    const loading = loadMinutes(knownRef.current).catch(() => null);
+    // the first answer is waited for: without it nobody would be signed out
+    const minutes = !knownRef.current ? await loading : await Promise.race([
+      loading,
       new Promise<null>((resolve) => { setTimeout(() => resolve(null), LIMIT_TIMEOUT_MS); }),
     ]);
     if (minutes === null) return;
     knownRef.current = true;
     limitMsRef.current = minutes > 0 ? minutes * 60_000 : 0;
+    try { localStorage.setItem(LIMIT_KEY, String(limitMsRef.current)); } catch { /* see readShared */ }
   }
 
   /** The time is up as far as this tab knows: sign out, unless the limit or another tab says otherwise. */
