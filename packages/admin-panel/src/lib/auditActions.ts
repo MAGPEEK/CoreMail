@@ -295,7 +295,7 @@ const EXACT: Record<string, Text> = {
   'backup.expire': ['Abgelaufene Sicherungen gelöscht', 'Expired backups deleted'],
   'backup.pin': ['Sicherung vor dem Löschen geschützt', 'Backup protected from deletion'], 'backups.jobs.pin.put': ['Sicherung vor dem Löschen geschützt', 'Backup protected from deletion'],
   'backup.unpin': ['Löschschutz einer Sicherung aufgehoben', 'Backup protection lifted'], 'backups.jobs.pin.delete': ['Löschschutz einer Sicherung aufgehoben', 'Backup protection lifted'],
-  'backup.mbox.import': ['Postfach-Datei eingespielt', 'Mailbox file imported'], 'backup.import': ['Sicherungsdatei eingespielt', 'Backup file imported'], 'backups.import.post': ['Sicherungsdatei eingespielt', 'Backup file imported'],
+  'backup.mbox.import': ['Postfach-Datei eingespielt', 'Mailbox file imported'], 'backup.import': ['Sicherungsdatei eingespielt', 'Backup file imported'], 'backups.import.post': ['Einspielen einer Sicherungsdatei gestartet', 'Import of a backup file started'],
   'backup.import.start': ['Übernahme alter Sicherungen gestartet', 'Import of old backups started'], 'backups.store.import.post': ['Übernahme alter Sicherungen geprüft oder gestartet', 'Import of old backups checked or started'],
   'backup.import.stop': ['Übernahme alter Sicherungen angehalten', 'Import of old backups stopped'], 'backups.store.import.delete': ['Übernahme alter Sicherungen angehalten', 'Import of old backups stopped'],
   'backup.import.archive': ['Alte ZIP-Sicherung übernommen', 'Old ZIP backup imported'],
