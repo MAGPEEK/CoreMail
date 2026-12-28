@@ -228,6 +228,13 @@ test('policy: nothing slips past as body text, digest or oddly named mail', asyn
   assert.equal(await found("Content-Type: text/plain\r\nContent-Disposition: inline; filename*=utf-8''a%2Ejs\r\n\r\nx"), 'js');
   assert.equal(await blockedTypeInMail(multi('digest', `\r\n${exe}`), policy), 'exe');
   assert.equal(await blockedTypeInMail(multi('digest', `Content-Type: message/rfc822\r\n\r\n${exe}`), policy), 'exe');
+  const named = multi('alternative', 'Content-Type: text/plain; name="a.js"\r\n\r\nx').toString();
+  assert.equal(await found(`Content-Type: message/rfc822\r\nContent-Disposition: inline\r\n\r\n${named}`), 'js');
+  let deep = 'Content-Type: text/plain; name="a.js"\r\n\r\nx';
+  for (let i = 0; i < 40; i++) deep = multi(`mixed${i}`, deep).toString();
+  assert.equal(await blockedTypeInMail(Buffer.from(deep), policy), 'eml', 'nested too deep');
+  assert.equal(await blockedTypeInMail(Buffer.from('Content-Type: multipart/mixed; boundary*0=b; boundary*1=1\r\n\r\n--b1\r\nContent-Type: text/plain; name="a.js"\r\n\r\nx\r\n--b1--\r\n'), policy), 'eml');
+  for (const name of ['', 'message', 'note.html']) assert.equal(await found(`Content-Type: text/html; name="${name}"\r\n\r\n<html><p>x</p></html>`), null, name);
   assert.equal(await found('Content-Type: text/plain; name="note.txt"\r\n\r\nx'), null);
 });
 

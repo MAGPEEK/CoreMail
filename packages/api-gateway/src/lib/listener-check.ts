@@ -27,9 +27,10 @@ function canonical(address: string): string {
 }
 
 export async function checkListener(l: { address: string; port: number }, deps: ListenerCheckDeps = defaults): Promise<ListenState> {
-  const host = probeHost(canonical(l.address), '127.0.0.1');
+  const wildcard = probeHost(canonical(l.address), '') === '';
+  const host = wildcard ? '127.0.0.1' : l.address;
   // never probe an address of another machine: its answer would look like ours
-  const unknown = !host.startsWith('127.') && !deps.localAddresses().map(canonical).includes(host);
+  const unknown = !host.startsWith('127.') && !deps.localAddresses().map(canonical).includes(canonical(host));
   if (!(await deps.probe(unknown ? '127.0.0.1' : host, l.port))) return 'closed';
   return unknown ? 'fallback' : 'ok';
 }

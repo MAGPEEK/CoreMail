@@ -114,25 +114,36 @@ const MAX_NESTED_MAILS = 10;
 
 /**
  * Parts the mail parser takes for body text, as mails of their own: a text part with a
- * file name (declared as an attachment here) and the untyped mails of a multipart/digest.
+ * file name (declared as an attachment here, judged by its name) and the untyped mails of a
+ * multipart/digest. Null when a multipart cannot be taken apart: what it carries is unknown.
  */
-function partsShownAsText(raw: Buffer): Buffer[] {
+function partsShownAsText(raw: Buffer): Buffer[] | null {
   const out: Buffer[] = [];
+  let readable = true;
   const walk = (node: MimeNode, inDigest: boolean): void => {
     const untyped = !node.headers.some((h) => h.name.toLowerCase() === 'content-type');
     if (inDigest && untyped) out.push(raw.subarray(node.bodyStart, node.end));
     const params = [...node.params, ...(node.disposition?.params ?? [])];
-    if (node.type === 'text' && node.disposition?.value !== 'attachment' && params.some(([k]) => /^(file)?name\b/.test(k))) {
-      const keep = node.headers.filter((h) => h.name.toLowerCase() !== 'content-disposition').map((h) => raw.subarray(h.start, h.end));
+    if (node.type === 'text' && node.disposition?.value !== 'attachment' && params.some(([k, v]) => /^(file)?name\b/.test(k) && v !== '')) {
+      const keep = node.headers.filter((h) => h.name.toLowerCase() !== 'content-disposition').map((h) => {
+        const field = raw.subarray(h.start, h.end);
+        return h.name.toLowerCase() === 'content-type'
+          ? Buffer.from(field.toString('latin1').replace(/text\/[^\s;]+/i, 'application/octet-stream'), 'latin1') : field;
+      });
       const own = node.headers.find((h) => h.name.toLowerCase() === 'content-disposition')?.value ?? '';
       const semicolon = own.indexOf(';');
       const disposition = `Content-Disposition: attachment${semicolon < 0 ? '' : own.slice(semicolon)}\r\n`;
-      out.push(Buffer.concat([Buffer.from(disposition, 'latin1'), ...keep, Buffer.from('\r\n'), raw.subarray(node.bodyStart, node.end)]));
+      out.push(Buffer.concat([Buffer.from(disposition, 'latin1'), ...keep, Buffer.from('\r\n'),
+        // HTML content would read as every HTML-like type, whatever the name says
+        node.subtype === 'html' ? Buffer.alloc(0) : raw.subarray(node.bodyStart, node.end)]));
     }
+    if (node.type === 'multipart' && node.children.length === 0 && raw.subarray(node.bodyStart, node.end).toString('latin1').trim()) readable = false;
+    // an inline mail is merged into the body, any other attached mail is an attachment
+    if (node.message && node.disposition?.value === 'inline') walk(node.message, false);
     for (const child of node.children) walk(child, node.subtype === 'digest');
   };
   walk(parseMimeTree(raw), false);
-  return out;
+  return readable ? out : null;
 }
 
 /** The first blocked type a mail carries, attached mails included, or null. */
@@ -145,7 +156,9 @@ export async function blockedTypeInMail(raw: Buffer, policy: AttachmentPolicy, d
     const nested = isMail(att) ? await blockedTypeInMail(att.buffer, policy, depth + 1) : null;
     if (nested) return nested;
   }
-  for (const part of partsShownAsText(raw)) {
+  const hiddenParts = partsShownAsText(raw);
+  if (!hiddenParts) return 'eml';
+  for (const part of hiddenParts) {
     const hidden = await blockedTypeInMail(part, policy, depth + 1);
     if (hidden) return hidden;
   }
