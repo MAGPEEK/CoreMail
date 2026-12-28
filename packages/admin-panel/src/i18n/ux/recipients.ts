@@ -37,13 +37,6 @@ export const recipientsDe = {
   rcx_dkim_force_title:        'Trotzdem aktivieren?',
   rcx_dkim_force_msg:          'Bis der Eintrag sichtbar ist, schlagen die Signaturen fehl (bei DMARC p=reject werden Mails abgewiesen).',
   rcx_dkim_force_label:        'Trotzdem aktivieren',
-  rcx_ap_remove_block_msg:     '{cidr} wird nicht mehr gesperrt.',
-  rcx_ap_remove_allow_msg:     '{cidr} kann danach wieder gesperrt werden.',
-  rcx_ap_block_anyway:         'Trotzdem sperren',
-  rcx_ap_unit_failures:        'Fehlanmeldungen',
-  rcx_ap_unit_locks:           'Sperren',
-  rcx_ap_unit_days:            'Tage',
-  rcx_ap_out_of_range:         'Bitte nur ganze Zahlen im erlaubten Bereich eingeben.',
 };
 
 export const recipientsEn: Record<keyof typeof recipientsDe, string> = {
@@ -84,11 +77,4 @@ export const recipientsEn: Record<keyof typeof recipientsDe, string> = {
   rcx_dkim_force_title:        'Activate anyway?',
   rcx_dkim_force_msg:          'Signatures fail until the record is visible (DMARC p=reject domains bounce mail).',
   rcx_dkim_force_label:        'Activate anyway',
-  rcx_ap_remove_block_msg:     '{cidr} is no longer blocked.',
-  rcx_ap_remove_allow_msg:     '{cidr} can be blocked again.',
-  rcx_ap_block_anyway:         'Block anyway',
-  rcx_ap_unit_failures:        'failed logins',
-  rcx_ap_unit_locks:           'locks',
-  rcx_ap_unit_days:            'days',
-  rcx_ap_out_of_range:         'Please enter whole numbers within the allowed range only.',
 };

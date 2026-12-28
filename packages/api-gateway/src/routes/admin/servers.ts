@@ -10,12 +10,14 @@
  */
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { prisma, peekStorageHealth, withProtocolAccessChange } from '@coremail/storage';
+import { prisma, peekStorageHealth, protocolEnabledAnywhere, withProtocolAccessChange } from '@coremail/storage';
 import { requireArea } from '../../middleware/auth.js';
 import { createLogger, getRedisClient, CHANNEL_SETTINGS_RELOAD } from '@coremail/core';
 import { deriveServerUrls } from '../../lib/server-urls.js';
 import { publicServerSettings } from '../../lib/secrets.js';
 import { collectHealth, tcpProbe } from '../../lib/service-health.js';
+import { checkableHostname, publicHttpsSnapshot } from '../../lib/public-https-check.js';
+import { sanitizeCapabilities } from './security-capabilities.js';
 import { requireUnscoped } from '../../middleware/admin-scope.js';
 import { auditNow, auditContext, type AuditEntry } from '../../lib/audit.js';
 import {
@@ -194,16 +196,22 @@ adminServersRouter.get('/health', async (_req: Request, res: Response) => {
     probe: (host, port) => tcpProbe(host, port),
     db: async () => { await prisma.$queryRaw`SELECT 1`; },
     redis: async () => {
-      let timer: NodeJS.Timeout | undefined;
-      try {
-        const pong = await Promise.race([
-          getRedisClient().ping(),
-          new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), 1500); }),
-        ]);
-        if (pong !== 'PONG') throw new Error('unexpected reply');
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
+      if ((await getRedisClient().ping()) !== 'PONG') throw new Error('unexpected reply');
+    },
+    enabled: (protocol) => protocolEnabledAnywhere(protocol),
+    scanners: async () => {
+      const r = await fetch(`${process.env['SECURITY_FILTER_URL'] ?? 'http://localhost:3002'}/capabilities`, { signal: AbortSignal.timeout(8_000) });
+      if (!r.ok) throw new Error(`security-filter HTTP ${r.status}`);
+      return sanitizeCapabilities(await r.json());
+    },
+    scannerSwitches: async () => {
+      const s = await prisma.securitySettings.findUnique({ where: { id: 'singleton' }, select: { rspamdEnabled: true, clamavEnabled: true } });
+      return { rspamd: s?.rspamdEnabled ?? true, clamav: s?.clamavEnabled ?? true };
+    },
+    publicHttps: async () => {
+      const s = await prisma.serverSettings.findUnique({ where: { id: 'singleton' }, select: { publicHostname: true } });
+      const hostname = checkableHostname(s?.publicHostname);
+      return hostname ? publicHttpsSnapshot(hostname).result : { outcome: 'unverifiable', reason: 'no-hostname' };
     },
     storage: () => {
       const s = peekStorageHealth();

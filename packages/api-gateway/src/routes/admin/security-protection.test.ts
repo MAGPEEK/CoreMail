@@ -20,6 +20,7 @@ type Row = Record<string, unknown>;
 const audits: Row[] = [];
 let rules: Row[] = [];
 let settingsRow: Row | null = null;
+let settingsDown = false;
 installFakePrisma({
   user: {
     findUnique: (a) => {
@@ -51,7 +52,7 @@ installFakePrisma({
     delete: (a) => { const id = (a as { where: Row }).where['id']; rules = rules.filter((r) => r['id'] !== id); return {}; },
   },
   attackProtectionSettings: {
-    findUnique: () => settingsRow,
+    findUnique: () => { if (settingsDown) throw new Error('down'); return settingsRow; },
     upsert: (a) => { const x = a as { create: Row; update: Row }; settingsRow = { ...(settingsRow ?? x.create), ...x.update }; return settingsRow; },
   },
 });
@@ -202,6 +203,38 @@ test('10.14.0 country: locks and single-address rules carry the GeoIP country, r
   }
 });
 
+test('release names the block entries that still cover the address, not expired, narrower or excepted ones', async () => {
+  const add = (kind: string, cidr: string, expiresAt: Date | null = null) =>
+    rules.push({ id: `r${rules.length}`, kind, cidr, note: '', auto: false, expiresAt, createdBy: null, createdAt: new Date() });
+  const release = async (id: string) => (await call('POST', '/locks/release', 'HYGIENE_MANAGEMENT', { scope: 'ip', id })).json['stillBlockedBy'];
+  add('BLOCK', '192.0.2.0/24');
+  add('BLOCK', '192.0.0.0/16', new Date(Date.now() - 1000));
+  add('BLOCK', '2001:db8:1:2::5/128');
+  assert.deepEqual(await release('192.0.2.10'), ['192.0.2.0/24']);
+  assert.deepEqual(await release('198.51.100.1'), []);
+  assert.deepEqual(await release('2001:db8:1:2::/64'), []);
+  assert.deepEqual(await release('2001:db8:1:2::5'), ['2001:db8:1:2::5/128']);
+  add('BLOCK', '2001:db8::/32');
+  assert.deepEqual(await release('2001:db8:1:2::/64'), ['2001:db8::/32']);
+
+  await lockSomething();
+  add('ALLOW', '192.0.2.10/32');
+  assert.deepEqual(await release('192.0.2.10'), []);
+  await lockSomething();
+  assert.equal(((await call('GET', '/locks', 'VIEW_ONLY_ORG')).json['ips'] as Row[])[0]!['exempt'], true);
+  const list = await call('GET', '/rules', 'VIEW_ONLY_ORG', undefined, { ip: '192.0.2.10' });
+  assert.equal(list.json['callerVerdict'], 'allow');
+  assert.equal((list.json['block'] as Row[])[0]!['exempt'], false, 'one excepted address does not lift the range');
+  add('ALLOW', '192.0.2.0/24');
+  assert.equal(((await call('GET', '/rules', 'VIEW_ONLY_ORG')).json['block'] as Row[])[0]!['exempt'], true);
+});
+
+test('rules: an expired entry does not stand in the way of a new one', async () => {
+  rules.push({ id: 'old', kind: 'BLOCK', cidr: '203.0.113.7/32', note: 'old', auto: false, expiresAt: new Date(Date.now() - 1000), createdBy: null, createdAt: new Date() });
+  assert.equal((await call('POST', '/rules', 'HYGIENE_MANAGEMENT', { kind: 'BLOCK', cidr: '203.0.113.7', note: 'new' })).status, 201);
+  assert.deepEqual(rules.map((r) => r['note']), ['new']);
+});
+
 test('locks: Redis down → 503', async () => {
   setProtectionRedisForTests({ scan: async () => { throw new Error('down'); } } as never);
   assert.equal((await call('GET', '/locks', 'HYGIENE_MANAGEMENT')).status, 503);
@@ -266,6 +299,23 @@ test('rules: deleting an automatic entry resets the repeat-offender counter of t
 });
 
 // ── Settings ────────────────────────────────────────────────────────────────
+
+test('settings: the limits in effect come from the environment; a database error is not shown as defaults', async () => {
+  const lockLimits = async () => (await call('GET', '/settings', 'VIEW_ONLY_ORG')).json['lockLimits'];
+  assert.deepEqual(await lockLimits(), { ip: { maxFailures: 50, windowSec: 900 }, account: { maxFailures: 10, windowSec: 900 } });
+  process.env['MAIL_AUTH_IP_MAX_FAILURES'] = '20';
+  process.env['MAIL_AUTH_ACCOUNT_WINDOW_SEC'] = '1800';
+  try {
+    assert.deepEqual(await lockLimits(), { ip: { maxFailures: 20, windowSec: 900 }, account: { maxFailures: 10, windowSec: 1800 } });
+  } finally {
+    delete process.env['MAIL_AUTH_IP_MAX_FAILURES'];
+    delete process.env['MAIL_AUTH_ACCOUNT_WINDOW_SEC'];
+  }
+  const p = await call('PUT', '/settings', 'HYGIENE_MANAGEMENT', { autoBlockDays: 5 });
+  assert.deepEqual(p.json['autoBlockSteps'], [1, 5]);
+  settingsDown = true;
+  try { assert.equal((await call('GET', '/settings', 'VIEW_ONLY_ORG')).status, 500); } finally { settingsDown = false; }
+});
 
 test('settings: defaults with the effective recipient; validated update is audited', async () => {
   const g = await call('GET', '/settings', 'VIEW_ONLY_ORG');

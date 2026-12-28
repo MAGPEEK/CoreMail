@@ -228,7 +228,10 @@ Registered as the `ldap` step of the shared login service
 
 Transport: `ssl` (ldaps) or `startTls`; certificate verification `tlsVerify`
 (default on), optional PEM CA `tlsCaCert`. Plain LDAP is refused unless the host is
-loopback or `LDAP_ALLOW_INSECURE=true`.
+loopback or `LDAP_ALLOW_INSECURE=true`. 12.6: such a connection is no longer saved either
+(400 `LDAP_TLS_REQUIRED`, same check and exceptions); one stored by an older version is
+kept as it is and marked `transportRefused` in the admin API and in the BCP. A StartTLS
+handshake that does not finish within 10 seconds ends as a failed connection.
 
 Mail protocols: `verifyLdapMailPassword(email, password)` resolves to
 `{ userId }` on success and `false` for a refusal; the service registers it with
@@ -264,8 +267,8 @@ passwords. docs/passkeys.md.
 
 ### Sync (`syncLdapUsers`)
 
-BCP → Authentifizierung → LDAP / Active Dir. → Synchronisation ("Jetzt synchronisieren", `POST /api/v1/admin/ldap/:domainId/sync`)
-and a scheduler in the api-gateway (`syncEnabled`, interval `syncIntervalMinutes`,
+BCP → LDAP-Verzeichnis → „…“ of the domain → "Jetzt abgleichen" (`POST /api/v1/admin/ldap/:domainId/sync`)
+and a scheduler in the api-gateway (`syncEnabled`; it never runs while the sign-in, `enabled`, is off; interval `syncIntervalMinutes`,
 default daily; Redis lock `ldap:sync:lock:<domainId>`, one run per domain).
 
 - Searches `(&(objectClass=person)(<mail>=*)<groupFilter>)` (paged). Only entries
@@ -289,7 +292,7 @@ default daily; Redis lock `ldap:sync:lock:<domainId>`, one run per domain).
   recorded as blocked (`lastSyncResult.blocked = { wouldDeactivate, activeLdapUsers }`,
   shown in the BCP) and the admins get one notice per blocked period (attack-protection
   notice recipients). After checking the directory an admin may run it once with
-  `POST …/sync { "force": true }` — BCP "Trotzdem synchronisieren" (shown only after a
+  `POST …/sync { "force": true }` — BCP "Trotzdem abgleichen" (shown only after a
   blocked run, with a confirmation); the forced run is audited (`ldap.sync.force`).
   Scheduled runs never force.
 - The sync never deactivates the last active Organization Management account (skipped
@@ -299,14 +302,23 @@ default daily; Redis lock `ldap:sync:lock:<domainId>`, one run per domain).
   sessions with the reasons `ldap-sync-disabled` / `ldap-sync-removed`.
 - The result is stored in `LdapConfig.lastSyncResult`.
 
-### Connection test
+### Connection test and changes of the server
 
-`POST /api/v1/admin/ldap/:domainId/test { email? }` connects with the configured
+`POST /api/v1/admin/ldap/:domainId/test { email?, config? }` connects with the configured
 TLS settings, binds with the service account, runs the sync search (up to 25
 entries) and optionally looks up one login address (DN, mail match, ambiguity).
 
 The bind password is never returned by the admin API (`hasBindPassword` instead);
 an empty `bindPassword` on update keeps the stored one.
+
+12.6: with `config` (same fields and validation as `PUT`) the test uses these unsaved values,
+also for a domain without a stored connection; nothing is saved. Without `config` it tests
+the stored connection as before.
+
+12.6: the stored bind password is only used for the server it was saved with. When the
+address, the port, the encryption (LDAPS / StartTLS / none), `tlsVerify` or the CA differs
+from the stored connection, save and test need `bindPassword` again (400
+`BIND_PASSWORD_REQUIRED`), so nobody can direct the stored password to another server.
 
 ### Bind password at rest (10.13)
 

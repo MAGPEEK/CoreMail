@@ -279,11 +279,11 @@ test('secrets never leave the API (tlsKey, setupTokenHash, passwordHash, bindPas
   assert.equal(ldap.json['bindPassword'], undefined);
   assert.equal(ldap.json['hasBindPassword'], true);
   // write-only: PUT without bindPassword keeps the stored one and does not echo it
-  const put = await call('PUT', '/api/v1/admin/ldap/d1', 'ORGANIZATION_MANAGEMENT', { host: 'ldap2', baseDN: 'dc=x', bindDN: 'cn=a', userDN: 'ou=u', bindPassword: '' });
+  const put = await call('PUT', '/api/v1/admin/ldap/d1', 'ORGANIZATION_MANAGEMENT', { host: 'ldap', baseDN: 'dc=y', bindDN: 'cn=a', userDN: 'ou=u', bindPassword: '' });
   assert.equal(put.status, 200);
   assert.equal(put.json['bindPassword'], undefined);
   assert.equal(ldapStored?.['bindPassword'], 'LDAP-SECRET');
-  assert.equal(ldapStored?.['host'], 'ldap2');
+  assert.equal(ldapStored?.['baseDN'], 'dc=y');
 });
 
 test('PUT /servers/settings accepts a single changed field (CLI) and keeps the rest', async () => {

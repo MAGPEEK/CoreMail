@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle, Settings, Loader2, Wand2, AlertCircle, RefreshCw, XCircle, HelpCircle } from 'lucide-react';
+import { Settings, Loader2, Wand2, AlertCircle, RefreshCw } from 'lucide-react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { api } from '../api/client.js';
@@ -10,6 +10,7 @@ import { changeCount } from '../lib/unsaved.js';
 import { protocolAnchorId } from '../lib/protocolOverview.js';
 import { WriteGuard } from '../components/Can.js';
 import { ServerRestartCard } from '../components/ServerRestartCard.js';
+import { ServiceStatus } from '../components/ServiceStatus.js';
 import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
 import { Tabs } from '../components/Tabs.js';
 import { SaveBar } from '../components/SaveBar.js';
@@ -30,13 +31,6 @@ interface ServerSettings {
 /** The fields this page edits — JMAP is not one of them (the PUT is partial). */
 type EditableSettings = Omit<ServerSettings, 'jmapEnabled'>;
 
-type HealthState = 'up' | 'down' | 'unknown';
-interface HealthReport {
-  checkedAt: string;
-  services: Array<{ name: string; ports: string; description: string; status: HealthState; detail?: string }>;
-  dependencies: Array<{ name: string; status: HealthState; detail?: string }>;
-}
-
 type Tab = 'health' | 'settings';
 
 /** Only the fields this page edits — the PUT is partial, everything else stays as stored. */
@@ -47,34 +41,16 @@ function editable(s: ServerSettings): EditableSettings {
   };
 }
 
-function StatusBadge({ status }: { status: HealthState }) {
-  const t = useT();
-  if (status === 'up') {
-    return <span className="inline-flex items-center gap-1.5 text-xs text-success-fg"><CheckCircle size={14} aria-hidden="true" /> {t('mox_srv_up')}</span>;
-  }
-  if (status === 'down') {
-    return <span className="inline-flex items-center gap-1.5 text-xs text-danger-fg"><XCircle size={14} aria-hidden="true" /> {t('mox_srv_down')}</span>;
-  }
-  return <span className="inline-flex items-center gap-1.5 text-xs text-fg-subtle"><HelpCircle size={14} aria-hidden="true" /> {t('mox_srv_unknown')}</span>;
-}
-
 export function ServersPage() {
   const t = useT();
   const { can } = usePermissions();
-  const [tab, setTab] = useState<Tab>('settings');
+  const [tab, setTab] = useState<Tab>('health');
   const qc = useQueryClient();
 
   const { data: settings, isLoading, isError, refetch } = useQuery<ServerSettings>({
     queryKey: ['server-settings'],
     queryFn:  () => api.get<ServerSettings>('/admin/servers/settings'),
     retry: 1,
-  });
-
-  const health = useQuery<HealthReport>({
-    queryKey: ['server-health'],
-    queryFn:  () => api.get<HealthReport>('/admin/servers/health'),
-    enabled:  tab === 'health',
-    refetchInterval: tab === 'health' ? 30_000 : false,
   });
 
   // Saved values from the query, the draft re-initialised whenever they change (load, save).
@@ -133,11 +109,11 @@ export function ServersPage() {
 
   return (
     <div className={PAGE_CLASS}>
-      <PageHeader titleKey="nav_servers" description={t('mox_srv_desc')} />
+      <PageHeader titleKey="nav_servers" />
 
       <Tabs<Tab>
         label={t('nav_servers')}
-        tabs={[{ id: 'settings', label: t('mox_srv_tab_addresses') }, { id: 'health', label: t('mox_srv_tab_health') }]}
+        tabs={[{ id: 'health', label: t('mox_srv_tab_health') }, { id: 'settings', label: t('mox_srv_tab_addresses') }]}
         active={tab}
         onSelect={setTab}
       >
@@ -270,71 +246,13 @@ export function ServersPage() {
           </div>
         )}
 
-        {/* ── Tab: Health & Status ─────────────────────────────────────────────── */}
+        {/* ── Tab: service status ─────────────────────────────────────────────── */}
         {tab === 'health' && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between gap-3 flex-wrap">
-              <p className="text-xs text-fg-subtle">
-                {health.data
-                  ? `${t('mox_srv_checked')} ${new Date(health.data.checkedAt).toLocaleTimeString('de-DE')} — ${t('mox_srv_port_test')}`
-                  : t('mox_srv_port_test')}
-              </p>
-              <button type="button" onClick={() => void health.refetch()} disabled={health.isFetching}
-                className="btn-secondary flex items-center gap-1.5 text-xs disabled:opacity-50">
-                <RefreshCw size={13} className={health.isFetching ? 'animate-spin' : ''} aria-hidden="true" /> {t('mox_srv_recheck')}
-              </button>
-            </div>
-            {health.isLoading ? (
-              <div className="flex items-center gap-2 text-fg-subtle"><Loader2 size={16} className="animate-spin" aria-hidden="true" /> {t('mox_srv_checking')}</div>
-            ) : health.isError || !health.data ? (
-              <div role="alert" className="card flex items-center gap-3 text-danger-fg bg-danger-bg border border-danger-line">
-                <AlertCircle size={18} className="shrink-0" aria-hidden="true" />
-                <p className="text-sm">{t('mox_srv_health_error')}: {errorMessage(health.error)}</p>
-              </div>
-            ) : (
-              <>
-                <div className="card p-0 overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead className="bg-surface-2 border-b border-line">
-                      <tr>
-                        {[t('mox_srv_col_service'), t('mox_srv_col_ports'), t('mox_srv_col_description'), t('mox_srv_col_status')].map((h) => (
-                          <th key={h} scope="col" className="text-left px-4 py-2.5 font-medium text-fg-subtle text-xs">{h}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-line">
-                      {health.data.services.map((s) => (
-                        <tr key={s.name} className="hover:bg-surface-2">
-                          <td className="px-4 py-2.5 font-mono text-sm text-fg-muted">{s.name}</td>
-                          <td className="px-4 py-2.5 font-mono text-xs text-fg-subtle">{s.ports}</td>
-                          <td className="px-4 py-2.5 text-xs text-fg-muted">{s.description}</td>
-                          <td className="px-4 py-2.5">
-                            <StatusBadge status={s.status} />
-                            {s.detail && <p className="text-xs text-fg-subtle mt-0.5">{s.detail}</p>}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  {health.data.dependencies.map((d) => (
-                    <div key={d.name} className="card flex items-center gap-3">
-                      <div className="min-w-0">
-                        <p className="font-medium text-fg">{d.name}</p>
-                        <StatusBadge status={d.status} />
-                        {d.detail && <p className="text-xs text-fg-subtle truncate" title={d.detail}>{d.detail}</p>}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </>
-            )}
-            {/* 10.4.2: restart the coremail container (independent of the health query); 10.12.1: full width, flush with the cards above */}
-            <div>
-              <ServerRestartCard publicHostname={settings?.publicHostname ?? null} />
-            </div>
-          </div>
+          <>
+            <ServiceStatus />
+            {/* independent of the status query: a restart must stay possible when it fails */}
+            <ServerRestartCard publicHostname={settings?.publicHostname ?? null} />
+          </>
         )}
       </Tabs>
 

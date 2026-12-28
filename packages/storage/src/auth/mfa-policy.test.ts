@@ -154,6 +154,33 @@ test('weakening order: required > optional > off', () => {
   assert.equal(auth.weakensMfaPolicy('required', 'required'), false);
 });
 
+test('mfaSettingsWeakened: every setting on its own, also next to a stricter one; the legacy fields map onto it', () => {
+  const before = S({ users: 'required', admins: 'required', blocksPrimaryPassword: true, graceDays: 7, adminGraceDays: 7 });
+  const table: Array<[Partial<Settings>, boolean]> = [
+    [{}, false],
+    [{ users: 'optional' }, true], [{ users: 'off' }, true],
+    [{ admins: 'as_users' }, true],
+    [{ blocksPrimaryPassword: false }, true],
+    [{ graceDays: 8 }, true], [{ graceDays: 0 }, false],
+    [{ adminGraceDays: 8 }, true], [{ adminGraceDays: 0 }, false],
+    [{ rememberDays: 31 }, true], [{ rememberDays: 0, rememberDaysAdmins: 0 }, false],
+    [{ rememberDaysAdmins: 31 }, true],
+    [{ graceDays: 0, rememberDays: 60 }, true],
+    [{ since: new Date() }, false],
+  ];
+  for (const [change, weaker] of table) assert.equal(auth.mfaSettingsWeakened(before, { ...before, ...change }), weaker, JSON.stringify(change));
+  // tightening from the defaults
+  assert.equal(auth.mfaSettingsWeakened(S({ users: 'off' }), S({ users: 'required', admins: 'required', blocksPrimaryPassword: true })), false);
+
+  const legacy = (fields: Parameters<typeof auth.legacySwitchesToPolicy>[1]) =>
+    auth.mfaSettingsWeakened(before, { ...before, ...auth.legacySwitchesToPolicy(before, fields) });
+  assert.equal(legacy({ requireMfaForAllUsers: false }), true);
+  assert.equal(legacy({ requireMfaForAdmins: false }), true);
+  assert.equal(legacy({ mfaEnforcementGraceDays: 90 }), true);
+  assert.equal(legacy({ mfaEnforcementBlocksPrimaryPassword: false }), true);
+  assert.equal(legacy({ requireMfaForAllUsers: true, requireMfaForAdmins: true, mfaEnforcementGraceDays: 7, mfaEnforcementBlocksPrimaryPassword: true }), false);
+});
+
 // ── Enforcement with the database ─────────────────────────────────────────────
 
 test('admin grace: within → grace (admin API allowed), after 14 days → required; the webmail rule stays off', async () => {

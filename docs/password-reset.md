@@ -85,7 +85,7 @@ Single writer: storage `auth/recovery-email.ts`.
    - policy + channels (storage `auth/sspr.ts` `planPasswordReset`); refused known accounts are
      audited as `auth.password-reset.refused` with the reason;
    - a reset token (256 bit, stored as SHA-256, 15 minutes, single use; earlier links stay valid
-     until they expire) goes to the confirmed recovery address (SMTP submission) and/or the own
+     until they expire) goes to the confirmed recovery address (outbound queue, sender `noreply@<primary domain>`) and/or the own
      INBOX (written directly — mail rules or forwarding never pass it on); audit
      `auth.password-reset.request` (channels, whether MFA is required).
 2. `POST /auth/reset-password/verify { token }` → `{ valid, mfaRequired, methods }` — the page

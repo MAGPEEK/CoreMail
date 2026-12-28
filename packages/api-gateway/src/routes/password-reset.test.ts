@@ -147,6 +147,30 @@ test('forgot-password: identical answer for every case, sent before the work (no
   assert.equal(mails[0]!.to, 'alice@private.example.net');
 });
 
+test('12.6: external mails go through the outbound queue, from the primary hosted domain (never adminEmail)', async () => {
+  const jobs: { from: string; to: string[]; rawMessage: string }[] = [];
+  (globalThis as Record<string, unknown>)['__outboundQueue'] = { add: async (_n: string, data: typeof jobs[number]) => { jobs.push(data); } };
+  const capture = async (m: Mail) => { mails.push(m); };
+  lib.setResetMailer(null);
+  try {
+    await db.serverSettings.create({ data: { id: 'singleton', publicHostname: 'mail.example.com', adminEmail: 'boss@elsewhere.example.net' } });
+    await lib.sendRecoveryConfirmation('alice@private.example.net', 'ab'.repeat(32), 'alice@example.com');
+    await db.domain.create({ data: { name: 'other.example', primary: false, active: true } });
+    await db.domain.create({ data: { name: 'example.com', primary: true, active: true } });
+    await lib.sendRecoveryConfirmation('alice@private.example.net', 'ab'.repeat(32), 'alice@example.com');
+  } finally {
+    lib.setResetMailer(capture);
+    delete (globalThis as Record<string, unknown>)['__outboundQueue'];
+  }
+  assert.deepEqual(jobs.map((j) => j.from), ['noreply@mail.example.com', 'noreply@example.com'], 'host name only without a hosted primary domain');
+  assert.deepEqual(jobs[1]!.to, ['alice@private.example.net']);
+  const raw = Buffer.from(jobs[1]!.rawMessage, 'base64').toString();
+  assert.match(raw, /^From: .*<noreply@example\.com>\r$/m, 'header and envelope sender are the same address');
+  assert.doesNotMatch(raw, /elsewhere/);
+  const pub = json((await call('/api/v1/admin/settings/public')).text);
+  assert.equal(pub['minPasswordLength'], 8, 'readable without the organisation area');
+});
+
 test('forgot-password: switched off → same answer, no token, no mail; public flag false', async () => {
   await addUser('alice@example.com');
   await db.serverSettings.create({ data: { id: 'singleton', selfServicePasswordReset: false } });

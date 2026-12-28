@@ -138,6 +138,59 @@ test('GET /settings/mfa-policy lists admin accounts with enrolment and effective
   assert.equal(admins.some((a) => a['id'] === 'ua'), false, 'plain users are not listed');
 });
 
+/** The organisation admin without a second factor in the session (e.g. during the own grace period). */
+const ORG_UNVERIFIED = () => core.signAccessToken({
+  sub: 'org', email: 'org@a.example', role: 'ORGANIZATION_MANAGEMENT', domainId: 'dA', sessionId: 's-org-2', mfaVerified: false,
+});
+
+test('12.6: weakening the policy needs an MFA-verified session on both routes; nothing of a refused save is stored', async () => {
+  const POLICY = '/api/v1/admin/settings/mfa-policy';
+  const LEGACY = '/api/v1/admin/settings/security';
+  // the admin rule stays off here: with it an unverified session of an enrolled admin gets no answer at all
+  const strict = { users: 'required', blocksPrimaryPassword: true, graceDays: 7, adminGraceDays: 7, rememberDays: 30, rememberDaysAdmins: 30 };
+  assert.equal((await call('PUT', POLICY, ORG_UNVERIFIED(), strict)).status, 200, 'tightening works without a factor');
+  const weaker: Array<[string, Record<string, unknown>]> = [
+    [POLICY, { users: 'optional' }], [POLICY, { users: 'off' }], [POLICY, { graceDays: 8 }], [POLICY, { adminGraceDays: 8 }],
+    [POLICY, { rememberDays: 31 }], [POLICY, { blocksPrimaryPassword: false }], [POLICY, { admins: 'required', graceDays: 8 }],
+    [LEGACY, { requireMfaForAllUsers: false }], [LEGACY, { mfaEnforcementGraceDays: 90 }],
+    [LEGACY, { mfaEnforcementBlocksPrimaryPassword: false, minPasswordLength: 12 }],
+  ];
+  const stored = JSON.stringify(db.serverSettings.rows[0]);
+  for (const [path, body] of weaker) {
+    const r = await call('PUT', path, ORG_UNVERIFIED(), body);
+    assert.equal(r.status, 403, JSON.stringify(body));
+    assert.equal(r.body['code'], 'MFA_NOT_VERIFIED');
+  }
+  assert.equal(JSON.stringify(db.serverSettings.rows[0]), stored);
+  // no MFA field, unchanged ones, or stricter ones
+  assert.equal((await call('PUT', LEGACY, ORG_UNVERIFIED(), { minPasswordLength: 12 })).status, 200);
+  assert.equal((await call('PUT', LEGACY, ORG_UNVERIFIED(), { requireMfaForAllUsers: true, mfaEnforcementGraceDays: 7, mfaEnforcementBlocksPrimaryPassword: true })).status, 200);
+  assert.equal((await call('PUT', POLICY, ORG_UNVERIFIED(), { graceDays: 3 })).status, 200);
+  for (const [path, body] of weaker) assert.equal((await call('PUT', path, ORG(), body)).status, 200, `verified: ${JSON.stringify(body)}`);
+  // the admin rule through the legacy switch
+  db.serverSettings.rows[0]!['mfaAdminPolicy'] = 'REQUIRED';
+  sauth.invalidateMfaEnforcementCache();
+  assert.equal((await call('PUT', LEGACY, ORG_UNVERIFIED(), { requireMfaForAdmins: false })).body['code'], 'MFA_NOT_VERIFIED');
+  assert.equal((await call('PUT', LEGACY, ORG(), { requireMfaForAdmins: false })).status, 200);
+});
+
+test('12.6: counts per group, the own account marked, a cut list says so', async () => {
+  db.user.rows.find((u) => u['id'] === 'ua')!['mfaPolicy'] = 'REQUIRED';
+  const r = await call('GET', '/api/v1/admin/settings/mfa-policy', ORG());
+  assert.deepEqual(r.body['counts'], {
+    admins: { total: 4, enrolled: 3, requiredByException: 0 },
+    users: { total: 2, enrolled: 0, requiredByException: 1 },
+  });
+  const list = await call('GET', '/api/v1/admin/user-mfa', ORG());
+  assert.equal(list.body['more'], false);
+  assert.deepEqual((list.body['items'] as Array<Record<string, unknown>>).filter((i) => i['self']).map((i) => i['id']), ['org']);
+  const cut = await call('GET', '/api/v1/admin/user-mfa?limit=2', ORG());
+  assert.equal((cut.body['items'] as unknown[]).length, 2);
+  assert.equal(cut.body['more'], true);
+  assert.equal((await call('GET', '/api/v1/admin/user-mfa/org', ORG())).body['self'], true);
+  assert.equal((await call('GET', '/api/v1/admin/user-mfa/ua', ORG())).body['self'], false);
+});
+
 // ── Per-user overrides (recipients, scope) ────────────────────────────────────
 
 test('overrides: a scoped admin sees and changes only its domains (others 404); help desk reads only', async () => {
@@ -192,10 +245,7 @@ test('10.6 review: own override refused; MFA-verified session required; an admin
   const ownHd = await call('PUT', '/api/v1/admin/user-mfa/hd', HD(), { mfaPolicy: 'required' });
   assert.equal(ownHd.status, 403);
   // session without MFA
-  const unverified = core.signAccessToken({
-    sub: 'org', email: 'org@a.example', role: 'ORGANIZATION_MANAGEMENT', domainId: 'dA', sessionId: 's-org-2', mfaVerified: false,
-  });
-  const nv = await call('PUT', '/api/v1/admin/user-mfa/ua', unverified, { mfaPolicy: 'required' });
+  const nv = await call('PUT', '/api/v1/admin/user-mfa/ua', ORG_UNVERIFIED(), { mfaPolicy: 'required' });
   assert.equal(nv.status, 403);
   assert.equal(nv.body['code'], 'MFA_NOT_VERIFIED');
 

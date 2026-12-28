@@ -121,7 +121,8 @@ export function tlsOptions(s: LdapSettings): ConnectionOptions {
 }
 
 function isLoopback(host: string): boolean {
-  return host === 'localhost' || host === '::1' || /^127\./.test(host);
+  // anchored: 127.example.com is a DNS name, not this machine
+  return host === 'localhost' || host === '::1' || /^127(\.\d{1,3}){1,3}$/.test(host);
 }
 
 /**
@@ -132,6 +133,17 @@ export function transportSecurityError(s: LdapSettings): string | null {
   if (s.ssl || s.startTls) return null;
   if (isLoopback(s.host) || process.env['LDAP_ALLOW_INSECURE'] === 'true') return null;
   return 'LDAP without TLS is refused — enable LDAPS or StartTLS (or set LDAP_ALLOW_INSECURE=true for a trusted network)';
+}
+
+/**
+ * True when both connect to the same server with the same transport security. A stored
+ * bind password may only be sent where it was entered for (startTls is ignored with ssl).
+ */
+export function sameBindTarget(a: LdapSettings, b: LdapSettings): boolean {
+  const key = (s: LdapSettings) => JSON.stringify([
+    s.host.trim().toLowerCase(), s.port, s.ssl ? 'ldaps' : s.startTls ? 'starttls' : 'plain', s.tlsVerify, s.tlsCaCert?.trim() || null,
+  ]);
+  return key(a) === key(b);
 }
 
 export type LdapClientFactory = (s: LdapSettings) => LdapClientLike;
@@ -153,12 +165,30 @@ export function setLdapClientFactory(f: LdapClientFactory | null): void {
   factory = f ?? defaultFactory;
 }
 
+const HANDSHAKE_TIMEOUT_MS = 10_000;
+
 /** Opens a client and applies StartTLS when configured (ldap:// only). */
 export async function openClient(s: LdapSettings): Promise<LdapClientLike> {
   const insecure = transportSecurityError(s);
   if (insecure) throw new Error(insecure);
   const c = factory(s);
-  if (!s.ssl && s.startTls) await c.startTLS(tlsOptions(s));
+  if (!s.ssl && s.startTls) {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      // ldapts limits connect and requests, but not the TLS handshake after StartTLS
+      await Promise.race([
+        c.startTLS(tlsOptions(s)),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('StartTLS: Operation timed out')), HANDSHAKE_TIMEOUT_MS);
+        }),
+      ]);
+    } catch (err) {
+      await c.unbind().catch(() => undefined);
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   return c;
 }
 

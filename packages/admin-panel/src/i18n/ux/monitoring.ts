@@ -32,12 +32,8 @@ export const monitoringDe = {
   // Berechtigungen
 
   // Serverzustand
-  mox_srv_desc:              'Öffentliche Adresse, Client-URLs und den Zustand der Dienste verwalten.',
   mox_srv_tab_addresses:     'Hostname & Adressen',
   mox_srv_tab_health:        'Dienststatus',
-  mox_srv_up:                'Online',
-  mox_srv_down:              'Nicht erreichbar',
-  mox_srv_unknown:           'Unbekannt',
   mox_srv_loading:           'Einstellungen werden geladen…',
   mox_srv_load_error:        'Einstellungen konnten nicht geladen werden',
   mox_srv_load_error_hint:   'Ist die Sitzung abgelaufen? Bitte melden Sie sich neu an oder versuchen Sie es erneut.',
@@ -63,15 +59,9 @@ export const monitoringDe = {
   mox_srv_saved:             'Gespeichert — die Dienste übernehmen die Änderung sofort',
   mox_srv_save_error:        'Fehler beim Speichern',
   mox_srv_invalid:           'Bitte geben Sie einen Hostnamen und einen Port zwischen 1 und 65535 ein.',
-  mox_srv_checked:           'Geprüft:',
-  mox_srv_port_test:         'Verbindungstest auf die Dienst-Ports',
   mox_srv_recheck:           'Erneut prüfen',
   mox_srv_checking:          'Dienste werden geprüft…',
   mox_srv_health_error:      'Status konnte nicht abgefragt werden',
-  mox_srv_col_service:       'Dienst',
-  mox_srv_col_ports:         'Ports',
-  mox_srv_col_description:   'Beschreibung',
-  mox_srv_col_status:        'Status',
 
   // Protokolle & Clients
   mox_webmail_off_message:   'Konten ohne Administratorrolle können sich nicht mehr im Webmail anmelden; Administratoren behalten den Zugang zur Verwaltung.',
@@ -106,12 +96,8 @@ export const monitoringEn: Record<keyof typeof monitoringDe, string> = {
   mox_mt_status_quarantine:  'Quarantine',
 
 
-  mox_srv_desc:              'Manage the public address, the client URLs and the state of the services.',
   mox_srv_tab_addresses:     'Hostname & addresses',
   mox_srv_tab_health:        'Service status',
-  mox_srv_up:                'Online',
-  mox_srv_down:              'Unreachable',
-  mox_srv_unknown:           'Unknown',
   mox_srv_loading:           'Loading settings…',
   mox_srv_load_error:        'The settings could not be loaded',
   mox_srv_load_error_hint:   'Has the session expired? Please sign in again or try again.',
@@ -137,15 +123,9 @@ export const monitoringEn: Record<keyof typeof monitoringDe, string> = {
   mox_srv_saved:             'Saved — the services apply the change immediately',
   mox_srv_save_error:        'Saving failed',
   mox_srv_invalid:           'Please enter a host name and a port between 1 and 65535.',
-  mox_srv_checked:           'Checked:',
-  mox_srv_port_test:         'Connection test on the service ports',
   mox_srv_recheck:           'Check again',
   mox_srv_checking:          'Checking services…',
   mox_srv_health_error:      'The status could not be queried',
-  mox_srv_col_service:       'Service',
-  mox_srv_col_ports:         'Ports',
-  mox_srv_col_description:   'Description',
-  mox_srv_col_status:        'Status',
 
   mox_webmail_off_message:   'Accounts without an admin role can no longer sign in to webmail; admins keep access to the admin panel.',
 };

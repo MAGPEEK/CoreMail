@@ -1,5 +1,5 @@
 /**
- * Server → Health & Status: "CoreMail neu starten" (10.4.2).
+ * Server → service status: the restart row (10.4.2).
  *
  * POST /api/v1/admin/servers/restart stops every CoreMail service; the
  * container's restart policy starts it again. The confirmation needs the
@@ -59,28 +59,23 @@ export function ServerRestartCard({ publicHostname }: { publicHostname?: string 
   const unavailable = info.data ? !info.data.available : false;
 
   return (
-    <div className="card space-y-3 border border-danger-line">
-      <div className="flex items-center gap-2">
-        <Power size={18} className="text-danger-fg shrink-0" />
-        <h2 className="font-semibold text-fg">{t('srv_restart_title')}</h2>
-      </div>
-      <p className="text-sm text-fg-muted">{t('srv_restart_desc')}</p>
-      <p className="text-xs text-fg-subtle">{t('srv_restart_policy_note')}</p>
-      {unavailable && (
-        <p role="status" className="text-xs text-warning-fg">{t('srv_restart_unavailable')}</p>
-      )}
-      <div>
-        <Can area="servers" access="write">
+    <>
+      <Can area="servers" access="write">
+        <div className="mt-5 flex flex-wrap items-center gap-3 border-t border-line pt-4">
+          <p className="min-w-0 flex-1 basis-52 text-sm text-fg-muted">{t('sst_restart_row')}</p>
           <button
             type="button"
             onClick={() => setConfirmOpen(true)}
             disabled={unavailable || info.isLoading}
-            className="btn-danger flex items-center gap-1.5 text-sm disabled:opacity-50"
+            className="btn-secondary flex items-center gap-1.5 text-sm disabled:opacity-50"
           >
-            <Power size={14} /> {t('srv_restart_button')}
+            <Power size={14} aria-hidden="true" /> {t('srv_restart_button')}
           </button>
-        </Can>
-      </div>
+          {unavailable && (
+            <p role="status" className="w-full text-xs text-warning-fg">{t('srv_restart_unavailable')}</p>
+          )}
+        </div>
+      </Can>
       {confirmOpen && (
         <RestartConfirmDialog
           publicHostname={publicHostname ?? null}
@@ -89,7 +84,7 @@ export function ServerRestartCard({ publicHostname }: { publicHostname?: string 
         />
       )}
       {restartStartedAt !== null && <RestartOverlay startedAt={restartStartedAt} />}
-    </div>
+    </>
   );
 }
 
@@ -134,7 +129,8 @@ function RestartConfirmDialog({ publicHostname, onClose, onStarted }: {
           <X size={16} />
         </button>
       </div>
-      <p className="text-sm text-fg-muted mb-4">{t('srv_restart_desc')}</p>
+      <p className="text-sm text-fg-muted mb-2">{t('srv_restart_desc')}</p>
+      <p className="text-xs text-fg-subtle mb-4">{t('srv_restart_policy_note')}</p>
       <label htmlFor={inputId} className="block text-xs font-medium text-fg-muted mb-1">{t('srv_restart_confirm_label')}</label>
       <input
         id={inputId}

@@ -8,14 +8,14 @@
  * storage auth/sspr.ts; this module adds:
  *   - attack protection: blocked or locked client IPs are ignored silently;
  *     rate-limit hits are recorded as security events (attack dashboard)
- *   - delivery: the confirmed recovery address by SMTP submission; the own
+ *   - delivery: the confirmed recovery address through the outbound queue; the own
  *     mailbox by a direct INBOX write (no rules / forwarding can pass the link on)
  *   - audit rows `auth.password-reset.*` / `auth.recovery-email.*` (always logged)
  *
- * Test seam: setResetMailer(fn) replaces the SMTP delivery.
+ * Test seam: setResetMailer(fn) replaces the queue delivery.
  */
-import { createTransport } from 'nodemailer';
-import { prisma, getProductName, brandDisplayName, connectGuard, recordSecurityEvent } from '@coremail/storage';
+import crypto from 'node:crypto';
+import { prisma, getProductName, brandDisplayName, buildCrlfMime, connectGuard, recordSecurityEvent } from '@coremail/storage';
 import {
   incrWithTtl,
   createPasswordResetToken,
@@ -41,7 +41,7 @@ export interface ResetMail { to: string; subject: string; text: string; html: st
 type ResetMailer = (m: ResetMail) => Promise<void>;
 let mailerOverride: ResetMailer | null = null;
 
-/** Tests: capture outgoing mails (null restores the SMTP delivery). */
+/** Tests: capture outgoing mails (null restores the queue delivery). */
 export function setResetMailer(fn: ResetMailer | null): void {
   mailerOverride = fn;
 }
@@ -53,29 +53,36 @@ function escapeHtml(s: string): string {
 interface MailContext { fromAddr: string; orgName: string; base: string }
 
 async function mailContext(): Promise<MailContext> {
-  const settings = await prisma.serverSettings.findUnique({ where: { id: 'singleton' } });
+  const [settings, primary] = await Promise.all([
+    prisma.serverSettings.findUnique({ where: { id: 'singleton' } }),
+    prisma.domain.findFirst({ where: { primary: true, active: true }, select: { name: true } }),
+  ]);
   const base = settings?.useHttps
     ? `https://${settings.publicHostname}`
     : `http://${settings?.publicHostname ?? 'localhost'}:${settings?.httpPort ?? 3000}`;
   return {
-    fromAddr: settings?.adminEmail?.trim() || `noreply@${settings?.publicHostname || 'mail.local'}`,
+    // a hosted domain has a DKIM key; the public host name usually is none and would go out unsigned
+    fromAddr: `noreply@${primary?.name || settings?.publicHostname || 'mail.local'}`,
     // 9.3: the branded product name (unbranded: the organisation name)
     orgName: brandDisplayName(await getProductName(), settings?.orgName),
     base,
   };
 }
 
-/** Sends one mail to an external address via the internal SMTP submission (localhost:587). */
+/** Queues one mail to an external address (the submission port accepts nothing without a sign-in). */
 async function sendExternal(ctx: MailContext, m: ResetMail): Promise<void> {
   if (mailerOverride) { await mailerOverride(m); return; }
-  const transport = createTransport({
-    host: '127.0.0.1',
-    port: 587,
-    secure: false,
-    ignoreTLS: true, // internal, no TLS needed
-    tls: { rejectUnauthorized: false },
+  const raw = await buildCrlfMime({
+    from: { name: ctx.orgName, address: ctx.fromAddr }, to: m.to, subject: m.subject, text: m.text, html: m.html,
+    headers: { 'Auto-Submitted': 'auto-generated' },
   });
-  await transport.sendMail({ from: { name: ctx.orgName, address: ctx.fromAddr }, to: m.to, subject: m.subject, text: m.text, html: m.html });
+  const [{ getOutboundQueue }, { getOutboundJobOptions }] = await Promise.all([import('../routes/mail.js'), import('@coremail/storage/queue-options')]);
+  await getOutboundQueue().add('send', {
+    messageId: `password-reset-${crypto.randomUUID()}`,
+    from: ctx.fromAddr,
+    to: [m.to],
+    rawMessage: raw.toString('base64'),
+  }, await getOutboundJobOptions());
 }
 
 function button(url: string, label: string): string {

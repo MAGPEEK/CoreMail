@@ -21,10 +21,12 @@ export interface MfaPolicyForm {
   rememberDaysAdmins: number;
 }
 
-export const MFA_POLICY_FORM_DEFAULTS: MfaPolicyForm = {
-  users: 'optional', admins: 'as_users', graceDays: 7, blocksPrimaryPassword: false,
-  adminGraceDays: 14, rememberDays: 30, rememberDaysAdmins: 30,
-};
+/** Active accounts of one group (GET /settings/mfa-policy `counts`). */
+export interface MfaCounts {
+  total: number;
+  enrolled: number;
+  requiredByException: number;
+}
 
 export const ADMIN_GRACE_MAX_DAYS = 14;
 export const REMEMBER_MAX_DAYS = 365;
@@ -62,10 +64,28 @@ export function rememberChoice(days: number): string {
   return REMEMBER_PRESETS.includes(days) ? String(days) : 'custom';
 }
 
-/** Clamp a typed number of days to [min, max] (NaN → min). */
-export function clampDays(v: number, min: number, max: number): number {
-  if (!Number.isFinite(v)) return min;
-  return Math.min(max, Math.max(min, Math.floor(v)));
+const STRENGTH: Record<MfaLevel, number> = { off: 0, optional: 1, required: 2 };
+
+/** Same rule as the server (storage mfaSettingsWeakened): any single setting protects less than before. */
+export function weakensPolicy(saved: MfaPolicyForm, form: MfaPolicyForm): boolean {
+  return STRENGTH[form.users] < STRENGTH[saved.users]
+    || (saved.admins === 'required' && form.admins !== 'required')
+    || (saved.blocksPrimaryPassword && !form.blocksPrimaryPassword)
+    || (['graceDays', 'adminGraceDays', 'rememberDays', 'rememberDaysAdmins'] as const).some((k) => form[k] > saved[k]);
+}
+
+/**
+ * The server would refuse a write that needs a second factor, and the API client
+ * would then sign the admin out — so the pages ask before they send. Unknown
+ * permissions (role null) do not block: the server decides.
+ */
+export function factorMissing(session: { role: string | null; mfaVerified: boolean }): boolean {
+  return session.role !== null && !session.mfaVerified;
+}
+
+/** Whom a setting that needs "required" applies to: the whole group, only accounts with such an exception, or nobody. */
+export function requiredFor(groupRequired: boolean, counts: MfaCounts): 'all' | 'exceptions' | 'none' {
+  return groupRequired ? 'all' : counts.requiredByException > 0 ? 'exceptions' : 'none';
 }
 
 /** Client-side form check (the server validates again); null = valid, else a problem key. */

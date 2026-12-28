@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
-import { generatePassword, PASSWORD_ALPHABET } from './passwordGen.ts';
+import { generatePassword, PASSWORD_ALPHABET, suggestedLength } from './passwordGen.ts';
 
 const rnd = (a: Uint8Array) => webcrypto.getRandomValues(a);
 
@@ -16,6 +16,13 @@ test('10.25.0: generated passwords have 8 characters, all three classes, no look
     seen.add(p);
   }
   assert.equal(seen.size, 2000);
+});
+
+test('12.6: the suggestion follows a higher server minimum, up to the longest one (64)', () => {
+  assert.equal(suggestedLength(undefined), 8);
+  assert.equal(suggestedLength(6), 8);
+  assert.equal(suggestedLength(12), 12);
+  for (let i = 0; i < 200; i++) assert.equal(generatePassword(rnd, 64).length, 64);
 });
 
 test('10.25.0: bytes outside the unbiased range are dropped, a draw without all classes is repeated', () => {

@@ -37,7 +37,7 @@ export function Tabs<Id extends string>({ label, tabs, active, onSelect, childre
 
   return (
     <div>
-      <div role="tablist" aria-label={label} className="flex gap-1 border-b border-line" onKeyDown={onKey}>
+      <div role="tablist" aria-label={label} className="flex flex-wrap gap-x-1 border-b border-line" onKeyDown={onKey}>
         {tabs.map((t, i) => {
           const selected = t.id === active;
           return (

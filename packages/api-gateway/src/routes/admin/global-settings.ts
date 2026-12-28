@@ -21,8 +21,8 @@ import {
 } from '@coremail/storage';
 import {
   ADMIN_MFA_RULES, MFA_ADMIN_GRACE_MAX_DAYS, MFA_GRACE_DAYS_BOUNDS, MFA_POLICY_LEVELS, MFA_REMEMBER_DAYS_BOUNDS,
-  MFA_SETTINGS_SELECT, invalidateMfaEnforcementCache, legacySwitchesToPolicy, levelFromDb, mfaPolicyProblem,
-  mfaPolicySettingsFromRow, mfaPolicyWriteData, resolveMfaPolicy,
+  MFA_SETTINGS_SELECT, invalidateMfaEnforcementCache, isAdminRoleName, legacySwitchesToPolicy, levelFromDb, mfaPolicyProblem,
+  mfaPolicySettingsFromRow, mfaPolicyWriteData, mfaSettingsWeakened, resolveMfaPolicy,
   type AdminMfaRule, type MfaPolicyLevel, type MfaPolicySettings, type MfaSettingsRow,
   SSPR_SETTINGS_FIELDS, countVerifiedRecoveryEmails, ssprAvailable, ssprPolicyOf, type SsprPolicy, getAuthFactorsMany,
 } from '@coremail/storage/auth';
@@ -32,6 +32,7 @@ import { audit, auditContext, invalidateAuditCache } from '../../lib/audit.js';
 import { publicServerSettings } from '../../lib/secrets.js';
 import { API_RATE_LIMIT_BOUNDS, resolveApiRateLimit } from '../../lib/api-rate-limit.js';
 import { reloadApiRateLimitConfig } from '../../lib/api-rate-limit-state.js';
+import { refuseWithoutFactor } from './user-mfa.js';
 
 /**
  * Settings view for the BCP: the public fields plus the API rate-limit fields an
@@ -57,11 +58,13 @@ adminGlobalSettingsRouter.get('/public', async (_req: Request, res: Response) =>
       inactivityTimeoutMinutes: cfg?.inactivityTimeoutMinutes ?? 30,
       maintenanceMode:          cfg?.maintenanceMode         ?? false,
       maintenanceMessage:       cfg?.maintenanceMessage      ?? '',
+      // 12.6: the password suggestion of the admin console (every admin role reads this route)
+      minPasswordLength:        cfg?.minPasswordLength       ?? 8,
       // 10.6: true only when a reset is possible at all (switch + at least one method)
       selfServicePasswordReset: ssprAvailable(ssprPolicyOf(cfg)),
     });
   } catch {
-    res.json({ orgName: 'CoreMail', logoUrl: '', language: 'de', inactivityTimeoutMinutes: 30, maintenanceMode: false, maintenanceMessage: '', selfServicePasswordReset: true });
+    res.json({ orgName: 'CoreMail', logoUrl: '', language: 'de', inactivityTimeoutMinutes: 30, maintenanceMode: false, maintenanceMessage: '', minPasswordLength: 8, selfServicePasswordReset: true });
   }
 });
 
@@ -278,7 +281,9 @@ adminGlobalSettingsRouter.put('/security', async (req: Request, res: Response) =
   const mfa = mfaPolicyChange(before, parsed.data, now);
   // 10.6: the legacy switches also write the new policy columns (both forms stay in step)
   const beforePolicy = mfaPolicySettingsFromRow(before as MfaSettingsRow | null);
-  const policyData = mfaPolicyWriteData(beforePolicy, legacySwitchesToPolicy(beforePolicy, parsed.data), now);
+  const nextPolicy = legacySwitchesToPolicy(beforePolicy, parsed.data);
+  if (mfaSettingsWeakened(beforePolicy, { ...beforePolicy, ...nextPolicy }) && refuseWithoutFactor(req, res)) return;
+  const policyData = mfaPolicyWriteData(beforePolicy, nextPolicy, now);
   const data = { ...definedOnly(parsed.data), ...policyData, ...(mfa.since ? { mfaEnforcementSince: mfa.since } : {}) };
 
   const cfg = await prisma.serverSettings.upsert({
@@ -351,7 +356,8 @@ adminGlobalSettingsRouter.put('/security', async (req: Request, res: Response) =
 // (read: SERVER_MANAGEMENT / VIEW_ONLY_ORG; write: ORGANIZATION_MANAGEMENT),
 // organisation-wide only (the area is UNSCOPED_ONLY). The answer also lists the
 // admin accounts with their override and enrolment state, so the page can warn
-// when an admin would end up without MFA. Per-user overrides: routes/admin/user-mfa.ts.
+// when an admin would end up without MFA, and counts the active accounts.
+// Weakening any setting needs an MFA-verified session (403 MFA_NOT_VERIFIED). Per-user overrides: routes/admin/user-mfa.ts.
 
 export const MfaPolicySchema = z.object({
   users:                 z.enum(MFA_POLICY_LEVELS as [MfaPolicyLevel, ...MfaPolicyLevel[]]),
@@ -369,27 +375,36 @@ function policyView(s: MfaPolicySettings): Record<string, unknown> {
   return Object.fromEntries(POLICY_KEYS.map((k) => [k, s[k]]));
 }
 
-/** Admin accounts with override, enrolment and effective level (for the "admin without MFA" warning). */
-async function adminAccounts(s: MfaPolicySettings): Promise<Array<Record<string, unknown>>> {
-  const admins = await prisma.user.findMany({
-    where: { role: { not: 'USER' }, active: true },
+/**
+ * The active accounts: admins with override, enrolment and effective level (for
+ * the "admin without MFA" warning), and per group how many there are, how many
+ * enrolled a factor and how many are required by their own exception.
+ */
+async function accountsView(s: MfaPolicySettings): Promise<Record<string, unknown>> {
+  const accounts = await prisma.user.findMany({
+    where: { active: true },
     select: { id: true, email: true, displayName: true, role: true, mfaPolicy: true },
-    take: 500,
   });
-  const ids = admins.map((a) => a.id);
   // 10.6: the central factor rule (TOTP, passkeys, security keys — storage auth-factors.ts)
-  const factors = await getAuthFactorsMany(ids);
-  const enrolled = new Set(ids.filter((id) => factors.get(id)?.enrolled === true));
-  return admins
-    .filter((a) => String(a.role) !== 'USER')
-    .map((a) => {
+  const factors = await getAuthFactorsMany(accounts.map((a) => a.id));
+  const enrolled = (a: { id: string }): boolean => factors.get(a.id)?.enrolled === true;
+  const admins = accounts.filter((a) => isAdminRoleName(String(a.role)));
+  const count = (list: typeof accounts) => ({
+    total: list.length,
+    enrolled: list.filter(enrolled).length,
+    requiredByException: list.filter((a) => levelFromDb(a.mfaPolicy) === 'required').length,
+  });
+  return {
+    admins: admins.map((a) => {
       const r = resolveMfaPolicy(s, { role: String(a.role), mfaPolicy: a.mfaPolicy ?? null });
       return {
         id: a.id, email: a.email, displayName: a.displayName, role: a.role,
-        mfaPolicy: levelFromDb(a.mfaPolicy), enrolled: enrolled.has(a.id),
+        mfaPolicy: levelFromDb(a.mfaPolicy), enrolled: enrolled(a),
         effective: { level: r.level, source: r.source },
       };
-    });
+    }),
+    counts: { admins: count(admins), users: count(accounts.filter((a) => !isAdminRoleName(String(a.role)))) },
+  };
 }
 
 async function mfaPolicyResponse(s: MfaPolicySettings): Promise<Record<string, unknown>> {
@@ -398,7 +413,7 @@ async function mfaPolicyResponse(s: MfaPolicySettings): Promise<Record<string, u
     bounds: {
       graceDays: MFA_GRACE_DAYS_BOUNDS, adminGraceDays: [0, MFA_ADMIN_GRACE_MAX_DAYS], rememberDays: MFA_REMEMBER_DAYS_BOUNDS,
     },
-    admins: await adminAccounts(s),
+    ...await accountsView(s),
   };
 }
 
@@ -421,6 +436,7 @@ adminGlobalSettingsRouter.put('/mfa-policy', async (req: Request, res: Response)
   const merged: MfaPolicySettings = { ...before, ...next };
   const problem = mfaPolicyProblem(merged);
   if (problem) { res.status(400).json({ error: `Ungültige Eingabe — ${problem}` }); return; }
+  if (mfaSettingsWeakened(before, merged) && refuseWithoutFactor(req, res)) return;
 
   const changes: Record<string, { from: string; to: string }> = {};
   for (const k of POLICY_KEYS) {

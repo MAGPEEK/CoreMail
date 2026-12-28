@@ -28,22 +28,14 @@ export function rateLimitForm(cfg: Partial<RateLimitForm>): RateLimitForm {
   };
 }
 
-const FIELD_LABEL: Record<string, string> = {
-  apiRateLimitEnabled: 'Ein/Aus (API_RATE_LIMIT_ENABLED)',
-  apiRateLimitWindowMin: 'Zeitfenster (API_RATE_LIMIT_WINDOW_MIN)',
-  apiRateLimitPerIp: 'je IP-Adresse (API_RATE_LIMIT_PER_IP)',
-  apiRateLimitPerUser: 'je Benutzer (API_RATE_LIMIT_PER_USER)',
+const ENV_VARS: Record<keyof RateLimitForm, string> = {
+  apiRateLimitEnabled: 'API_RATE_LIMIT_ENABLED',
+  apiRateLimitWindowMin: 'API_RATE_LIMIT_WINDOW_MIN',
+  apiRateLimitPerIp: 'API_RATE_LIMIT_PER_IP',
+  apiRateLimitPerUser: 'API_RATE_LIMIT_PER_USER',
 };
 
-/** Pure: is the field set by an API_RATE_LIMIT_* environment variable (shown read-only)? */
-export function rateLimitLocked(overrides: readonly string[] | undefined, field: keyof RateLimitForm): boolean {
-  return (overrides ?? []).includes(field);
-}
-
-/** Pure: note for the fields an environment variable overrides, or null. */
-export function rateLimitEnvNote(overrides: readonly string[] | undefined): string | null {
-  const labels = (overrides ?? []).map((f) => FIELD_LABEL[f]).filter((l): l is string => !!l);
-  return labels.length
-    ? `Per Umgebungsvariable festgelegt — gilt statt des hier gespeicherten Werts: ${labels.join(', ')}.`
-    : null;
+/** Pure: the environment variable that sets the field instead of the stored value (shown read-only), or null. */
+export function rateLimitEnvVar(overrides: readonly string[] | undefined, field: keyof RateLimitForm): string | null {
+  return (overrides ?? []).includes(field) ? ENV_VARS[field] : null;
 }

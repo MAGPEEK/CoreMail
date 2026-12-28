@@ -31,6 +31,7 @@ const db = { rules: [] as Row[], audits: [] as Row[], failCreate: false };
       return row;
     },
     findMany: async () => db.rules,
+    deleteMany: async (a: { where: { id: string } }) => { db.rules = db.rules.filter((r) => r['id'] !== a.where.id); return { count: 1 }; },
   },
   auditLog: {
     create: async (a: { data: Row }) => { db.audits.push(a.data); return a.data; },
@@ -201,6 +202,10 @@ describe('automatic block list entry (G)', () => {
     assert.equal(db.rules.length, 1);
   });
 
+  test('the escalation shown to admins has no repeated steps', () => {
+    assert.deepEqual([30, 8, 7, 5, 1, 0].map((d) => ap.autoBlockEscalation(d)), [[1, 7, 30], [1, 7, 8], [1, 7], [1, 5], [1], [1, 7, 0]]);
+  });
+
   test('10.5 review: escalating lifetime 1 d → 7 d → autoBlockDays (0 = permanent), capped by a shorter setting', async () => {
     assert.deepEqual([0, 1, 2, 3].map((p) => ap.autoBlockLifetimeDays(p, 30)), [1, 7, 30, 30]);
     assert.deepEqual([0, 1, 2].map((p) => ap.autoBlockLifetimeDays(p, 0)), [1, 7, 0]);
@@ -225,6 +230,13 @@ describe('automatic block list entry (G)', () => {
     assert.equal(await ap.addAutoBlock('198.51.100.20', 3, SETTINGS, 'imap', NO_REDIS), false);
     db.rules = []; db.failCreate = true;
     assert.equal(await ap.addAutoBlock('198.51.100.21', 3, SETTINGS, 'imap', NO_REDIS), false);
+  });
+
+  test('12.6.0: an expired entry does not stand in the way of a new automatic block', async () => {
+    db.rules = [{ id: 'old', kind: 'BLOCK', cidr: '198.51.100.40/32', expiresAt: new Date(Date.now() - 1000) }];
+    assert.equal(await ap.addAutoBlock('198.51.100.40', 3, SETTINGS, 'imap', NO_REDIS), true);
+    assert.equal(db.rules.length, 1);
+    assert.ok((db.rules[0]!['expiresAt'] as Date).getTime() > Date.now());
   });
 
   test('10.5 review: shared addresses are never auto-blocked (private, CGNAT, ULA, link-local, Docker gateway)', async () => {

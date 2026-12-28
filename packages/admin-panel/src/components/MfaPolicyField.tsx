@@ -6,7 +6,8 @@ import { useT } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { useConfirm } from './ConfirmDialog.js';
-import type { MfaLevel, MfaSource, OverrideChoice } from '../lib/mfaPolicy.js';
+import { factorMissing, type MfaLevel, type MfaSource, type OverrideChoice } from '../lib/mfaPolicy.js';
+import { LoadError } from '../pages/backups/shared.js';
 
 /**
  * 10.6: the per-user MFA exception of one account in BCP → Postfächer →
@@ -24,6 +25,8 @@ interface Detail {
   canWeaken: boolean;
   canRevokeDevices: boolean;
   role: string;
+  /** The signed-in admin's own account: the server refuses an exception. */
+  self?: boolean;
 }
 
 const LEVEL: Record<MfaLevel, TranslationKey> = {
@@ -38,10 +41,10 @@ export function MfaPolicyField({ userId }: { userId: string }) {
   const t = useT();
   const qc = useQueryClient();
   const confirm = useConfirm();
-  const { can } = usePermissions();
-  const canWrite = can('recipients', 'write');
-  const key =['admin-user-mfa-detail', userId];
-  const { data, isLoading } = useQuery({ queryKey: key, queryFn: () => api.get<Detail>(`/admin/user-mfa/${userId}`) });
+  const permissions = usePermissions();
+  const canWrite = permissions.can('recipients', 'write');
+  const key = ['admin-user-mfa-detail', userId];
+  const { data, isError, refetch } = useQuery({ queryKey: key, queryFn: () => api.get<Detail>(`/admin/user-mfa/${userId}`) });
 
   const set = useMutation({
     mutationFn: (mfaPolicy: OverrideChoice) => api.put<{ adminWithoutMfaRequirement?: boolean }>(`/admin/user-mfa/${userId}`, { mfaPolicy }),
@@ -50,6 +53,7 @@ export function MfaPolicyField({ userId }: { userId: string }) {
       if (r.adminWithoutMfaRequirement) toast(t('mfap_override_admin_warn'));
       void qc.invalidateQueries({ queryKey: key });
       void qc.invalidateQueries({ queryKey: ['admin-user-mfa'] });
+      void qc.invalidateQueries({ queryKey: ['admin-mfa-policy'] });
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -59,10 +63,12 @@ export function MfaPolicyField({ userId }: { userId: string }) {
     onError: (e: Error) => toast.error(e.message),
   });
 
-  if (isLoading || !data) return <Loader2 size={14} className="animate-spin text-fg-subtle" aria-hidden="true" />;
+  if (isError && !data) return <LoadError onRetry={() => void refetch()} />;
+  if (!data) return <Loader2 size={14} className="animate-spin text-fg-subtle" aria-hidden="true" />;
 
   const current: OverrideChoice = data.mfaPolicy ?? 'inherit';
   const isAdmin = data.role !== 'USER';
+  const blocked = data.self ? t('mfp_own_account') : factorMissing(permissions) ? t('mfp_exceptions_need_factor') : null;
   // a choice that would weaken an admin account is offered only to organisation management (server checks again)
   const allowed = (c: OverrideChoice): boolean => {
     if (!isAdmin || data.canWeaken) return true;
@@ -77,7 +83,8 @@ export function MfaPolicyField({ userId }: { userId: string }) {
       <label className="field-label flex items-center gap-1" htmlFor={`mfa-policy-${userId}`}>
         <KeyRound size={12} aria-hidden="true" /> {t('mfap_field_label')}
       </label>
-      <select id={`mfa-policy-${userId}`} className="input w-full" value={current} disabled={!canWrite || set.isPending}
+      <select id={`mfa-policy-${userId}`} className="input w-full" value={current} disabled={!canWrite || blocked !== null || set.isPending}
+        aria-describedby={`mfa-policy-hint-${userId}`}
         onChange={(e) => {
           const next = e.target.value as OverrideChoice;
           void (async () => {
@@ -95,8 +102,8 @@ export function MfaPolicyField({ userId }: { userId: string }) {
           <option key={l} value={l} disabled={!allowed(l)}>{t(LEVEL[l])}</option>
         ))}
       </select>
-      <p className="text-xs text-fg-subtle">
-        {t('mfap_field_hint')} {t('mfap_col_effective')}: {t(LEVEL[data.effective.level])} ({t(SOURCE[data.effective.source])}) ·{' '}
+      <p id={`mfa-policy-hint-${userId}`} className="text-xs text-fg-subtle">
+        {(canWrite && blocked) || t('mfap_field_hint')} {t('mfap_col_effective')}: {t(LEVEL[data.effective.level])} ({t(SOURCE[data.effective.source])}) ·{' '}
         {t('mfap_col_mfa')}: {data.enrolled ? t('mfap_yes') : t('mfap_no')}
       </p>
       <div className="flex items-center justify-between gap-2 text-sm">

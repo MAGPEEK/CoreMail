@@ -15,7 +15,8 @@
  * 10.6 review — override writes (PUT):
  *   - never on the caller's own account (403 MFA_POLICY_OWN_ACCOUNT);
  *   - the acting session must be MFA-verified (403 MFA_NOT_VERIFIED, the rule of
- *     the other sensitive admin MFA routes, e.g. admin/passkeys.ts);
+ *     the other sensitive admin MFA routes, e.g. admin/passkeys.ts; weakening the
+ *     policy itself in global-settings.ts uses the same refusal);
  *   - an admin account (role ≠ USER) only by ORGANIZATION_MANAGEMENT
  *     (canManageAccount → 403 FORBIDDEN_ROLE); devices of an admin likewise.
  *   - a grace period that already started is never restarted or extended: the
@@ -49,6 +50,13 @@ adminUserMfaRouter.use(requireArea('recipients'));
 adminUserMfaRouter.param('id', scopeParam('user'));
 
 const isAdminRole = (role: string | null | undefined): boolean => !!role && role !== 'USER';
+
+/** Answers 403 MFA_NOT_VERIFIED (and returns true) unless the acting session or MCP token was verified with a second factor. */
+export function refuseWithoutFactor(req: Request, res: Response): boolean {
+  if (req.apiUser?.mfaVerified === true) return false;
+  res.status(403).json({ error: 'This action needs a session verified with a second factor — please sign in again', code: 'MFA_NOT_VERIFIED' });
+  return true;
+}
 
 /**
  * Pure: may `actorRole` change the override of an account with `targetRole` from `before` to `after` (effective levels)?
@@ -91,9 +99,10 @@ adminUserMfaRouter.get('/', async (req: Request, res: Response) => {
   if (!parsed.success) { res.status(400).json({ error: 'Invalid query' }); return; }
   const domainIds = scopeDomainIds(scopeOf(req));
   const q = parsed.data.q?.trim() ?? '';
+  const limit = parsed.data.limit ?? 100;
   const overridesOnly = parsed.data.overrides === '1' || parsed.data.overrides === 'true';
   try {
-    const users = await prisma.user.findMany({
+    const found = await prisma.user.findMany({
       where: {
         ...(domainIds ? { domainId: { in: domainIds } } : {}),
         ...(overridesOnly ? { mfaPolicy: { not: null } } : {}),
@@ -106,8 +115,9 @@ adminUserMfaRouter.get('/', async (req: Request, res: Response) => {
       },
       select: { id: true, email: true, displayName: true, role: true, domainId: true, active: true, mfaPolicy: true },
       orderBy: { email: 'asc' },
-      take: parsed.data.limit ?? 100,
+      take: limit + 1, // one more: tells whether the list is cut
     });
+    const users = found.slice(0, limit);
     const settings = await loadMfaPolicySettings();
     const enrolled = await enrolledSet(users.map((u) => u.id));
     res.json({
@@ -117,8 +127,10 @@ adminUserMfaRouter.get('/', async (req: Request, res: Response) => {
           id: u.id, email: u.email, displayName: u.displayName, role: u.role, domainId: u.domainId, active: u.active,
           mfaPolicy: levelFromDb(u.mfaPolicy), enrolled: enrolled.has(u.id),
           effective: { level: r.level, source: r.source },
+          self: u.id === req.apiUser!.userId,
         };
       }),
+      more: found.length > limit,
     });
   } catch (err) {
     log.error({ err }, 'Listing MFA overrides failed');
@@ -143,6 +155,8 @@ adminUserMfaRouter.get('/:id', async (req: Request, res: Response) => {
       effective: { level: r.level, source: r.source },
       inherited: { level: inherited.level, source: inherited.source },
       trustedDevices: await listTrustedDevices(u.id),
+      /** The own account: PUT refuses it (MFA_POLICY_OWN_ACCOUNT). */
+      self: u.id === req.apiUser!.userId,
       /** May the caller weaken this account's policy (admin accounts: ORGANIZATION_MANAGEMENT only)? */
       canWeaken: !isAdminRole(String(u.role)) || req.apiUser!.role === 'ORGANIZATION_MANAGEMENT',
       canRevokeDevices: canManageAccount(req.apiUser!.role, String(u.role)),
@@ -165,10 +179,7 @@ adminUserMfaRouter.put('/:id', async (req: Request, res: Response) => {
     res.status(403).json({ error: 'The MFA policy of your own account can only be changed by another administrator', code: 'MFA_POLICY_OWN_ACCOUNT' });
     return;
   }
-  if (actor.mfaVerified !== true) {
-    res.status(403).json({ error: 'This action needs a session verified with a second factor — please sign in again', code: 'MFA_NOT_VERIFIED' });
-    return;
-  }
+  if (refuseWithoutFactor(req, res)) return;
   const u = await prisma.user.findUnique({ where: { id }, select: { id: true, email: true, role: true, mfaPolicy: true } });
   if (!u) { res.status(404).json({ error: 'Not found' }); return; }
   if (await refuseManageAccount(res, actor.role, u, 'Only Organization Management may modify admin accounts', scopeOf(req))) return;

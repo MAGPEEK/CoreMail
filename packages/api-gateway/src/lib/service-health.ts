@@ -9,12 +9,19 @@
  *  - PostgreSQL (`SELECT 1`), Redis (`PING`) and the object storage
  *    (last startup/periodic check of the gateway, see /healthz).
  *
- * Every probe is bounded by a timeout; the probe functions are injectable so
- * the aggregation is unit-tested without sockets.
+ *  - spam filter / virus scanner (security filter capabilities + their switch)
+ *    and the public HTTPS endpoint (cached result, never a fresh handshake).
+ *
+ * `status` says what the probe saw; `state` marks what is deliberately not
+ * running. Every dependency is bounded by a timeout and runs in parallel; the
+ * probe functions are injectable so the aggregation is unit-tested without sockets.
  */
 import { Socket } from 'node:net';
 
 export type HealthState = 'up' | 'down' | 'unknown';
+
+/** off = switched off by an admin; absent = not set up in this installation. */
+export type ServiceState = 'off' | 'absent';
 
 export interface ServiceHealth {
   name: string;
@@ -23,12 +30,21 @@ export interface ServiceHealth {
   description: string;
   status: HealthState;
   detail?: string;
+  state?: ServiceState;
+  /** Machine-readable cause of a failed public HTTPS check. */
+  reason?: string;
+  /** Listener ports that did not answer. */
+  downPorts?: number[];
 }
 
 export interface DependencyHealth {
   name: string;
   status: HealthState;
   detail?: string;
+  /** Object storage driver. */
+  driver?: string;
+  /** Why the object storage is blocked (its check status). */
+  reason?: string;
 }
 
 export interface HealthReport {
@@ -86,15 +102,39 @@ export interface HealthDeps {
   redis: () => Promise<void>;
   /** null = no storage check result yet */
   storage: () => { driver: string; status: string; blocking: boolean } | null;
+  /** Is the protocol switched on anywhere (server, domain or user level)? */
+  enabled: (protocol: SwitchedProtocol) => Promise<boolean>;
+  /** The security filter's view of rspamd / ClamAV (GET /capabilities). */
+  scanners: () => Promise<Record<Scanner, { state: 'absent' | 'unavailable' | 'available'; reason: string }>>;
+  /** The scanner switches of the security settings. */
+  scannerSwitches: () => Promise<Record<Scanner, boolean>>;
+  /** Cached check of the public HTTPS endpoint; null = not checked yet. */
+  publicHttps: () => Promise<{ outcome: 'valid' | 'invalid' | 'unverifiable'; reason: string | null } | null>;
+  timeoutMs?: number;
   env?: NodeJS.ProcessEnv;
   /** Host the protocol listeners are probed on (default 127.0.0.1). */
   protocolHost?: string;
 }
 
+export type Scanner = 'rspamd' | 'clamav';
+export type SwitchedProtocol = 'imap' | 'pop3' | 'activesync' | 'jmap' | 'dav' | 'mapi';
+
+// no switch for SMTP (it covers submission only, port 25 keeps receiving) and none
+// for webmail (the gateway still serves the admin console)
+const SWITCH_OF: Record<string, SwitchedProtocol> = {
+  'imap-server': 'imap', 'pop3-server': 'pop3', activesync: 'activesync',
+  'jmap-server': 'jmap', 'mapi-server': 'mapi', 'caldav-server': 'dav',
+};
+
 const PROTOCOLS: Array<{ key: 'SMTP_RECEIVE' | 'IMAP' | 'POP3'; name: string; description: string }> = [
   { key: 'SMTP_RECEIVE', name: 'smtp-server', description: 'SMTP inbound + submission' },
   { key: 'IMAP',         name: 'imap-server', description: 'IMAP' },
   { key: 'POP3',         name: 'pop3-server', description: 'POP3' },
+];
+
+const SCANNERS: Array<{ name: Scanner; description: string }> = [
+  { name: 'rspamd', description: 'Spam filter' },
+  { name: 'clamav', description: 'Virus scanner' },
 ];
 
 /** Wildcard / empty bind address → probe host; a concrete address is probed directly. */
@@ -103,25 +143,37 @@ export function probeHost(address: string | undefined, fallback: string): string
   return !a || a === '0.0.0.0' || a === '::' ? fallback : a;
 }
 
-async function settle(fn: () => Promise<void>): Promise<DependencyHealth['status'] | Error> {
-  try { await fn(); return 'up'; } catch (err) { return err instanceof Error ? err : new Error(String(err)); }
+/** `fn` with a deadline; a failure or timeout gives `fallback`. */
+async function bounded<T, F>(fn: () => Promise<T>, ms: number, fallback: F): Promise<T | F> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([fn(), new Promise<F>((res) => { timer = setTimeout(() => res(fallback), ms); })]);
+  } catch {
+    return fallback;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function collectHealth(deps: HealthDeps): Promise<HealthReport> {
   const protoHost = deps.protocolHost ?? '127.0.0.1';
-  const ports = await deps.listenerPorts().catch(() => null);
+  const ms = deps.timeoutMs ?? 2_000;
+  // the security filter re-checks its scanners on demand (DNS + ping, 3 s each)
+  const scannerMs = deps.timeoutMs ?? 8_000;
+  const portsLoad = bounded(deps.listenerPorts, ms, null);
 
   const protocolChecks = PROTOCOLS.map(async (p): Promise<ServiceHealth> => {
+    const ports = await portsLoad;
     const raw = ports ? ports[p.key] : null;
     const list = raw ? [...new Set(raw.map((l) => l.port))].sort((a, b) => a - b) : null;
     if (!list) return { name: p.name, ports: '—', description: p.description, status: 'unknown', detail: 'listener configuration unavailable' };
-    if (list.length === 0) return { name: p.name, ports: '—', description: p.description, status: 'unknown', detail: 'no active listener' };
+    if (list.length === 0) return { name: p.name, ports: '—', description: p.description, status: 'unknown', state: 'off', detail: 'no active listener' };
     const results = await Promise.all(list.map((port) => deps.probe(probeHost(raw!.find((l) => l.port === port)?.address, protoHost), port)));
     const down = list.filter((_, i) => !results[i]);
     return {
       name: p.name, ports: list.join('/'), description: p.description,
       status: down.length === 0 ? 'up' : 'down',
-      ...(down.length ? { detail: `not reachable: ${down.join(', ')}` } : {}),
+      ...(down.length ? { detail: `not reachable: ${down.join(', ')}`, downPorts: down } : {}),
     };
   });
 
@@ -132,13 +184,48 @@ export async function collectHealth(deps: HealthDeps): Promise<HealthReport> {
     return { name: s.name, ports: String(hp.port), description: s.description, status: ok ? 'up' : 'down' };
   });
 
-  const [db, redis] = await Promise.all([settle(deps.db), settle(deps.redis)]);
+  // a failed switch lookup never reports "off"
+  const switched = Promise.all([...protocolChecks, ...httpChecks].map(async (check): Promise<ServiceHealth> => {
+    const service = await check;
+    const protocol = SWITCH_OF[service.name];
+    if (!protocol || (await bounded(() => deps.enabled(protocol), ms, true))) return service;
+    return { ...service, state: 'off' };
+  }));
+
+  const scannerChecks = Promise.all([
+    bounded(deps.scanners, scannerMs, null),
+    bounded(deps.scannerSwitches, ms, null),
+  ]).then(([caps, on]) => SCANNERS.map(({ name, description }): ServiceHealth => {
+    const base = { name, ports: '—', description };
+    const cap = caps?.[name];
+    if (cap?.state === 'absent') return { ...base, status: 'unknown', state: 'absent' };
+    if (on && !on[name]) return { ...base, status: 'unknown', state: 'off' };
+    if (!cap || cap.reason === 'not-checked') return { ...base, status: 'unknown' };
+    return { ...base, status: cap.state === 'available' ? 'up' : 'down' };
+  }));
+
+  const httpsCheck = bounded(deps.publicHttps, ms, null).then((r): ServiceHealth => {
+    const base = { name: 'public-https', ports: '443', description: 'Public HTTPS endpoint' };
+    if (!r) return { ...base, status: 'unknown' };
+    if (r.reason === 'no-hostname') return { ...base, status: 'unknown', state: 'absent' };
+    // unverifiable (hairpin NAT, split DNS) is no alarm
+    if (r.outcome !== 'invalid') return { ...base, status: r.outcome === 'valid' ? 'up' : 'unknown' };
+    return { ...base, status: 'down', ...(r.reason ? { reason: r.reason } : {}) };
+  });
+
+  const [services, scanners, https, db, redis] = await Promise.all([
+    switched,
+    scannerChecks,
+    httpsCheck,
+    bounded(async () => { await deps.db(); return true; }, ms, false),
+    bounded(async () => { await deps.redis(); return true; }, ms, false),
+  ]);
   const st = deps.storage();
   const dependencies: DependencyHealth[] = [
-    db === 'up' ? { name: 'PostgreSQL', status: 'up' } : { name: 'PostgreSQL', status: 'down', detail: 'query failed' },
-    redis === 'up' ? { name: 'Redis', status: 'up' } : { name: 'Redis', status: 'down', detail: 'ping failed' },
+    db ? { name: 'PostgreSQL', status: 'up' } : { name: 'PostgreSQL', status: 'down', detail: 'query failed' },
+    redis ? { name: 'Redis', status: 'up' } : { name: 'Redis', status: 'down', detail: 'ping failed' },
     st
-      ? { name: 'Object storage', status: st.blocking ? 'down' : st.status === 'pending' ? 'unknown' : 'up', detail: `${st.driver}: ${st.status}` }
+      ? { name: 'Object storage', status: st.blocking ? 'down' : st.status === 'pending' ? 'unknown' : 'up', detail: `${st.driver}: ${st.status}`, driver: st.driver, ...(st.blocking ? { reason: st.status } : {}) }
       : { name: 'Object storage', status: 'unknown', detail: 'not checked yet' },
   ];
 
@@ -146,7 +233,9 @@ export async function collectHealth(deps: HealthDeps): Promise<HealthReport> {
     checkedAt: new Date().toISOString(),
     services: [
       { name: 'api-gateway', ports: '3000', description: 'REST API + web frontends', status: 'up' },
-      ...(await Promise.all([...protocolChecks, ...httpChecks])),
+      ...services,
+      ...scanners,
+      https,
     ],
     dependencies,
   };

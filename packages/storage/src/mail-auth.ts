@@ -45,7 +45,7 @@ import { isProtocolAllowed, type AccessProtocol } from './protocol-access.js';
 import { isWebmailFeatureEnabled } from './webmail-policy.js';
 import { mailPrimaryPasswordBlocked } from './auth/mfa-enforcement.js';
 import {
-  createLoginLockout, createMailCredentialVerifier, createExemptIpMatcher,
+  createLoginLockout, createMailCredentialVerifier, createExemptIpMatcher, DEFAULT_MAIL_AUTH_LIMITS,
   type LockoutProtocol, type LoginLockout, type MailAuthContext, type MailAuthDeps, type MailAuthLimits, type MailAuthPrisma,
   type MailAuthRedis, type MailAuthResult, type MailCredentialVerifier, type MailProtocol,
 } from './mail-auth-core.js';
@@ -86,6 +86,11 @@ function limitsFromEnv(): Partial<MailAuthLimits> {
   set('delayStepSec', 'MAIL_AUTH_DELAY_STEP_SEC');
   set('delayMaxSec', 'MAIL_AUTH_DELAY_MAX_SEC');
   return out;
+}
+
+/** The lockout limits in effect in this process (defaults + MAIL_AUTH_*), for the admin view. */
+export function effectiveMailAuthLimits(): MailAuthLimits {
+  return { ...DEFAULT_MAIL_AUTH_LIMITS, ...limitsFromEnv(), ...(overrides.limits ?? {}) };
 }
 
 /**

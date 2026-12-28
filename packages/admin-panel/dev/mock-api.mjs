@@ -6,6 +6,13 @@
  * always hands out an access token for an organisation admin.
  */
 import { createServer } from 'node:http';
+import { serverStatusMock } from './pages/serverStatus.mjs';
+import { mfaPolicyMock } from './pages/mfaPolicy.mjs';
+import { ldapMock } from './pages/ldap.mjs';
+import { attackProtectionMock } from './pages/attackProtection.mjs';
+import { globalSettingsMock } from './pages/globalSettings.mjs';
+
+const PAGE_MOCKS = [serverStatusMock, mfaPolicyMock, ldapMock, attackProtectionMock, globalSettingsMock];
 
 const DOMAIN = { id: 'd1', name: 'example.test', active: true, primary: true, dkimSelector: 'coremail', createdAt: '2026-01-01T00:00:00Z', _count: { users: 3 } };
 const USERS = [
@@ -247,6 +254,10 @@ function route(method, url, body) {
   const path = url.split('?')[0];
   const mode = frontMode(url);
   let m;
+  for (const page of PAGE_MOCKS) {
+    const answer = page(method, path, body, url);
+    if (answer !== undefined) return answer;
+  }
   if (path === '/admin/certificates') {
     return certs.map((c) => (c.isActiveHttps ? { ...certView(c), front: frontInfo(mode) } : certView(c)));
   }
@@ -973,7 +984,7 @@ function serve(port) {
       const url = req.url ?? '/';
       const path = url.replace(/^\/api\/v1/, '');
       const answer = route(req.method ?? 'GET', path, body);
-      const reply = answer instanceof Reply ? answer : new Reply(200, answer);
+      const reply = answer instanceof Reply ? answer : new Reply(answer?.__status ?? 200, answer);
       res.writeHead(reply.status, { 'Content-Type': 'application/json', ...reply.headers });
       res.end(reply.raw ?? JSON.stringify(reply.json));
     });

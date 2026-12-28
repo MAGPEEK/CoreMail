@@ -44,7 +44,7 @@ get no grace: while the admin rule applies, a token of an admin without MFA answ
 Grace starts: `User.mfaGraceStartedAt` (shared by both kinds — an account is under one kind at a
 time). A start older than the activation time is stale (new grace): `mfaEnforcementSince` (policy
 for all users switched to Pflicht), `mfaAdminEnforcementSince` (admin rule switched to Pflicht).
-10.6 review — a grace period is never restarted or extended by an exception: changing a per-user
+A plain change of the policy never starts one. 10.6 review — a grace period is never restarted or extended by an exception: changing a per-user
 exception clears the start only for a plain USER account whose effective level moves from "not
 required" to "required"; an admin account keeps its earliest start. A run-out admin grace is not
 restarted within 30 days of its end (`MFA_ADMIN_GRACE_RESTART_COOLDOWN_DAYS`), even when the admin
@@ -77,6 +77,26 @@ readers of the legacy switches keep working. Changed behaviour on purpose (user 
 admin rule no longer blocks the admin API at once — admins without MFA get up to 14 days (fresh
 installations included; the setup wizard says so).
 
+### Weakening the policy needs a second factor (12.6)
+
+A change that protects less than before is refused with `403 MFA_NOT_VERIFIED` unless the acting
+session (or the session an MCP token was created with) was verified with a second factor — the same
+rule as for exceptions. Without it an administrator without a factor could switch the requirement
+off during the own grace period. "Less" is any single one of: a lower level for users, admins from
+*Pflicht* to *Wie Benutzer*, a longer grace period, a longer "Gerät merken", lifting the block of the
+main password in mail programs — also when another setting gets stricter in the same save, and also
+for a value that has no effect yet (storage `mfaSettingsWeakened()`). It applies to
+`PUT /settings/mfa-policy` and to the MFA fields of `PUT /settings/security`; nothing of a refused
+save is stored. Tightening, and saves without MFA fields or with unchanged ones, need no factor. The
+page says so before it sends such a change.
+
+### The page
+
+One table *Administratoren | Benutzer* with the number of accounts that have a factor, the level, the
+time to set it up and "Gerät merken". Grace period and mail-program block stay visible under
+*Freiwillig* / *Aus* while single accounts have the exception *Pflicht* (they apply to those). Below
+it the list of exceptions; the own account cannot be chosen.
+
 ## "Gerät merken"
 
 After a successful MFA step the browser may be remembered: the login answer offers
@@ -107,10 +127,10 @@ revoke an account's devices in BCP → Postfächer → Bearbeiten.
 
 | Route | Access | Notes |
 |---|---|---|
-| `GET /api/v1/admin/settings/mfa-policy` | organisation read | `{ policy, bounds, admins: [{ id, email, role, mfaPolicy, enrolled, effective }] }` — the admin list feeds the "admin without MFA" warning |
-| `PUT /api/v1/admin/settings/mfa-policy` | organisation write (ORGANIZATION_MANAGEMENT) | partial `{ users, admins, graceDays, blocksPrimaryPassword, adminGraceDays, rememberDays, rememberDaysAdmins }` (strict; `adminGraceDays` ≤ 14, `rememberDaysAdmins` ≤ `rememberDays`); audit `settings.mfa-policy.update` (always written) |
-| `GET /api/v1/admin/user-mfa?q=&overrides=1` | recipients read, scoped | accounts in scope with exception, enrolment, effective level + source |
-| `GET /api/v1/admin/user-mfa/:id` | recipients read, scoped | + inherited level, remembered devices, `canWeaken`, `canRevokeDevices` |
+| `GET /api/v1/admin/settings/mfa-policy` | organisation read | `{ policy, bounds, admins: [{ id, email, role, mfaPolicy, enrolled, effective }], counts: { admins, users } }` — the admin list feeds the "admin without MFA" warning; 12.6 `counts` = active accounts per group `{ total, enrolled, requiredByException }` |
+| `PUT /api/v1/admin/settings/mfa-policy` | organisation write (ORGANIZATION_MANAGEMENT) | partial `{ users, admins, graceDays, blocksPrimaryPassword, adminGraceDays, rememberDays, rememberDaysAdmins }` (strict; `adminGraceDays` ≤ 14, `rememberDaysAdmins` ≤ `rememberDays`); audit `settings.mfa-policy.update` (always written); 12.6: weakening → `403 MFA_NOT_VERIFIED` without a verified session |
+| `GET /api/v1/admin/user-mfa?q=&overrides=1&limit=` | recipients read, scoped | accounts in scope with exception, enrolment, effective level + source; 12.6 `self` per account, `more` = the list is cut at `limit` (default 100, at most 500) |
+| `GET /api/v1/admin/user-mfa/:id` | recipients read, scoped | + inherited level, remembered devices, `canWeaken`, `canRevokeDevices`, `self` |
 | `PUT /api/v1/admin/user-mfa/:id` | recipients write, scoped | `{ mfaPolicy: 'inherit' \| 'required' \| 'optional' \| 'off' }`; only ORGANIZATION_MANAGEMENT may weaken an admin account's effective level (`403 MFA_POLICY_WEAKEN_ADMIN`); audit `mfa.policy.override`; publishes `mfa-policy-change` (caches only) |
 | `DELETE /api/v1/admin/user-mfa/:id/trusted-devices` | recipients write, scoped; admin accounts ORGANIZATION_MANAGEMENT only | audit `mfa.trusted-devices.revoke` |
 | `GET /api/v1/admin/mfa-status` | every admin role, own account | `{ state: off \| satisfied \| grace \| required, deadline?, canEnrol }` — the BCP prompt |
@@ -121,16 +141,16 @@ Out-of-scope ids answer `404` like unknown ids (docs/rbac.md).
 
 ## Tests
 
-- storage `src/auth/mfa-policy.test.ts` — resolution matrix (global × admin rule × exception ×
+- storage `src/auth/mfa-policy.test.ts` — weaker-change table, resolution matrix (global × admin rule × exception ×
   role), legacy read/write, admin grace (14-day cap, 0 days, override), exceptions, device
   lifecycle (issue, skip, wrong surface, other account, CLI, expiry, lowered / off setting, admin
   default off, revocation by every revoke-all reason and `mfa-change`, list / single revoke),
   cookie helpers.
 - api-gateway `src/routes/admin/mfa-policy.test.ts` — policy API (roles, validation, audit,
-  legacy columns), exceptions (scope 404, help desk read-only, weakening admins), device
+  legacy columns, weakening with / without a verified session on both routes, counts), exceptions (scope 404, help desk read-only, weakening admins), device
   revocation (admin + own), admin grace status / prompt flag / MFA_REQUIRED after the deadline,
   policy "off"; `src/routes/auth.test.ts` — admin grace on the admin API (200 + header within,
   403 after, 0 days, override cap) and the device cookie on `POST /auth/login`;
   `src/routes/mcp.test.ts` — no grace for MCP tokens.
-- BCP `src/lib/mfaPolicy.test.ts`, webmail `src/lib/mfaEnforcement.test.ts` — warning data,
+- BCP `src/lib/mfaPolicy.test.ts`, webmail `src/lib/mfaEnforcement.test.ts` — warning data, weaker changes,
   remember choices, prompt visibility ("Später" only for the day).

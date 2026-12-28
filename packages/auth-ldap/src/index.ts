@@ -24,6 +24,6 @@ export {
 } from './bind-password.js';
 export { escapeLdapFilterValue, buildUserFilter, buildLoginFilter, buildSyncFilter } from './filter.js';
 export {
-  setLdapClientFactory, toLdapSettings, transportSecurityError,
+  setLdapClientFactory, toLdapSettings, transportSecurityError, sameBindTarget,
   type LdapClientLike, type LdapEntry, type LdapSettings, type LdapConfigRow, type LdapSearchOptions,
 } from './client.js';

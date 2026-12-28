@@ -168,18 +168,18 @@ test('PUT /admin/settings/security: switching on writes mfaEnforcementSince and 
 
   const org = await login('org@example.com');
   const r = await call('PUT', '/api/v1/admin/settings/security', org,
-    { requireMfaForAllUsers: true, mfaEnforcementGraceDays: 14, mfaEnforcementBlocksPrimaryPassword: true });
+    { requireMfaForAllUsers: true, mfaEnforcementGraceDays: 5, mfaEnforcementBlocksPrimaryPassword: true });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const row = db.serverSettings.rows[0]!;
   assert.equal(row['requireMfaForAllUsers'], true);
-  assert.equal(row['mfaEnforcementGraceDays'], 14);
+  assert.equal(row['mfaEnforcementGraceDays'], 5);
   assert.ok(row['mfaEnforcementSince'] instanceof Date);
   await new Promise((res) => setTimeout(res, 20)); // audit() is fire-and-forget
   const entry = auditRows.find((a) => a['action'] === 'settings.mfa-policy.update');
   assert.ok(entry, 'audit entry written');
   assert.deepEqual(entry!['changes'], {
     requireMfaForAllUsers: { from: 'false', to: 'true' },
-    mfaEnforcementGraceDays: { from: '7', to: '14' },
+    mfaEnforcementGraceDays: { from: '7', to: '5' },
     mfaEnforcementBlocksPrimaryPassword: { from: 'false', to: 'true' },
   });
 

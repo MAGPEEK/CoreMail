@@ -542,3 +542,36 @@ test('10.13 review: an unreadable bind password never turns LOCAL or LDAP-off lo
   await db.ldapConfig.update({ where: { domainId }, data: { enabled: true } });
   await assert.rejects(sauth.authenticatePassword('alice@example.com', 'alice-pw'), (err: unknown) => sauth.isAuthenticatorUnavailable(err));
 });
+
+test('12.6: connection test: 25 users are counted, more are reported as 25+', async () => {
+  // like the real client: a search with a size limit returns the partial result
+  ldap.setLdapClientFactory(() => ({
+    ...fakeFactory(),
+    async search(_base: string, o: { sizeLimit?: number }) { return { searchEntries: directory.slice(0, o.sizeLimit).map((d) => d.entry) }; },
+  }));
+  try {
+    for (const [n, expected] of [[25, 25], [26, '25+'], [48, '25+']] as const) {
+      directory = Array.from({ length: n }, (_x, i) => person(`u${i}`, `u${i}@example.com`, 'x'));
+      assert.equal((await ldap.testLdapConnection(db.ldapConfig.rows[0] as never)).usersFound, expected);
+    }
+  } finally {
+    ldap.setLdapClientFactory(fakeFactory);
+  }
+});
+
+test('12.6: a StartTLS handshake that never finishes ends after the limit and closes the connection', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let closed = 0;
+  ldap.setLdapClientFactory(() => ({ ...fakeFactory(), startTLS: () => new Promise<void>(() => undefined), async unbind() { closed++; } }));
+  try {
+    const pending = ldap.testLdapConnection({ ...(db.ldapConfig.rows[0] as object), ssl: false, startTls: true } as never);
+    t.mock.timers.tick(10_000);
+    const r = await pending;
+    assert.equal(r.success, false);
+    assert.match(r.message, /timed out/);
+    assert.equal(closed, 1);
+    assert.equal(binds.length, 0, 'no password without TLS');
+  } finally {
+    ldap.setLdapClientFactory(fakeFactory);
+  }
+});

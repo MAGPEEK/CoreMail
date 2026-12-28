@@ -12,6 +12,29 @@ Code: `packages/storage/src/mail-auth-core.ts` (lockout core), `mail-auth.ts`
 api-gateway `lib/ip-blocklist-guard.ts`, `lib/attack-protection-worker.ts`,
 `routes/admin/security-protection.ts`; BCP `pages/AttackProtectionPage.tsx`.
 
+## The page (12.6.0)
+
+The headline says how many entries are blocked right now, the line below it counts the
+events of the last 24 hours per protocol. Three tabs:
+
+- **Gesperrt** — temporary IP and account locks and the block list as one list. An address
+  that is both locked and on the block list is one row that lasts as long as the longer of
+  the two; a range that holds it stays its own row. Expired entries are neither shown nor
+  counted; an entry an exception covers is marked as without effect and not counted.
+  „Entsperren" deletes the block list entry **and** lifts the temporary lock including its
+  backoff level and repeat counter (`resetStrikes: true`), so the next lock starts at the
+  shortest duration. When one of the two fails, or a wider range still blocks the address,
+  the page says so. The 1 → 7 → `autoBlockDays` steps of automatic entries are counted from
+  the audit log and are not reset.
+- **Nie sperren** — the exceptions, the read-only ones from `MAIL_AUTH_EXEMPT_CIDRS` and
+  the admin's own address with a button to add it (asked first for a private address: it may
+  be the proxy in front of the server).
+- **Automatik** — the temporary locks with the limits in effect, repeat offenders, and the
+  e-mail to the admins with a warning when no recipient can be found (notices are dropped then).
+
+A part that cannot be loaded shows an error with „Erneut laden", never an empty list or the
+defaults. Everything refreshes every 30 seconds.
+
 ## The shared lockout
 
 Unchanged since v8.1 (see [mail-protocol-limits.md](mail-protocol-limits.md)):
@@ -219,19 +242,15 @@ Successful sign-ins are not recorded one by one: no database row is written per
 IMAP / POP3 / SMTP login. `User.lastLoginAt` is the persisted "last sign-in";
 web sign-ins also have their session row.
 
-The page (10.6) refreshes all its parts every 30 seconds and with the button at
-the top (the icon turns while loading), shows when the data was last refreshed
-(„Zuletzt aktualisiert …"), „Keine Angriffe in den letzten 24 h." when nothing
-was recorded and the error instead when the summary cannot be read. The
-dashboard's „Aktualisieren" also refreshes the attack widget (before 10.6 it
+The dashboard's „Aktualisieren" also refreshes the attack widget (before 10.6 it
 refreshed only the dashboard data; the widget kept its state until its own
 30-second poll or a live event).
 
 ## IP countries (10.14.0)
 
 The page and the dashboard widget show the country after each attacking,
-locked or blocked address — „203.0.113.5 · Deutschland" (German country name,
-the ISO code as tooltip). The API adds `country` (ISO 3166-1 alpha-2 or `null`)
+locked or blocked address (the page in the language of the interface, the
+dashboard widget in German with the ISO code as tooltip). The API adds `country` (ISO 3166-1 alpha-2 or `null`)
 to the entries of `GET /locks` (`ips[]`, `accounts[]`), `GET /rules` (only
 entries that cover one address — a range such as a `/24` may span countries)
 and `GET /admin/security/attacks/summary` (`topIps[]`, `latestEvents[]`).
@@ -249,7 +268,7 @@ once per process on first use (reader kept in memory, about the file's size).
 
 Data: [DB-IP.com](https://db-ip.com) "IP to Country Lite", licensed under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) — the page carries
-the attribution „IP-Geolokalisierung: DB-IP.com". Updates: every release image
+the attribution „Länder der IP-Adressen: DB-IP.com" below both lists. Updates: every release image
 ships the file of its build month (`infra/docker/fetch-geoip.mjs` in the
 `geoip` stage of `Dockerfile.app`; the previous month when the current one is
 not published yet; the build fails only when both are unavailable). Release
@@ -285,12 +304,12 @@ see [rbac.md](rbac.md).
 
 | Method + path (`/api/v1/admin/security/protection`) | Purpose | Audit |
 |---|---|---|
-| `GET /locks` | locked IPs and accounts (scope, id, e-mail, protocol, failures, strikes, remaining time, locks in 7 days, `country` since 10.14.0); 503 without Redis | — |
-| `POST /locks/release` `{scope: ip\|account, id, resetStrikes?}` | deletes lock + failure counter + info (+ backoff level and repeat counter with `resetStrikes`); `id` = IP (an IPv6 address or its `/64`), account hash or e-mail | `security.lock.release` |
-| `GET /rules` | block list + exceptions (single-address entries with `country` since 10.14.0), the caller's IP, the env exemptions | — |
-| `POST /rules` `{kind, cidr, note?, expiresInDays?, confirmOwnIp?}` | add an entry (validation above) | `security.ip-rule.create` |
+| `GET /locks` | locked IPs and accounts (scope, id, e-mail, protocol, failures, strikes, remaining time, locks in 7 days, `country` since 10.14.0; IP locks: `exempt` = an exception covers it, since 12.6.0); 503 without Redis | — |
+| `POST /locks/release` `{scope: ip\|account, id, resetStrikes?}` | deletes lock + failure counter + info (+ backoff level and repeat counter with `resetStrikes`); `id` = IP (an IPv6 address or its `/64`), account hash or e-mail. The answer's `stillBlockedBy` (12.6.0) lists the block list entries that still cover the address | `security.lock.release` |
+| `GET /rules` | block list + exceptions (single-address entries with `country` since 10.14.0), the caller's IP (`callerVerdict`, `callerPrivate`), the env exemptions; block entries with `exempt` since 12.6.0 | — |
+| `POST /rules` `{kind, cidr, note?, expiresInDays?, confirmOwnIp?}` | add an entry (validation above; an expired entry of the same range is replaced) | `security.ip-rule.create` |
 | `DELETE /rules/:id` | remove an entry | `security.ip-rule.delete` |
-| `GET /settings`, `PUT /settings` | notifications + repeat offenders (+ the effective recipient) | `security.protection.settings.update` |
+| `GET /settings`, `PUT /settings` | notifications + repeat offenders (+ the effective recipient; 12.6.0: `lockLimits` = failures and window per IP and account in effect, `autoBlockSteps` in days with 0 = permanent, `repeatWindowDays`, `failureWindowSec`) | `security.protection.settings.update` |
 
 The `security.lock|ip|ip-rule|protection.*` actions are always audited, even
 with the audit log switched off (`ALWAYS_AUDIT`).

@@ -5,7 +5,8 @@
  * GET    /api/v1/admin/ldap/:domainId           — LDAP configuration for a domain (no bindPassword)
  * PUT    /api/v1/admin/ldap/:domainId           — create / update (empty bindPassword on update = unchanged)
  * DELETE /api/v1/admin/ldap/:domainId           — delete
- * POST   /api/v1/admin/ldap/:domainId/test      — connect + service bind + search ({ email? } looks up one login)
+ * POST   /api/v1/admin/ldap/:domainId/test      — connect + service bind + search ({ email? } looks up one login);
+ *                                                 12.6: { config } tests unsaved values (validated like PUT)
  * POST   /api/v1/admin/ldap/:domainId/sync      — run the directory sync now (Redis lock, 409 while running);
  *                                                 10.12.1: { force: true } overrides the deactivation limit for this
  *                                                 run (audited `ldap.sync.force`); a blocked run answers 200 with result.blocked
@@ -13,12 +14,19 @@
  * v6.1: the sync really syncs (@coremail/auth-ldap syncLdapUsers) and the test
  * really binds; bindPassword is never returned (only `hasBindPassword`).
  * 10.13: bindPassword is stored encrypted at rest (input starting with `enc:v1:` → 400).
+ * 12.6: the stored bindPassword is only used for the server and transport security it was saved
+ * with; a save or draft test that changes them needs it again (400 BIND_PASSWORD_REQUIRED).
+ * A connection the client would refuse as unencrypted is not saved (400 LDAP_TLS_REQUIRED);
+ * stored ones are marked `transportRefused` in the answers.
  */
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { prisma, isEncryptedPrivateKey } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
-import { encryptBindPassword, runLdapSyncLocked, testLdapConnection, LdapSyncBusyError } from '@coremail/auth-ldap';
+import {
+  encryptBindPassword, runLdapSyncLocked, sameBindTarget, testLdapConnection, toLdapSettings, transportSecurityError, LdapSyncBusyError,
+  type LdapConfigRow,
+} from '@coremail/auth-ldap';
 import { requireArea } from '../../middleware/auth.js';
 import { publicLdapConfig } from '../../lib/secrets.js';
 import { invalidInputMessage } from '../../lib/zod-message.js';
@@ -30,6 +38,8 @@ adminLdapRouter.use(requireArea('identity'));
 
 // Response shape: every path goes through publicLdapConfig (lib/secrets.ts),
 // so bindPassword can never leak (write-only, `hasBindPassword` instead).
+
+const transportRefused = (row: LdapConfigRow): boolean => transportSecurityError(toLdapSettings(row)) !== null;
 
 // ── GET / ─────────────────────────────────────────────────────────────────────
 adminLdapRouter.get('/', async (_req: Request, res: Response) => {
@@ -52,6 +62,7 @@ adminLdapRouter.get('/', async (_req: Request, res: Response) => {
     syncIntervalMinutes: c.syncIntervalMinutes,
     lastSyncAt:  c.lastSyncAt,
     lastSyncResult: c.lastSyncResult,
+    transportRefused: transportRefused(c),
   })));
 });
 
@@ -63,12 +74,12 @@ adminLdapRouter.get('/:domainId', async (req: Request, res: Response) => {
     include: { domain: { select: { id: true, name: true } } },
   });
   if (!cfg) { res.status(404).json({ error: 'Konfiguration nicht gefunden' }); return; }
-  res.json({ ...publicLdapConfig(cfg), domainName: cfg.domain.name });
+  res.json({ ...publicLdapConfig(cfg), domainName: cfg.domain.name, transportRefused: transportRefused(cfg) });
 });
 
 // ── PUT /:domainId ────────────────────────────────────────────────────────────
 const LdapConfigSchema = z.object({
-  host:        z.string().min(1),
+  host:        z.string().trim().min(1),
   port:        z.number().int().min(1).max(65535).default(636),
   ssl:         z.boolean().default(true),
   startTls:    z.boolean().default(false),
@@ -87,40 +98,74 @@ const LdapConfigSchema = z.object({
   allowLocalTakeover: z.boolean().default(false),
 });
 
-adminLdapRouter.put('/:domainId', async (req: Request, res: Response) => {
-  const { domainId } = req.params as { domainId: string };
+/** Checks a submitted configuration, for saving and for testing it before; null = the refusal was sent. */
+async function checkedConfig(domainId: string, body: unknown, res: Response) {
+  const refuse = (status: number, answer: Record<string, unknown>): null => { res.status(status).json(answer); return null; };
 
   const domain = await prisma.domain.findUnique({ where: { id: domainId } });
-  if (!domain) { res.status(404).json({ error: 'Domain nicht gefunden' }); return; }
+  if (!domain) return refuse(404, { error: 'Domain nicht gefunden' });
 
-  const p = LdapConfigSchema.safeParse(req.body);
-  if (!p.success) { res.status(400).json({ error: invalidInputMessage(p.error), issues: p.error.issues }); return; }
+  const p = LdapConfigSchema.safeParse(body);
+  if (!p.success) return refuse(400, { error: invalidInputMessage(p.error), issues: p.error.issues });
   if (!p.data.userFilter.includes('{{')) {
-    res.status(400).json({ error: 'Der Benutzerfilter muss {{username}} oder {{email}} enthalten' });
-    return;
+    return refuse(400, { error: 'Der Benutzerfilter muss {{username}} oder {{email}} enthalten' });
   }
 
-  const existing = await prisma.ldapConfig.findUnique({ where: { domainId }, select: { id: true } });
+  const existing = await prisma.ldapConfig.findUnique({ where: { domainId } });
   const { bindPassword, tlsCaCert, groupFilter, ...rest } = p.data;
   if (bindPassword && isEncryptedPrivateKey(bindPassword)) {
     // would be stored unencrypted as if it were ciphertext (encryptBindPassword keeps enc:v1: values)
-    res.status(400).json({ error: 'Ungültiges Bind-Passwort' });
-    return;
+    return refuse(400, { error: 'Ungültiges Bind-Passwort' });
   }
   // 10.13: stored encrypted at rest (@coremail/auth-ldap bind-password.ts)
   const pw = bindPassword && bindPassword.length > 0 ? encryptBindPassword(bindPassword) : undefined;
-  if (!existing && !pw) { res.status(400).json({ error: 'Bind-Passwort erforderlich' }); return; }
 
   const data = {
     ...rest,
     ...(pw ? { bindPassword: pw } : {}),
     ...(tlsCaCert !== undefined ? { tlsCaCert: tlsCaCert?.trim() ? tlsCaCert : null } : {}),
-    ...(groupFilter !== undefined ? { groupFilter: groupFilter?.trim() ? groupFilter.trim() : null } : {}),
+    ...(groupFilter !== undefined ? { groupFilter: groupFilter?.trim() ? groupFilter : null } : {}),
   };
-  const cfg = existing
-    ? await prisma.ldapConfig.update({ where: { domainId }, data })
-    : await prisma.ldapConfig.create({ data: { ...data, domainId, bindPassword: pw! } });
-  log.info({ domainId, host: p.data.host }, 'LDAP config saved');
+  const password = pw ?? existing?.bindPassword;
+  const row = { ...existing, ...data, domainId, bindPassword: password ?? '' };
+  const settings = toLdapSettings(row);
+  const sameTarget = !!existing && sameBindTarget(toLdapSettings(existing), settings);
+  // a stored unencrypted connection may still be switched off: without the sign-in nothing is sent
+  if (transportSecurityError(settings) && !(sameTarget && !row.enabled)) {
+    return refuse(400, { error: 'Unverschlüsselte Verbindungen werden abgelehnt. Wählen Sie LDAPS oder StartTLS.', code: 'LDAP_TLS_REQUIRED' });
+  }
+  if (!password) return refuse(400, { error: 'Bind-Passwort erforderlich', code: 'BIND_PASSWORD_REQUIRED' });
+  if (!pw && existing && !sameTarget) {
+    return refuse(400, {
+      error: 'Server oder Verschlüsselung geändert: Geben Sie das Bind-Passwort neu ein.', code: 'BIND_PASSWORD_REQUIRED',
+    });
+  }
+  return { data, row, existing };
+}
+
+adminLdapRouter.put('/:domainId', async (req: Request, res: Response) => {
+  const { domainId } = req.params as { domainId: string };
+  const checked = await checkedConfig(domainId, req.body, res);
+  if (!checked) return;
+  const { data, row, existing } = checked;
+  let cfg: LdapConfigRow | null;
+  // the password rule was checked against `existing`: write only while its server and password are still stored
+  try {
+    cfg = existing
+      ? await prisma.ldapConfig.update({
+        where: {
+          domainId, host: existing.host, port: existing.port, ssl: existing.ssl, startTls: existing.startTls,
+          tlsVerify: existing.tlsVerify, tlsCaCert: existing.tlsCaCert, bindPassword: existing.bindPassword,
+        },
+        data,
+      })
+      : await prisma.ldapConfig.create({ data: { ...data, domainId, bindPassword: row.bindPassword } });
+  } catch (err) {
+    if (!['P2025', 'P2002'].includes((err as { code?: string }).code ?? '')) throw err;
+    res.status(409).json({ error: 'Die Verbindung wurde inzwischen geändert. Bitte neu laden.', code: 'LDAP_CHANGED' });
+    return;
+  }
+  log.info({ domainId, host: data.host }, 'LDAP config saved');
   res.json(publicLdapConfig(cfg));
 });
 
@@ -137,9 +182,15 @@ adminLdapRouter.delete('/:domainId', async (req: Request, res: Response) => {
 // ── POST /:domainId/test ──────────────────────────────────────────────────────
 adminLdapRouter.post('/:domainId/test', async (req: Request, res: Response) => {
   const { domainId } = req.params as { domainId: string };
-  const cfg = await prisma.ldapConfig.findUnique({ where: { domainId } });
-  if (!cfg) { res.status(404).json({ error: 'Konfiguration nicht gefunden' }); return; }
-  const email = (req.body as { email?: unknown } | undefined)?.email;
+  const { email, config } = (req.body ?? {}) as { email?: unknown; config?: unknown };
+  let cfg: LdapConfigRow | null;
+  if (config !== undefined) {
+    cfg = (await checkedConfig(domainId, config, res))?.row ?? null;
+    if (!cfg) return;
+  } else {
+    cfg = await prisma.ldapConfig.findUnique({ where: { domainId } });
+    if (!cfg) { res.status(404).json({ error: 'Konfiguration nicht gefunden' }); return; }
+  }
   const lookup = typeof email === 'string' && email.includes('@') && email.length <= 320 ? email : undefined;
   const result = await testLdapConnection(cfg, lookup);
   log.info({ domainId, success: result.success }, 'LDAP connection test');

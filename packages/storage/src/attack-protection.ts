@@ -448,6 +448,11 @@ export function autoBlockLifetimeDays(prior: number, configuredDays: number): nu
   return configuredDays > 0 ? Math.min(step, configuredDays) : step;
 }
 
+/** The lifetimes a repeat offender gets one after the other, without repeated steps (0 = permanent). */
+export function autoBlockEscalation(configuredDays: number): number[] {
+  return [...new Set([...AUTO_BLOCK_STEPS_DAYS.keys(), AUTO_BLOCK_STEPS_DAYS.length].map((prior) => autoBlockLifetimeDays(prior, configuredDays)))];
+}
+
 /** Why a repeat offender is not put on the block list (10.5 review). */
 export type AutoBlockExemption = 'private' | 'exception' | 'trusted-proxy' | 'legitimate-logins';
 
@@ -547,7 +552,9 @@ export async function addAutoBlock(
       return false;
     }
     const existing = await prisma.ipAccessRule.findUnique({ where: { kind_cidr: { kind: 'BLOCK', cidr: c.cidr } } });
-    if (existing) return false; // already blocked (manually or automatically)
+    if (existing && (!existing.expiresAt || existing.expiresAt.getTime() > Date.now())) return false; // already blocked (manually or automatically)
+    // an expired entry stays until the hourly purge and must not stand in the way
+    if (existing) await prisma.ipAccessRule.deleteMany({ where: { id: existing.id } });
     const count = await prisma.ipAccessRule.count({ where: { kind: 'BLOCK' } });
     if (count >= MAX_IP_RULES_PER_KIND) {
       log.warn({ ip, count }, 'repeat offender not blocked — the block list is full');

@@ -17,6 +17,7 @@ import { api, fetchEventTicket } from '../api/client.js';
 import { openReconnectingEventSource, eventStreamUrl } from '../lib/reconnectingEventSource.js';
 import { useDashboardStore, WIDGET_CATALOG, type WidgetId } from '../store/dashboard.js';
 import { useT } from '../i18n/useT.js';
+import { useLanguageStore } from '../store/language.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { fmtNum } from '../lib/format.js';
 import { usePointerDrag } from '../hooks/usePointerDrag.js';
@@ -426,6 +427,7 @@ function DraggableCard({ id, children, className }: {
 // of type `security:attack` for real-time updates.
 function AttackEventsWidget() {
   const t = useT();
+  const lang = useLanguageStore((s) => s.lang);
   const queryClient = useQueryClient();
   const { data, isLoading } = useQuery({
     queryKey: ['attack-summary'],
@@ -493,7 +495,7 @@ function AttackEventsWidget() {
         <div className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-8 gap-y-3 mb-4">
           <AttackBreakdown title={t('dash_attack_types')} rows={data.byType.map((b) => ({ key: b.type, label: typeLabel[b.type] ?? b.type, count: b.count }))} />
           <AttackBreakdown title={t('dash_attack_protocols')} rows={(data.byProtocol ?? []).map((b) => ({ key: b.protocol, label: protocolLabel(b.protocol), count: b.count }))} />
-          <AttackBreakdown title={t('dash_attack_top_ips')} mono rows={data.topIps.slice(0, 5).map((b) => ({ key: b.ip, label: b.ip, suffix: countrySuffix(b.country), count: b.count }))} />
+          <AttackBreakdown title={t('dash_attack_top_ips')} mono rows={data.topIps.slice(0, 5).map((b) => ({ key: b.ip, label: b.ip, suffix: countrySuffix(b.country, lang), count: b.count }))} />
         </div>
       )}
 
@@ -512,7 +514,7 @@ function AttackEventsWidget() {
               <div key={e.id} className="grid grid-cols-[minmax(0,1fr)_auto] [@container(min-width:30rem)]:grid-cols-[9rem_minmax(0,1fr)_7rem_4rem] items-center gap-x-3 py-1 text-xs leading-5">
                 <span className="text-danger-fg font-medium truncate">{typeLabel[e.type] ?? e.type}</span>
                 <span className="text-fg-subtle text-right tabular-nums whitespace-nowrap [@container(min-width:30rem)]:order-last">{timeAgo(e.timestamp)}</span>
-                <span className="font-mono text-fg-muted truncate" title={e.country ? `${e.ip} (${e.country})` : e.ip}>{e.ip}<span className="font-sans text-fg-subtle">{countrySuffix(e.country)}</span></span>
+                <span className="font-mono text-fg-muted truncate" title={e.country ? `${e.ip} (${e.country})` : e.ip}>{e.ip}<span className="font-sans text-fg-subtle">{countrySuffix(e.country, lang)}</span></span>
                 <span className="text-fg-subtle truncate text-right [@container(min-width:30rem)]:text-left">{protocolLabel(e.protocol ?? e.service)}</span>
               </div>
             ))}

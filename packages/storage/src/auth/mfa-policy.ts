@@ -194,6 +194,18 @@ export function weakensMfaPolicy(before: MfaPolicyLevel, after: MfaPolicyLevel):
   return STRENGTH[after] < STRENGTH[before];
 }
 
+/**
+ * true when `after` protects less than `before` in any single setting (the routes
+ * then need an MFA-verified session). Another setting getting stricter in the
+ * same save does not make up for it.
+ */
+export function mfaSettingsWeakened(before: MfaPolicySettings, after: MfaPolicySettings): boolean {
+  return weakensMfaPolicy(before.users, after.users)
+    || (before.admins === 'required' && after.admins !== 'required')
+    || (before.blocksPrimaryPassword && !after.blocksPrimaryPassword)
+    || (['graceDays', 'adminGraceDays', 'rememberDays', 'rememberDaysAdmins'] as const).some((k) => after[k] > before[k]);
+}
+
 /** Validation errors of a policy (null = valid). */
 export function mfaPolicyProblem(s: Pick<MfaPolicySettings, 'adminGraceDays' | 'rememberDays' | 'rememberDaysAdmins'>): string | null {
   if (s.adminGraceDays < 0 || s.adminGraceDays > MFA_ADMIN_GRACE_MAX_DAYS) return `adminGraceDays must be 0–${MFA_ADMIN_GRACE_MAX_DAYS}`;
@@ -231,18 +243,23 @@ export function mfaPolicyWriteData(
 }
 
 /**
- * The legacy PUT /admin/settings/security switches mapped onto the new model:
+ * The legacy PUT /admin/settings/security fields mapped onto the new model:
  * requireMfaForAllUsers true → users required, false → optional (an "off"
  * policy stays off); requireMfaForAdmins true → required, false → as_users.
  */
 export function legacySwitchesToPolicy(
-  before: MfaPolicySettings, legacy: { requireMfaForAllUsers?: boolean | undefined; requireMfaForAdmins?: boolean | undefined },
+  before: MfaPolicySettings, legacy: {
+    requireMfaForAllUsers?: boolean | undefined; requireMfaForAdmins?: boolean | undefined;
+    mfaEnforcementGraceDays?: number | undefined; mfaEnforcementBlocksPrimaryPassword?: boolean | undefined;
+  },
 ): Partial<MfaPolicySettings> {
   const out: Partial<MfaPolicySettings> = {};
   if (legacy.requireMfaForAllUsers !== undefined) {
     out.users = legacy.requireMfaForAllUsers ? 'required' : before.users === 'off' ? 'off' : 'optional';
   }
   if (legacy.requireMfaForAdmins !== undefined) out.admins = legacy.requireMfaForAdmins ? 'required' : 'as_users';
+  if (legacy.mfaEnforcementGraceDays !== undefined) out.graceDays = legacy.mfaEnforcementGraceDays;
+  if (legacy.mfaEnforcementBlocksPrimaryPassword !== undefined) out.blocksPrimaryPassword = legacy.mfaEnforcementBlocksPrimaryPassword;
   return out;
 }
 

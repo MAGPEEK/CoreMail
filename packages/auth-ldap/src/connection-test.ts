@@ -33,9 +33,10 @@ export async function testLdapConnection(row: LdapConfigRow, lookupEmail?: strin
   try {
     try {
       const { searchEntries } = await client.search(s.userDN, {
-        scope: 'sub', filter: buildSyncFilter(mailAttr(s), s.groupFilter), attributes: [mailAttr(s)], sizeLimit: 25,
+        scope: 'sub', filter: buildSyncFilter(mailAttr(s), s.groupFilter), attributes: [mailAttr(s)], sizeLimit: 26,
       });
-      result.usersFound = searchEntries.length;
+      // ldapts returns the entries up to the limit instead of failing: the 26th means "more"
+      result.usersFound = searchEntries.length > 25 ? '25+' : searchEntries.length;
     } catch (err) {
       if (!isSizeLimitError(err)) throw err;
       result.usersFound = '25+';
