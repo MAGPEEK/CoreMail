@@ -4,7 +4,6 @@
  * Only type imports — unit-tested with `node --test`.
  */
 import type { TranslationKey } from '../i18n/translations.js';
-import type { RetentionPreview } from './backupOverview.js';
 
 // ─── Import of old ZIP backups ──────────────────────────────────────────────
 
@@ -31,8 +30,8 @@ export interface ImportRun {
   current: string | null;
 }
 
-/** Newest run and newest dry run. */
-export interface ImportState { run: ImportRun | null; dryRun: ImportRun | null }
+/** Newest run and newest dry run; `available` = old backups are there that could be taken over. */
+export interface ImportState { run: ImportRun | null; dryRun: ImportRun | null; available: boolean }
 
 const SKIP_REASONS: Record<string, TranslationKey> = {
   mbox: 'bki_skip_mbox',
@@ -62,7 +61,7 @@ const PLAN_VALID_MS = 3_600_000;
  * What the section shows: a running import or count, the plan a start can be confirmed for,
  * a count that failed, the result of the last import, or nothing yet.
  */
-export function importView(s: ImportState, now: Date = new Date()): { kind: 'running' | 'checking' | 'plan' | 'check-failed' | 'result'; run: ImportRun } | { kind: 'idle' } {
+export function importView(s: Pick<ImportState, 'run' | 'dryRun'>, now: Date = new Date()): { kind: 'running' | 'checking' | 'plan' | 'check-failed' | 'result'; run: ImportRun } | { kind: 'idle' } {
   const { run, dryRun } = s;
   if (run?.status === 'RUNNING') return { kind: 'running', run };
   if (dryRun?.status === 'RUNNING') return { kind: 'checking', run: dryRun };
@@ -84,13 +83,6 @@ export const isSwitchable = (s: Pick<ScheduleKind, 'scope' | 'format' | 'secondC
 /** Active schedules that write a complete copy at least every day. */
 export function dailyCopies<T extends ScheduleKind & { cron: string }>(schedules: readonly T[], intervalDays: (cron: string) => number | null): T[] {
   return schedules.filter((s) => s.enabled && isSwitchable(s) && (intervalDays(s.cron) ?? Infinity) <= 1);
-}
-
-/** Stored backups of a schedule and the size of one; null = nothing stored yet, so nothing can be said. */
-export function switchFigures(p: Pick<RetentionPreview, 'runs' | 'lastRunBytes'>): { n: number; total: number; one: number } | null {
-  const stored = p.runs.filter((r) => r.archives > 0);
-  if (!stored.length || !p.lastRunBytes) return null;
-  return { n: stored.length, total: stored.reduce((sum, r) => sum + r.sizeBytes, 0), one: p.lastRunBytes };
 }
 
 // ─── Room for the monthly ZIP copy ──────────────────────────────────────────

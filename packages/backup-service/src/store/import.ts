@@ -776,7 +776,15 @@ export async function resumeImport(store: BackupStore, o: Pick<ImportOptions, 'o
   return startImport(store, { ...o, triggeredBy: 'CRON', dryRun: false, scope: { asOf: new Date(p.asOf), schedules: p.schedules } });
 }
 
-/** `GET /store/import`: the newest run and the newest dry run. */
+/** An old backup is there that an import could take over; by its rows only, the dry run looks closer. */
+async function hasImportable(): Promise<boolean> {
+  const scope = await scopeNow(new Date());
+  const copies = new Set((await prisma.backupSchedule.findMany({ where: { secondCopy: true }, select: { id: true } })).map((s) => s.id));
+  return (await candidates(scope, [])).some((j) => leftoverZip(j) !== null || (j.format === 'zip' && archiveKeyInfo(j.downloadUrl!).format === 'zip'
+    && !j.caseReference && !metaOf(j)['secondCopy'] && !copies.has(j.scheduleId ?? '') && scope.schedules.includes(j.scheduleId)));
+}
+
+/** `GET /store/import`: the newest run, the newest dry run, and whether there is anything to take over. */
 export async function importState() {
   const newest = async (dryRun: boolean) => {
     const r = await prisma.backupStoreRun.findFirst({ where: { kind: 'import', dryRun }, orderBy: { startedAt: 'desc' } });
@@ -785,6 +793,6 @@ export async function importState() {
     const stopping = r.status === 'RUNNING' && r.errorMsg === STOP;
     return { id: r.id, status: r.status, startedAt: r.startedAt, finishedAt: r.finishedAt, triggeredBy: r.triggeredBy, stopping, errorMsg: r.errorMsg === STOP ? null : r.errorMsg, ...progress };
   };
-  const [run, dryRun] = await Promise.all([newest(false), newest(true)]);
-  return { run, dryRun };
+  const [run, dryRun, available] = await Promise.all([newest(false), newest(true), hasImportable()]);
+  return { run, dryRun, available };
 }

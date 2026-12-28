@@ -307,7 +307,7 @@ export function parseKeepForm(f: KeepForm): { rules: KeepRules } | { invalid: Ar
   return invalid.length ? { invalid } : { rules };
 }
 
-// ─── Cadence of a schedule (cron, UTC) ──────────────────────────────────────
+// ─── Cadence of a schedule (cron) ──────────────────────────────────────
 
 export interface Cadence {
   kind: 'hourly' | 'daily' | 'weekly' | 'monthly' | 'custom';
@@ -371,37 +371,42 @@ export function cronIntervalDays(cron: string): number | null {
   }
 }
 
-/** The next start after `now` (UTC), or null for a custom expression. */
-export function nextRun(cron: string, now: Date = new Date()): Date | null {
-  const c = parseCadence(cron);
-  if (c.kind === 'custom') return null;
-  const [y, mo, d, h] = [now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), now.getUTCHours()];
-  if (c.kind === 'hourly') {
-    const at = Date.UTC(y, mo, d, h, c.minute);
-    return new Date(at > now.getTime() ? at : at + 3_600_000);
-  }
-  // at most two months until the next 31st
-  for (let i = 0; i <= 62; i++) {
-    const at = new Date(Date.UTC(y, mo, d + i, c.hour, c.minute));
-    if (at <= now) continue;
-    if (c.kind === 'daily' || (c.kind === 'weekly' ? c.weekdays.includes(at.getUTCDay()) : at.getUTCDate() === c.day)) return at;
-  }
-  return null;
+export const browserZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/** Calendar day of the browser as a number of days. */
+const localDay = (d: Date): number => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / DAY_MS;
+
+/**
+ * The time of a schedule as the page shows and edits it. One without a zone runs in UTC (made before 12.6): it is
+ * turned into the zone of the browser (`converted`), with the offset of its next run. What cannot be turned (own cron
+ * expressions, a day of the month that would become another one) stays UTC, `timeZone` null.
+ */
+export function scheduleTime(s: { cron: string; timeZone?: string | null; nextRunAt?: string | null }): { cadence: Cadence; cron: string; timeZone: string | null; converted: boolean } {
+  const cadence = parseCadence(s.cron);
+  const asStored = { cadence, cron: s.cron, timeZone: s.timeZone ?? null, converted: false };
+  const zone = browserZone();
+  if (s.timeZone || cadence.kind === 'custom' || !s.nextRunAt || zone === 'UTC') return asStored;
+  const at = new Date(s.nextRunAt);
+  const shift = localDay(at) - Math.floor(at.getTime() / DAY_MS);
+  if (cadence.kind === 'monthly' && shift) return asStored;
+  const weekdays = cadence.weekdays.map((d) => (d + shift + 7) % 7).sort((a, b) => a - b);
+  const local = { ...cadence, kind: cadence.kind, hour: cadence.kind === 'hourly' ? cadence.hour : at.getHours(), minute: at.getMinutes(), weekdays };
+  return { cadence: local, cron: cadenceCron(local), timeZone: zone, converted: true };
 }
 
-/** Calendar days from `now` to `at` (1 = tomorrow), in UTC or in the local zone. */
-export function dayOffset(at: Date, now: Date, utc: boolean): number {
-  const day = (d: Date): number => (utc
-    ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
-    : Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
-  return Math.round((day(at) - day(now)) / DAY_MS);
+/** "in 5 Std." up to the next run; null once it has passed. */
+export function waitText(at: Date, now: Date): { key: TranslationKey; n: number } | null {
+  const minutes = Math.ceil((at.getTime() - now.getTime()) / 60_000);
+  if (minutes <= 0) return null;
+  if (minutes < 60) return { key: 'bsc_in_minutes', n: minutes };
+  return minutes < 48 * 60 ? { key: 'bsc_in_hours', n: Math.round(minutes / 60) } : { key: 'bsc_in_days', n: Math.floor(minutes / 1440) };
 }
 
 export type RelativeDay = 'today' | 'tomorrow' | 'yesterday';
 
 /** Judged in the browser's time zone, the one in which the page prints times. */
 export function relativeDay(at: Date, now: Date = new Date()): RelativeDay | null {
-  return ({ [-1]: 'yesterday', 0: 'today', 1: 'tomorrow' } as const)[dayOffset(at, now, false)] ?? null;
+  return ({ [-1]: 'yesterday', 0: 'today', 1: 'tomorrow' } as Record<number, RelativeDay>)[localDay(at) - localDay(now)] ?? null;
 }
 
 /** A failed check or clean-up of the store that no health reason tells (yet). */
@@ -442,12 +447,13 @@ export interface Suggestion {
   shifted: boolean;
 }
 
+/** `schedules`: their times in the zone of the browser (scheduleTime). */
 export function suggestSchedule(kind: SuggestionKind, schedules: ReadonlyArray<{ scope: string; cron: string; secondCopy?: boolean }>): Suggestion {
   const times = schedules.filter((s) => s.scope === kind && !s.secondCopy)
     .map((s) => parseCadence(s.cron))
     .filter((c) => c.kind !== 'custom' && c.kind !== 'hourly')
     .map((c) => c.hour * 60 + c.minute);
-  const at = times.length ? (Math.max(...times) + 30) % 1440 : kind === 'full' ? 120 : 90;
+  const at = times.length ? (Math.max(...times) + 30) % 1440 : kind === 'full' ? 180 : 90; // not between 2 and 3: that hour is missing on the day the clocks go forward
   const [hour, minute] = [Math.floor(at / 60), at % 60];
   return {
     nameKey: kind === 'full' ? 'bsc_name_full' : 'bsc_name_system',
@@ -502,11 +508,11 @@ export function retentionSentence(r: KeepRules, t: (key: TranslationKey) => stri
 export const copyTaken = (schedules: ReadonlyArray<{ secondCopy?: boolean | undefined }>): boolean => schedules.some((s) => s.secondCopy);
 
 /** Request body of a copy schedule: the server fixes everything else. `secondCopy` is set on create only. */
-export function copyScheduleBody(form: { name: string; day: number; hour: number; minute: number; enabled: boolean }, create: boolean): {
-  name: string; cron: string; enabled: boolean; secondCopy?: true;
+export function copyScheduleBody(form: { name: string; day: number; hour: number; minute: number }, create: boolean): {
+  name: string; cron: string; secondCopy?: true;
 } {
   const cron = cadenceCron({ kind: 'monthly', day: form.day, hour: form.hour, minute: form.minute, weekdays: [] });
-  return { name: form.name.trim(), cron, enabled: form.enabled, ...(create ? { secondCopy: true as const } : {}) };
+  return { name: form.name.trim(), cron, ...(create ? { secondCopy: true as const } : {}) };
 }
 
 // ─── Address of the settings page ───────────────────────────────────────────

@@ -1,7 +1,7 @@
-import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useState, type MouseEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, Archive, CalendarDays, CheckCircle2, ChevronRight, Database, MinusCircle, Plus, Shield, XCircle, type LucideIcon } from 'lucide-react';
+import { Archive, CalendarDays, ChevronRight, Database, Plus, Shield, type LucideIcon } from 'lucide-react';
 import { api } from '../../api/client.js';
 import { Can } from '../../components/Can.js';
 import { useConfirm } from '../../components/ConfirmDialog.js';
@@ -10,14 +10,13 @@ import { Tabs } from '../../components/Tabs.js';
 import { useT } from '../../i18n/useT.js';
 import type { TranslationKey } from '../../i18n/translations.js';
 import { useAccessStore } from '../../store/access.js';
-import { backupCoverage, type CoverageState } from '../../lib/backupRestore.js';
 import { backupCapabilities } from '../../lib/permissions.js';
 import { clearUnsaved, hasUnsaved } from '../../lib/unsaved.js';
 import { fill, settingsPath, settingsTabOf, utcToday, SETTINGS_TABS, type SettingsTab, type SuggestionKind } from '../../lib/backupOverview.js';
 import { ImportSection, IMPORT_SECTION_ID } from './ImportSection.js';
 import { ProtectionTab } from './ProtectionTab.js';
 import { RetentionTab } from './RetentionTab.js';
-import { ScheduleCard } from './ScheduleCard.js';
+import { MissingRow, ScheduleRow } from './ScheduleRow.js';
 import { ScheduleEditor } from './ScheduleEditor.js';
 import { StorageBudget } from './StorageSettings.js';
 import {
@@ -107,7 +106,7 @@ export function BackupSettingsPage() {
 
 // ─── Schedules ──────────────────────────────────────────────────────────────
 
-/** The time, again every minute: the cards count down to the next run. */
+/** The time, again every minute: the rows count down to the next run. */
 function useNow(): Date {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -127,6 +126,7 @@ function Schedules({ editing, setEditing, onStarted }: { editing: Editing | null
   const toRetention = (id: string) => navigate(settingsPath('retention', scheduleCardId(id)));
   const [created, setCreated] = useState<string | null>(null);
   const runNow = useBackupWrite((id: string) => api.post(`/admin/backups/schedules/${id}/run-now`, {}), () => { onStarted(); return t('arx_bk_sched_triggered'); });
+  const change = useBackupWrite(({ id, body }: { id: string; body: object }) => api.put(`/admin/backups/schedules/${id}`, body), () => t('arx_bk_sched_updated'));
   const remove = useBackupWrite((id: string) => api.delete(`/admin/backups/schedules/${id}`), () => t('arx_bk_sched_deleted'));
   // future runs only; what the old ZIP backups would free is counted right away and shown below
   const toIncremental = useBackupWrite(async (s: BackupSchedule) => {
@@ -138,6 +138,12 @@ function Schedules({ editing, setEditing, onStarted }: { editing: Editing | null
   });
 
   if (!schedules) return isError ? <LoadError onRetry={() => void refetch()} /> : <p role="status" className="text-sm text-fg-muted">{t('bkp_loading')}</p>;
+  const busy = runNow.isPending || change.isPending || remove.isPending || toIncremental.isPending;
+  const askSwitch = async (s: BackupSchedule) => {
+    if (await confirm({ title: `${t('bkp_switch')}: ${s.name}`, message: t('bkp_switch_hint'), confirmLabel: t('bkp_switch') })) toIncremental.mutate(s);
+  };
+  // a paused schedule shows that nothing is backed up; the monthly copy does not replace the daily backups
+  const missing = (['full', 'system'] as const).filter((scope) => !schedules.some((s) => s.scope === scope && !s.secondCopy));
   const askDelete = async (s: BackupSchedule) => {
     if (await confirm({ title: t('arx_bk_sched_delete_title').replace('{name}', s.name), message: t('arx_bk_sched_delete_msg'), confirmLabel: t('action_delete') })) remove.mutate(s.id);
   };
@@ -148,53 +154,19 @@ function Schedules({ editing, setEditing, onStarted }: { editing: Editing | null
           {t('bsc_ret_created')}
         </Notice>
       )}
-      {schedules.length === 0 ? (
-        <div className="card flex flex-col items-center gap-3 py-8 text-center">
-          <p className="text-sm text-fg-muted">{t('bsc_empty')}</p>
-          <Can area="servers" access="write" mode="hide">
-            <button type="button" className="btn-primary" onClick={() => setEditing('new')}><Plus size={14} aria-hidden="true" />{t('bsc_create')}</button>
-          </Can>
-        </div>
-      ) : (
-          <ul className="space-y-3">
-            {schedules.map((s) => (
-              <ScheduleCard key={s.id} schedule={s} users={users} now={now}
-                runBusy={runNow.isPending} removeBusy={remove.isPending} switchBusy={toIncremental.isPending}
-                onRun={() => runNow.mutate(s.id)} onEdit={() => setEditing(s)} onDelete={() => void askDelete(s)} onRetention={() => toRetention(s.id)} onSwitch={() => toIncremental.mutate(s)} />
-            ))}
-          </ul>
-      )}
+      <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
+        {schedules.map((s) => (
+          <ScheduleRow key={s.id} schedule={s} users={users} now={now} busy={busy}
+            onToggle={() => change.mutate({ id: s.id, body: { enabled: !s.enabled } })} onLocalTime={(body) => change.mutate({ id: s.id, body })}
+            onRun={() => runNow.mutate(s.id)} onEdit={() => setEditing(s)} onDelete={() => void askDelete(s)} onRetention={() => toRetention(s.id)} onSwitch={() => void askSwitch(s)} />
+        ))}
+        {missing.map((scope) => <MissingRow key={scope} scope={scope} onCreate={() => setEditing(scope)} />)}
+      </ul>
       <ImportSection />
-      <Coverage schedules={schedules} />
       {editing && (
         <ScheduleEditor initial={typeof editing === 'string' ? null : editing} {...(editing === 'full' || editing === 'system' ? { prefill: editing } : {})}
           onClose={() => { setEditing(null); navigate(settingsPath('schedules'), { replace: true, state: null }); }} onCreated={setCreated} />
       )}
     </>
-  );
-}
-
-const COVERAGE_UI: Record<CoverageState, { label: TranslationKey; className: string; icon: ReactNode }> = {
-  covered: { label: 'arx_bk_cov_covered', className: 'text-success-fg', icon: <CheckCircle2 size={14} aria-hidden="true" /> },
-  partial: { label: 'arx_bk_cov_partial', className: 'text-warning-fg', icon: <AlertCircle size={14} aria-hidden="true" /> },
-  missing: { label: 'arx_bk_cov_missing', className: 'text-danger-fg', icon: <XCircle size={14} aria-hidden="true" /> },
-  manual: { label: 'arx_bk_cov_manual', className: 'text-fg-muted', icon: <MinusCircle size={14} aria-hidden="true" /> },
-};
-
-function Coverage({ schedules }: { schedules: BackupSchedule[] }) {
-  const t = useT();
-  return (
-    <section aria-labelledby="bk-coverage">
-      <h3 id="bk-coverage" className="text-sm font-semibold text-fg">{t('arx_bk_auto_title')}</h3>
-      <p className="mt-0.5 text-sm text-fg-muted">{t('arx_bk_auto_desc')}</p>
-      <ul className="mt-2 divide-y divide-line text-sm">
-        {backupCoverage(schedules).map((c) => (
-          <li key={c.what} className="flex items-start gap-2 py-1.5">
-            <span className={`inline-flex w-36 shrink-0 items-center gap-1 ${COVERAGE_UI[c.state].className}`}>{COVERAGE_UI[c.state].icon}{t(COVERAGE_UI[c.state].label)}</span>
-            <span className="text-fg">{c.what}<span className="block text-fg-muted">{c.detail}</span></span>
-          </li>
-        ))}
-      </ul>
-    </section>
   );
 }

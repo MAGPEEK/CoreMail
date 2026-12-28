@@ -658,3 +658,21 @@ test('routes: a dry run for everyone who may read, start and stop for ORGANIZATI
   assert.ok(!('schedules' in state.run));
   assert.ok(metaOf('a')['importedArchiveSha256']);
 });
+
+test('something to take over: a manual ZIP and one of a switched schedule, never the monthly copy or a schedule that still writes ZIPs', async () => {
+  schedules.add({ id: 'zip', format: 'zip' });
+  schedules.add({ id: 'copy', format: 'zip', secondCopy: true });
+  const job = (id: string, o: object) => jobs.add({ id, createdAt: day(1), downloadUrl: `mailbox/u1/${id}.zip.enc`, ...o });
+  assert.equal((await importState()).available, false);
+  job('a', { scheduleId: 'zip' });
+  job('b', { scheduleId: 'copy' });
+  job('c', { caseReference: 'x' });
+  job('d', { format: 'mbox', downloadUrl: 'mailbox/u1/d.mbox.enc' });
+  job('e', { progressMeta: { secondCopy: true } });
+  assert.equal((await importState()).available, false);
+  job('f', {});
+  assert.equal((await importState()).available, true);
+  jobs.rows.pop();
+  schedules.rows.find((s) => s.id === 'zip')!['format'] = 'snapshot';
+  assert.equal((await importState()).available, true);
+});

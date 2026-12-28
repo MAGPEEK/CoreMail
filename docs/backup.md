@@ -19,9 +19,9 @@ Nothing is backed up automatically until a schedule exists. Create the schedules
 Einstellungen → Zeitpläne → "Zeitplan erstellen"**. For all mailboxes and for the database the dialog offers a suggestion
 ("Vorschlag") that fills in the values below. **A new installation needs at least the first two**:
 
-| Schedule | Scope | Suggested time (UTC) | Suggested retention |
+| Schedule | Scope | Suggested time | Suggested retention |
 |---|---|---|---|
-| Mailbox backup (all mailboxes) | `full`, incremental (section 5a) | daily 02:00 | 7 days, plus 7 daily, 4 weekly and 6 monthly backups (section 1a) |
+| Mailbox backup (all mailboxes) | `full`, incremental (section 5a) | daily 03:00 | 7 days, plus 7 daily, 4 weekly and 6 monthly backups (section 1a) |
 | System backup (database) | `system` (section 4) | daily 01:30 | 30 days |
 | Monthly ZIP copy (optional) | `full`, ZIP | one day of the month | only the newest copy (section 5b) |
 
@@ -34,19 +34,31 @@ changes a schedule that exists. Its times and retention: system backup 30 minute
 4 weekly and 6 monthly backups, the copy on the first of the month. The copy is left out while an enabled schedule writes full ZIP backups.
 
 The admin panel creates incremental schedules and backups only. A schedule that writes ZIP or MBOX keeps its format,
-also when it is edited; the settings show what its backups take and the button "Auf inkrementell umstellen". Nothing is
+also when it is edited; its "…" menu offers "Auf inkrementell umstellen". Nothing is
 switched by an update. "Postfach als Datei exportieren" still makes a ZIP or MBOX file, with a case reference if wanted.
 The API and the CLI keep the choice of the format, and ZIP as the default.
 
 `BACKUP_SCHEDULE` and `BACKUP_RETENTION_DAYS` are only the defaults of that API route, not of the dialog (before 9.3
-they were documented as "daily full backup" but nothing read them). The Zeitpläne tab shows what
-the configured schedules cover and what they do not. The page warns when no enabled full backup
+they were documented as "daily full backup" but nothing read them). The Zeitpläne tab names what has no schedule yet
+(all mailboxes, users and settings). Never part of a backup: the object storage as a whole (a system backup holds
+only the list of its objects) and the keys and credentials of the server; keep both separately. The page warns when no enabled full backup
 schedule exists; the backup-service logs the same warning at start.
 
 Scopes: `full` (one encrypted archive per mailbox: every user mailbox, also of deactivated users, and
 every shared mailbox — since 10.9.3; before: active users only), `user` (one mailbox), `system`
 (database dump + object-store manifest). Schedules run once per cron fire across all instances
 (Redis lock).
+
+**Time zone (12.6):** `timeZone` of a schedule is the IANA zone its cron expression is read in; the dialog stores the zone
+of the browser, so a backup at 03:00 stays at 03:00 in summer and winter. In the night the clocks change a run is neither left out nor
+doubled. `null` = UTC: schedules made before 12.6, by `/schedules/recommended` or by an API client that does not send the
+field. The page shows such a time in the zone of the browser and offers "Uhrzeit fest einstellen"; editing it does the
+same. Own cron expressions, and a monthly day that would become another one, stay UTC. `GET /schedules` answers with
+`nextRunAt`. Retention and the calendar of the overview count days in UTC.
+
+**Missed runs (12.6):** one minute after the start of the backup-service every enabled schedule that was due since its last
+change (run, edit, switched on) is started, one per schedule and one after the other, however many runs were missed. A backup
+that ended with the server is not started again; it is marked `FAILED`.
 
 **Status and notification:** `lastStatus` is the status of the finished job — `COMPLETED`,
 `PARTIAL` (some mailboxes of a full backup failed), `FAILED`. When a scheduled run ends `PARTIAL`
@@ -71,7 +83,7 @@ that no rule keeps are removed. The rules add up — one of them is enough to ke
 | pin | a pinned run, until it is unpinned |
 
 The `keep…` fields are 1–3650 or `null` (rule off); all `null` = `retentionDays` alone. Days, weeks,
-months and years are UTC, like the schedules. A partial run (some mailboxes failed or incomplete) takes the place of
+months and years are UTC. A partial run (some mailboxes failed or incomplete) takes the place of
 a day, week, month or year only when that has no complete run; a run whose main job was deleted is
 treated like a partial one. A failed run is kept by `retentionDays` only. Every kept ZIP or MBOX run is a full copy; incremental
 runs share their messages (section 5a).

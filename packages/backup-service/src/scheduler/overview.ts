@@ -53,10 +53,10 @@ export interface Overview {
   calendar: { month: string; days: Array<{ date: string; result: 'ok' | 'partial' | 'failed'; runs: number; failed: number }> };
 }
 
-/** Next run and longest gap between two of the next ten runs; null for an unreadable expression. */
-export function cronTimes(cron: string): { next: Date; intervalMs: number } | null {
+/** Next run and longest gap between two of the next ten runs; null for an unreadable expression. `timeZone` null = UTC. */
+export function cronTimes(cron: string, timeZone: string | null = null): { next: Date; intervalMs: number } | null {
   try {
-    const at = new CronTime(cron, 'UTC').sendAt(10).map((d) => d.toMillis());
+    const at = new CronTime(cron, timeZone ?? 'UTC').sendAt(10).map((d) => d.toMillis());
     return { next: new Date(at[0]!), intervalMs: Math.max(...at.slice(1).map((t, i) => t - at[i]!)) };
   } catch {
     return null;
@@ -153,7 +153,7 @@ export async function buildOverview(
   const mailboxArchives = archives.filter((a) => a.scope !== 'system');
   const items = await loadMailboxes(mailboxArchives, now);
   const secured = items.filter((m) => m.backups > 0).length;
-  const times = schedules.map((s) => cronTimes(s.cron));
+  const times = schedules.map((s) => cronTimes(s.cron, s.timeZone));
   const lastResults = await Promise.all(schedules.map(async (s) => {
     const r = await prisma.backupJob.findFirst({ where: { ...RUN_WHERE, ...finished, scheduleId: s.id }, orderBy: { createdAt: 'desc' }, select: RUN_SELECT });
     return r ? runResult(r) as EndResult : null;

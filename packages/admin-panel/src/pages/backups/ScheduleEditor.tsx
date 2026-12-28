@@ -3,10 +3,12 @@ import { Info, X } from 'lucide-react';
 import { api } from '../../api/client.js';
 import { Modal } from '../../components/Modal.js';
 import { useT } from '../../i18n/useT.js';
-import { cadenceCron, fill, parseCadence, suggestSchedule, copyScheduleBody, copyTaken, KEEP_FIELDS, type Cadence, type Suggestion, type SuggestionKind } from '../../lib/backupOverview.js';
+import { browserZone, cadenceCron, fill, parseCadence, scheduleTime, suggestSchedule, copyScheduleBody, copyTaken, KEEP_FIELDS, type Cadence, type Suggestion, type SuggestionKind } from '../../lib/backupOverview.js';
 import { formatLabel, scheduleFormat } from '../../lib/backupRestore.js';
-import { WEEKDAYS, WEEK_ORDER } from './ScheduleCard.js';
+import { WEEKDAYS, WEEK_ORDER } from './ScheduleRow.js';
 import { Notice, useBackupUsers, useBackupWrite, useFmt, useSchedules, useStorageRoom, type BackupSchedule } from './shared.js';
+
+const clock = (hour: number, minute: number): string => `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 
 export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
   initial: BackupSchedule | null;
@@ -20,20 +22,24 @@ export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
   const titleId = useId();
   const { data: users = [] } = useBackupUsers();
   const { data: schedules = [] } = useSchedules(true);
-  const [first] = useState(() => (prefill ? { kind: prefill, ...suggestSchedule(prefill, schedules) } : null));
-  const startCron = initial?.cron ?? first?.cron ?? '0 2 * * *';
+  const inLocalTime = schedules.map((s) => ({ ...s, cron: scheduleTime(s).cron }));
+  const [first] = useState(() => (prefill ? { kind: prefill, ...suggestSchedule(prefill, inLocalTime) } : null));
+  // null = a time that stays UTC
+  const [stored] = useState(() => (initial ? scheduleTime(initial) : null));
+  const timeZone = stored ? stored.timeZone : browserZone();
+  const zoneLabel = timeZone === browserZone() ? '' : ` (${timeZone ?? 'UTC'})`;
+  const startCron = stored?.cron ?? first?.cron ?? '0 3 * * *';
   const parsed = parseCadence(startCron);
 
   const [name, setName] = useState(initial?.name ?? (first ? t(first.nameKey) : ''));
   const [freq, setFreq] = useState<Cadence['kind']>(parsed.kind);
-  const [minute, setMinute] = useState(parsed.minute);
-  const [hour, setHour] = useState(parsed.hour);
+  const [minute, setMinute] = useState(parsed.minute); // hourly only
+  const [time, setTime] = useState(clock(parsed.hour, parsed.minute));
   const [weekdays, setWeekdays] = useState(parsed.weekdays);
   const [day, setDay] = useState(parsed.day);
   const [customCron, setCustomCron] = useState(startCron);
   const [scope, setScope] = useState(initial?.scope ?? prefill ?? 'full');
   const [targetUserId, setTargetUserId] = useState(initial?.targetUserId ?? '');
-  const [enabled, setEnabled] = useState(initial?.enabled !== false);
   // the suggestion that was used: a new schedule takes its retention from it
   const [applied, setApplied] = useState(first);
 
@@ -44,36 +50,35 @@ export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
     setCopy(on);
     setFreq(on ? 'monthly' : 'daily');
     setDay(1);
-    setHour(on ? 5 : 2);
-    setMinute(0);
+    setTime(on ? '05:00' : '03:00');
     const copyName = t('bsc_name_copy');
     if (on && !name.trim()) setName(copyName);
     if (!on && name === copyName) setName('');
   };
 
-  const suggestion = !initial && !copy && (scope === 'full' || scope === 'system') ? { kind: scope as SuggestionKind, ...suggestSchedule(scope, schedules) } : null;
+  const suggestion = !initial && !copy && (scope === 'full' || scope === 'system') ? { kind: scope as SuggestionKind, ...suggestSchedule(scope, inLocalTime) } : null;
   const applySuggestion = (sg: Suggestion & { kind: SuggestionKind }) => {
     setName(t(sg.nameKey));
     setFreq('daily');
-    setHour(sg.hour);
-    setMinute(sg.minute);
+    setTime(clock(sg.hour, sg.minute));
     setApplied(sg);
   };
 
+  const [hour = 0, timeMinute = 0] = time.split(':').map(Number);
   const sentFormat = scheduleFormat(initial, scope);
-  const cron = freq === 'custom' ? customCron.trim() : cadenceCron({ kind: freq, minute, hour, weekdays, day });
-  const missing = !name.trim() ? 'bkp_err_name' : freq === 'weekly' && !weekdays.length ? 'bsc_err_days' : !cron ? 'bkp_err_cron' : scope === 'user' && !targetUserId ? 'bkp_err_mailbox' : null;
+  const cron = freq === 'custom' ? customCron.trim() : cadenceCron({ kind: freq, minute: freq === 'hourly' ? minute : timeMinute, hour, weekdays, day });
+  const missing = !name.trim() ? 'bkp_err_name' : freq === 'weekly' && !weekdays.length ? 'bsc_err_days' : !cron ? 'bkp_err_cron' : freq !== 'custom' && freq !== 'hourly' && !time ? 'bsc_err_time' : scope === 'user' && !targetUserId ? 'bkp_err_mailbox' : null;
 
   // retention: an existing schedule sends its stored values back unchanged (the tab "Aufbewahrung" sets them);
   // a new one without a used suggestion gets the server's default
   const save = useBackupWrite(async (_: void) => {
     if (copy) {
-      const body = copyScheduleBody({ name, day, hour, minute, enabled }, !initial);
+      const body = { ...copyScheduleBody({ name, day, hour, minute: timeMinute }, !initial), timeZone };
       if (initial) { await api.put(`/admin/backups/schedules/${initial.id}`, body); return null; }
       return (await api.post<{ id: string }>('/admin/backups/schedules', body)).id;
     }
     const body = {
-      name: name.trim(), cron, scope, enabled,
+      name: name.trim(), cron, timeZone, scope,
       format: sentFormat,
       targetUserId: scope === 'user' ? targetUserId : null,
     };
@@ -105,7 +110,7 @@ export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
               <span className="block font-medium text-fg">{t('bsc_suggestion')}</span>
               {fill(t(scope === 'full' ? 'bsc_suggest_full' : 'bsc_suggest_system'), {
                 name: t(suggestion.nameKey), days: suggestion.retentionDays,
-                time: `${String(suggestion.hour).padStart(2, '0')}:${String(suggestion.minute).padStart(2, '0')}`,
+                time: clock(suggestion.hour, suggestion.minute),
               })}
               {suggestion.shifted && ` ${t('bsc_suggest_shifted')}`}
             </p>
@@ -116,10 +121,6 @@ export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
           <label htmlFor="bk-sched-name" className="field-label">{t('arx_rt_name')}</label>
           <input id="bk-sched-name" className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={t('arx_bk_sched_name_ph')} />
         </div>
-        <label className="flex items-center gap-2 text-sm text-fg">
-          <input type="checkbox" className="accent-accent" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />{t('arx_enabled')}
-        </label>
-
         <div>
           <label htmlFor="bk-sched-scope" className="field-label">{t('arx_bk_what')}</label>
           <select id="bk-sched-scope" className="input" value={scope} disabled={initial?.secondCopy === true}
@@ -206,18 +207,15 @@ export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
               {copy && <p className="mt-1 text-xs text-fg-muted">{t('bsc_day_hint')}</p>}
             </div>
           )}
-          {freq !== 'custom' && freq !== 'hourly' && (
-            <div>
-              <label htmlFor="bk-sched-hour" className="field-label">{t('arx_bk_hour_utc')}</label>
-              <select id="bk-sched-hour" className="input" value={hour} onChange={(e) => setHour(Number(e.target.value))}>
-                {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, '0')}:00</option>)}
-              </select>
-            </div>
-          )}
           {freq === 'custom' ? (
             <div>
-              <label htmlFor="bk-sched-cron" className="field-label">{t('arx_bk_cron_label')}</label>
+              <label htmlFor="bk-sched-cron" className="field-label">{t('arx_bk_cron_label')}{zoneLabel}</label>
               <input id="bk-sched-cron" className="input font-mono" value={customCron} onChange={(e) => setCustomCron(e.target.value)} placeholder="0 2 * * *" />
+            </div>
+          ) : freq !== 'hourly' ? (
+            <div>
+              <label htmlFor="bk-sched-time" className="field-label">{t('bsc_time')}{zoneLabel}</label>
+              <input id="bk-sched-time" type="time" className="input" value={time} onChange={(e) => setTime(e.target.value)} />
             </div>
           ) : (
             <div>
@@ -228,8 +226,6 @@ export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
             </div>
           )}
         </div>
-        <p className="text-xs text-fg-muted">{t('arx_bk_active_cron')}: <code className="font-mono">{cron}</code></p>
-
         {copy && <CopyRoom />}
         {!initial && !copy && <p className="text-sm text-fg-muted">{t('bsc_ret_later')}</p>}
       </div>

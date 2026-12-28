@@ -1,4 +1,4 @@
-import { CronJob } from 'cron';
+import { CronJob, CronTime } from 'cron';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rm, stat } from 'node:fs/promises';
@@ -124,6 +124,9 @@ const activeJobs = new Map<string, CronJob>();
 // v3.18.26: master CronJob for DB reload every minute (detects UI changes)
 let scheduleReloader: CronJob | null = null;
 
+/** Time for the other services and the storage to come up. */
+const CATCH_UP_DELAY_MS = 60_000;
+
 /**
  * v3.18.26: the scheduler reads the DB table `BackupSchedule`. (The env
  * variables BACKUP_SCHEDULE / BACKUP_RETENTION_DAYS never started a backup by
@@ -137,6 +140,7 @@ export function startBackupScheduler() {
 
   // Initial load
   void reloadSchedules().then(() => warnWithoutSchedules());
+  setTimeout(() => { void catchUpMissedRuns(); }, CATCH_UP_DELAY_MS).unref();
 
   // Reloader: re-read the DB every 60s, synchronize schedules
   scheduleReloader = new CronJob('* * * * *', () => { void reloadSchedules(); }, null, true, 'UTC');
@@ -454,6 +458,69 @@ async function notifyAdmins(
   }
 }
 
+/** One scheduled run with its status and failure notice. `stillDue` is asked again once the run lock is held. */
+async function fireSchedule(schedule: ScheduleRow, stillDue: () => Promise<boolean> = async () => true): Promise<void> {
+  try {
+    // v7.1.0: only one instance runs this fire; no overlap with a still-running run
+    const outcome = await scheduleTick(lockRedis(), schedule.id, async () => {
+      if (!(await stillDue())) return null;
+      log.info({ scheduleId: schedule.id, name: schedule.name }, 'Schedule-triggered backup starting');
+      const started = await startScheduleBackup(schedule, 'CRON');
+      if (!started) {
+        await prisma.backupSchedule.update({ where: { id: schedule.id }, data: { lastRunAt: new Date(), lastStatus: 'INVALID' } }).catch(() => undefined);
+        return null;
+      }
+      await prisma.backupSchedule.update({ where: { id: schedule.id }, data: { lastJobId: started.jobId, lastStatus: 'RUNNING' } }).catch(() => undefined);
+      return { done: started.done.then((o) => finishScheduleRun(schedule, o, 'CRON')) };
+    });
+    if (outcome !== 'ran') {
+      log.info({ scheduleId: schedule.id, outcome }, 'Scheduled backup skipped (handled by another instance or still running)');
+    }
+  } catch (err) {
+    log.error({ err, scheduleId: schedule.id }, 'Scheduled backup failed');
+    await prisma.backupSchedule.update({
+      where: { id: schedule.id },
+      data: { lastRunAt: new Date(), lastStatus: 'FAILED' },
+    }).catch(() => undefined);
+    await notifyBackupFailure(schedule, {
+      jobId: '—', status: 'FAILED', total: 1, failed: 1, errorMsg: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+/**
+ * When the first run after the last change of the row was due, if that has passed; null = nothing missed. Every
+ * start, end and edit of a schedule writes `updatedAt`: a new, edited or re-enabled schedule has missed nothing, and
+ * a run that ended the process is not started again.
+ */
+export function missedSince(s: { cron: string; timeZone: string | null; updatedAt: Date }, now: Date): Date | null {
+  try {
+    const zone = s.timeZone ?? 'UTC';
+    const due = new CronTime(s.cron, zone).getNextDateFrom(s.updatedAt, zone).toJSDate();
+    return due <= now ? due : null;
+  } catch {
+    return null; // unreadable expression: reloadSchedules reports it
+  }
+}
+
+/** Once after the start: runs that were due while the server was off, one per schedule and one after the other. */
+export async function catchUpMissedRuns(fire: typeof fireSchedule = fireSchedule): Promise<void> {
+  try {
+    const missed = (await prisma.backupSchedule.findMany({ where: { enabled: true } }))
+      .flatMap((s) => { const due = missedSince(s, new Date()); return due ? [{ s, due }] : []; })
+      .sort((a, b) => a.due.getTime() - b.due.getTime());
+    for (const { s, due } of missed) {
+      log.info({ scheduleId: s.id, name: s.name, due }, 'Backup was due while the server was off — starting it now');
+      await fire(s as unknown as ScheduleRow, async () => {
+        const row = await prisma.backupSchedule.findUnique({ where: { id: s.id } });
+        return row !== null && row.enabled && missedSince(row, new Date()) !== null;
+      });
+    }
+  } catch (err) {
+    log.error({ err }, 'Missed backups not started');
+  }
+}
+
 /**
  * v3.18.26: synchronize active cron jobs with DB content.
  */
@@ -487,37 +554,10 @@ async function reloadSchedules(): Promise<void> {
       try {
         const job = new CronJob(
           schedule.cron,
-          async () => {
-            try {
-              // v7.1.0: only one instance runs this fire; no overlap with a still-running run
-              const outcome = await scheduleTick(lockRedis(), schedule.id, async () => {
-                log.info({ scheduleId: schedule.id, name: schedule.name }, 'Schedule-triggered backup starting');
-                const row = schedule as unknown as ScheduleRow;
-                const started = await startScheduleBackup(row, 'CRON');
-                if (!started) {
-                  await prisma.backupSchedule.update({ where: { id: schedule.id }, data: { lastRunAt: new Date(), lastStatus: 'INVALID' } }).catch(() => undefined);
-                  return null;
-                }
-                await prisma.backupSchedule.update({ where: { id: schedule.id }, data: { lastJobId: started.jobId, lastStatus: 'RUNNING' } }).catch(() => undefined);
-                return { done: started.done.then((o) => finishScheduleRun(row, o, 'CRON')) };
-              });
-              if (outcome !== 'ran') {
-                log.info({ scheduleId: schedule.id, outcome }, 'Scheduled backup skipped (handled by another instance or still running)');
-              }
-            } catch (err) {
-              log.error({ err, scheduleId: schedule.id }, 'Scheduled backup failed');
-              await prisma.backupSchedule.update({
-                where: { id: schedule.id },
-                data: { lastRunAt: new Date(), lastStatus: 'FAILED' },
-              }).catch(() => undefined);
-              await notifyBackupFailure(schedule as unknown as ScheduleRow, {
-                jobId: '—', status: 'FAILED', total: 1, failed: 1, errorMsg: err instanceof Error ? err.message : String(err),
-              });
-            }
-          },
+          () => fireSchedule(schedule as unknown as ScheduleRow),
           null,
           true,
-          'UTC',
+          schedule.timeZone ?? 'UTC',
         );
         activeJobs.set(schedule.id, job);
         activeSignatures.set(schedule.id, signature);

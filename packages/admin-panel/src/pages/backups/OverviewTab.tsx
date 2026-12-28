@@ -3,16 +3,14 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, Info, Loader2 } from 'lucide-react';
 import { api } from '../../api/client.js';
 import { useT } from '../../i18n/useT.js';
-import { useLanguageStore } from '../../store/language.js';
 import {
-  calendarKeyTarget, cronIntervalDays, fill, healthReasonKey, monthWeeks, relativeDay, scopeKey, shiftMonth, storeCareIssues, utcToday,
+  calendarKeyTarget, cronIntervalDays, fill, healthReasonKey, monthWeeks, scopeKey, shiftMonth, storeCareIssues, utcToday,
   RESULT_LABELS, settingsTabOfReason, type SettingsTab, type SuggestionKind, type Tone as ToneName, type BackupOverview, type BackupRun, type CalendarDay, type HealthReason,
 } from '../../lib/backupOverview.js';
 import { dailyCopies } from '../../lib/backupImport.js';
 import { useImportState } from './ImportSection.js';
 import { BACKUPS_KEY, LoadError, StateText, ToneIcon, TONE_TEXT, useFmt, useSchedules, type Fmt } from './shared.js';
 
-const DAY_KEYS = { today: 'bsc_today', tomorrow: 'bsc_tomorrow', yesterday: 'bsc_yesterday' } as const;
 const LINK = 'rounded text-accent-fg underline underline-offset-4 hover:no-underline';
 
 export function useOverview(month: string) {
@@ -36,7 +34,6 @@ export function OverviewTab(props: {
 }) {
   const t = useT();
   const fmt = useFmt();
-  const lang = useLanguageStore((s) => s.lang);
   const [month, setMonth] = useState(() => utcToday().slice(0, 7));
   const { data, isError, refetch } = useOverview(month);
   const running = props.runs.find((r) => r.result === 'running');
@@ -72,12 +69,6 @@ export function OverviewTab(props: {
   const { store, budgetBytes } = storage;
   const care = storeCareIssues(store, health.reasons);
   const allFine = !isError && health.reasons.length === 0 && care.length === 0 && failedRuns.failed + failedRuns.partial === 0;
-  const when = (iso: string): string => {
-    const at = new Date(iso);
-    const day = relativeDay(at);
-    if (!day) return fmt.date(iso);
-    return fill(t('bkp_day_at'), { day: t(DAY_KEYS[day]), time: at.toLocaleTimeString(lang === 'de' ? 'de-DE' : 'en-GB', { hour: '2-digit', minute: '2-digit' }) });
-  };
   const used = fmt.bytes(storage.bytes);
   const total = budgetBytes === null ? null : fmt.bytes(budgetBytes);
   // "3,3 von 15 GB": the unit once when both have the same
@@ -126,9 +117,9 @@ export function OverviewTab(props: {
         {/* the gaps over the line colour draw the hairlines at every number of columns */}
         <dl className="-mx-3 -mb-3 !mt-4 grid grid-cols-1 gap-px bg-line pt-px min-[400px]:grid-cols-2 lg:grid-cols-4">
           <Fact label={t('bkp_fact_last')}
-            value={lastRun ? <button type="button" className={LINK} onClick={() => props.onDay(lastRun.at.slice(0, 10))}>{when(lastRun.at)}</button> : t('bkp_fact_none')}
+            value={lastRun ? <button type="button" className={LINK} onClick={() => props.onDay(lastRun.at.slice(0, 10))}>{fmt.when(lastRun.at)}</button> : t('bkp_fact_none')}
             sub={lastRun && (lastRun.result === 'ok' ? t(RESULT_LABELS.ok.key) : <StateText label={RESULT_LABELS[lastRun.result]} />)} />
-          <Fact label={t('bkp_fact_next')} value={nextRunAt ? when(nextRunAt) : t('bkp_fact_no_next')} />
+          <Fact label={t('bkp_fact_next')} value={nextRunAt ? fmt.when(nextRunAt) : t('bkp_fact_no_next')} />
           <Fact label={t('bkp_fact_mailboxes')}
             value={<button type="button" className={LINK} onClick={() => props.onMailboxes(mailboxes.protected < mailboxes.total ? 'none' : null)}>
               {fill(t('bkp_fact_of'), { n: mailboxes.protected, total: mailboxes.total })}

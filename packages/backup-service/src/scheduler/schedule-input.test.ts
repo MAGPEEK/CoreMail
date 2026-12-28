@@ -38,6 +38,7 @@ test('signature changes with scope / format / target, not only cron', () => {
   const a = scheduleSignature(stored);
   assert.notEqual(a, scheduleSignature({ ...stored, targetUserId: 'u2' }));
   assert.notEqual(a, scheduleSignature({ ...stored, format: 'zip' }));
+  assert.notEqual(a, scheduleSignature({ ...stored, timeZone: 'Europe/Berlin' }));
   assert.notEqual(a, scheduleSignature({ ...stored, scope: 'full' }));
   assert.equal(a, scheduleSignature({ ...stored }));
 });

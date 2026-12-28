@@ -14,7 +14,7 @@ import { moveLive, type CopyTargetView } from '../../lib/backupStorage.js';
 import { restoreErrorKey } from '../../lib/backupItems.js';
 import { backupFileName, contentDispositionName } from '../../lib/backupNames.js';
 import type { ArchiveObjectLite, JobLite } from '../../lib/backupRestore.js';
-import { fill, type KeepRules, type Label, type Tone } from '../../lib/backupOverview.js';
+import { fill, relativeDay, type KeepRules, type Label, type Tone } from '../../lib/backupOverview.js';
 
 export interface BackupJob extends JobLite {
   errorClass: string | null;
@@ -32,6 +32,10 @@ export interface BackupSchedule extends KeepRules {
   lastRunAt: string | null;
   lastStatus: string | null;
   lastJobId?: string | null;
+  /** IANA zone of the cron expression; null = UTC. */
+  timeZone?: string | null;
+  /** Next start, also of a paused one. */
+  nextRunAt?: string | null;
   secondCopy?: boolean;
 }
 
@@ -79,7 +83,7 @@ export function useBackupUsers() {
 /** `enabled`: COMPLIANCE_MANAGEMENT has no schedules (403). */
 export function useSchedules(enabled: boolean) {
   return useQuery<BackupSchedule[]>({
-    queryKey: [BACKUPS_KEY, 'schedules'], queryFn: () => api.get<BackupSchedule[]>('/admin/backups/schedules'), staleTime: 30_000, enabled,
+    queryKey: [BACKUPS_KEY, 'schedules'], queryFn: () => api.get<BackupSchedule[]>('/admin/backups/schedules'), staleTime: 30_000, enabled, refetchInterval: 60_000,
   });
 }
 
@@ -137,8 +141,12 @@ export async function deleteArchives(keys: readonly string[]): Promise<void> {
 
 // ─── Formats ────────────────────────────────────────────────────────────────
 
+const DAY_KEYS = { today: 'bsc_today', tomorrow: 'bsc_tomorrow', yesterday: 'bsc_yesterday' } as const;
+
 export interface Fmt {
   date: (iso: string | null) => string;
+  /** "Heute, 03:01"; other days as `date`. */
+  when: (iso: string) => string;
   /** Calendar day (`2026-12-26`, UTC). */
   day: (day: string) => string;
   month: (month: string) => string;
@@ -147,9 +155,16 @@ export interface Fmt {
 }
 
 export function useFmt(): Fmt {
+  const t = useT();
   const locale = useLanguageStore((s) => s.lang) === 'de' ? 'de-DE' : 'en-GB';
+  const date = (iso: string | null) => (iso ? new Date(iso).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' }) : '—');
   return {
-    date: (iso) => (iso ? new Date(iso).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' }) : '—'),
+    date,
+    when: (iso) => {
+      const at = new Date(iso);
+      const day = relativeDay(at);
+      return day ? fill(t('bkp_day_at'), { day: t(DAY_KEYS[day]), time: at.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) }) : date(iso);
+    },
     day: (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString(locale, { dateStyle: 'long', timeZone: 'UTC' }),
     month: (month) => new Date(`${month}-01T00:00:00Z`).toLocaleDateString(locale, { month: 'long', year: 'numeric', timeZone: 'UTC' }),
     bytes: (value) => {

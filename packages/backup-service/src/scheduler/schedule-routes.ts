@@ -10,6 +10,7 @@ import { createLogger } from '@coremail/core';
 import { claimOne, type Lease } from '../store/lease.js';
 import { previewExpiry } from './backup-runs.js';
 import { finishScheduleRun, startScheduleBackup } from './index.js';
+import { cronTimes } from './overview.js';
 import { KEEP_FIELDS, parseScheduleInput, recommendedSchedules, type ScheduleData, type ScheduleInput } from './schedule-input.js';
 
 const log = createLogger('backup:schedules');
@@ -65,7 +66,8 @@ export function registerScheduleRoutes(app: Express, requireAdmin: RequestHandle
     const schedules = await prisma.backupSchedule.findMany({
       orderBy: { createdAt: 'desc' },
     });
-    res.json(schedules);
+    // also for a paused one: the panel shows its time in the zone of the browser
+    res.json(schedules.map((s) => ({ ...s, nextRunAt: cronTimes(s.cron, s.timeZone)?.next ?? null })));
   });
 
   // POST /backup/admin/schedules — create a new schedule
@@ -84,6 +86,7 @@ export function registerScheduleRoutes(app: Express, requireAdmin: RequestHandle
       data: {
         name: body.name,
         cron: body.cron,
+        ...(body.timeZone ? { timeZone: body.timeZone } : {}),
         scope: body.scope,
         format: body.format,
         ...(body.targetUserId ? { targetUserId: body.targetUserId } : {}),

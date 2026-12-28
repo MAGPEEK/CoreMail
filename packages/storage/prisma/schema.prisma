@@ -1702,6 +1702,7 @@ model BackupSchedule {
   id           String    @id @default(cuid())
   name         String                              // descriptive name, e.g. "Daily Full Backup"
   cron         String                              // cron expression, e.g. "0 2 * * *"
+  timeZone     String?                              // IANA zone the cron expression is read in; null = UTC (schedules made before 12.6)
   enabled      Boolean   @default(true)
   scope        String    @default("full")          // user | full | domain
   format       String    @default("zip")           // mbox | zip | snapshot | pgdump

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { translations } from '../i18n/translations.ts';
 import {
   calendarKeyTarget, cronIntervalDays, estimateKeptRuns, fill, fullRunKeys, healthReasonKey, keepForm, mailboxLabel, mailboxSources,
-  monthWeeks, parseKeepForm, retentionChips, scheduleStatusLabel, scopeKey, shiftMonth, triggerKey, cadenceCron, nextRun, parseCadence, suggestSchedule, dayOffset, needsRetentionConfirm, retentionCutoffDate, retentionSentence, copyScheduleBody, copyTaken, settingsPath, settingsTabOf, settingsTabOfReason, SETTINGS_TABS, relativeDay, storeCareIssues,
+  monthWeeks, parseKeepForm, retentionChips, scheduleStatusLabel, scopeKey, shiftMonth, triggerKey, cadenceCron, scheduleTime, waitText, parseCadence, suggestSchedule, needsRetentionConfirm, retentionCutoffDate, retentionSentence, copyScheduleBody, copyTaken, settingsPath, settingsTabOf, settingsTabOfReason, SETTINGS_TABS, relativeDay, storeCareIssues,
   KEEP_REASON_KEYS, RESULT_LABELS, type KeepReason,
 } from './backupOverview.ts';
 import type { RestoreSource } from './backupRestore.ts';
@@ -136,19 +136,40 @@ test('cadence: parsed, built back and unknown shapes stay custom', () => {
   assert.equal(cronIntervalDays('0 2 * * 1,4'), 3.5);
 });
 
-test('cadence: next run in UTC', () => {
-  const now = new Date('2026-12-27T10:22:00Z'); // a Sunday
-  const next = (cron: string, at = now) => nextRun(cron, at)?.toISOString().slice(0, 16) ?? null;
-  assert.equal(next('0 2 * * *'), '2026-12-28T02:00');
-  assert.equal(next('30 10 * * *'), '2026-12-27T10:30');
-  assert.equal(next('5 * * * *'), '2026-12-27T11:05');
-  assert.equal(next('0 2 * * 3,5'), '2026-12-30T02:00');
-  assert.equal(next('0 2 31 * *', new Date('2027-01-31T03:00:00Z')), '2027-03-31T02:00', 'February has no 31st');
-  assert.equal(next('*/5 * * * *'), null);
+test('time of a schedule: UTC turned into the zone of the browser, a stored zone as it is, the rest stays UTC', () => {
+  const before = process.env['TZ'];
+  const of = (zone: string, cron: string, nextRunAt: string | null, timeZone: string | null = null) => {
+    process.env['TZ'] = zone;
+    const s = scheduleTime({ cron, nextRunAt, timeZone });
+    return [s.cron, s.timeZone, s.converted];
+  };
+  try {
+    assert.deepEqual(of('Europe/Berlin', '0 2 * * *', '2026-12-29T02:00:00Z'), ['0 3 * * *', 'Europe/Berlin', true]);
+    assert.deepEqual(of('Europe/Berlin', '0 2 * * *', '2027-07-01T02:00:00Z'), ['0 4 * * *', 'Europe/Berlin', true], 'summer');
+    assert.deepEqual(of('Europe/Berlin', '30 23 * * 0,6', '2027-01-02T23:30:00Z'), ['30 0 * * 0,1', 'Europe/Berlin', true], 'the next day here');
+    assert.deepEqual(of('America/New_York', '0 2 * * 0,3', '2027-01-03T02:00:00Z'), ['0 21 * * 2,6', 'America/New_York', true], 'the day before there');
+    assert.deepEqual(of('Australia/Adelaide', '15 * * * *', '2027-01-03T02:15:00Z'), ['45 * * * *', 'Australia/Adelaide', true]);
+    assert.deepEqual(of('Europe/Berlin', '0 5 1 * *', '2027-01-01T05:00:00Z'), ['0 6 1 * *', 'Europe/Berlin', true]);
+    assert.deepEqual(of('America/New_York', '0 2 1 * *', '2027-01-01T02:00:00Z'), ['0 2 1 * *', null, false], 'there is no such day in every month');
+    assert.deepEqual(of('Europe/Berlin', '*/5 * * * *', '2027-01-01T05:00:00Z'), ['*/5 * * * *', null, false]);
+    assert.deepEqual(of('America/New_York', '0 3 * * *', '2026-12-29T02:00:00Z', 'Europe/Berlin'), ['0 3 * * *', 'Europe/Berlin', false]);
+    assert.deepEqual(of('UTC', '0 2 * * *', '2026-12-29T02:00:00Z'), ['0 2 * * *', null, false]);
+  } finally {
+    if (before === undefined) delete process.env['TZ']; else process.env['TZ'] = before;
+  }
+});
+
+test('wait until the next run', () => {
+  const now = new Date('2026-12-28T20:00:00Z');
+  const wait = (iso: string) => { const w = waitText(new Date(iso), now); return w && [w.key, w.n]; };
+  assert.deepEqual(wait('2026-12-28T20:12:00Z'), ['bsc_in_minutes', 12]);
+  assert.deepEqual(wait('2026-12-29T02:00:00Z'), ['bsc_in_hours', 6]);
+  assert.deepEqual(wait('2027-01-01T05:00:00Z'), ['bsc_in_days', 3]);
+  assert.equal(wait('2026-12-28T20:00:00Z'), null);
 });
 
 test('suggestion: default time, then 30 minutes after the latest schedule of the kind', () => {
-  assert.equal(suggestSchedule('full', []).cron, '0 2 * * *');
+  assert.equal(suggestSchedule('full', []).cron, '0 3 * * *');
   assert.deepEqual([suggestSchedule('system', []).cron, suggestSchedule('system', []).retentionDays], ['30 1 * * *', 30]);
   const full = suggestSchedule('full', [
     { scope: 'full', cron: '0 2 * * *' }, { scope: 'full', cron: '45 23 * * 1' }, { scope: 'full', cron: '0 5 1 * *', secondCopy: true },
@@ -160,7 +181,6 @@ test('suggestion: default time, then 30 minutes after the latest schedule of the
 test('manual retention: cut-off date and when saving asks first', () => {
   assert.equal(retentionCutoffDate(45, new Date('2026-12-27T12:00:00Z')).toISOString().slice(0, 10), '2026-11-12');
   assert.deepEqual([[null, 30], [45, 30], [30, 45], [30, 30], [30, null]].map(([a, b]) => needsRetentionConfirm(a!, b!)), [true, true, false, false, false]);
-  assert.equal(dayOffset(new Date('2026-12-28T02:00:00Z'), new Date('2026-12-27T23:00:00Z'), true), 1);
 });
 
 test('retention in words: the age rule, then every keep rule that is set', () => {
@@ -183,9 +203,9 @@ test('settings page: tab and path in both directions, a health reason leads to i
 });
 
 test('monthly ZIP copy: the body carries only what can be chosen, one copy at most', () => {
-  const form = { name: ' Copy ', day: 28, hour: 5, minute: 30, enabled: true };
-  assert.deepEqual(copyScheduleBody(form, true), { name: 'Copy', cron: '30 5 28 * *', enabled: true, secondCopy: true });
-  assert.deepEqual(copyScheduleBody(form, false), { name: 'Copy', cron: '30 5 28 * *', enabled: true });
+  const form = { name: ' Copy ', day: 28, hour: 5, minute: 30 };
+  assert.deepEqual(copyScheduleBody(form, true), { name: 'Copy', cron: '30 5 28 * *', secondCopy: true });
+  assert.deepEqual(copyScheduleBody(form, false), { name: 'Copy', cron: '30 5 28 * *' });
   assert.equal(copyTaken([{}, { secondCopy: false }]), false);
   assert.equal(copyTaken([{ secondCopy: true }]), true);
 });

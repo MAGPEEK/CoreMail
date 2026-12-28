@@ -4,7 +4,7 @@ import { backupsDe, backupsEn } from '../i18n/ux/backups.ts';
 import { backendList } from '../../dev/backupBackend.ts';
 import { cronIntervalDays } from './backupOverview.ts';
 import {
-  budgetText, dailyCopies, importView, isSwitchable, parseBudget, skipReasonKey, switchFigures, type ImportRun,
+  budgetText, dailyCopies, importView, isSwitchable, parseBudget, skipReasonKey, type ImportRun,
 } from './backupImport.ts';
 
 test('every reason to leave an archive alone has its own German and English text', () => {
@@ -37,9 +37,6 @@ test('switch: only schedules that write complete copies, never the dump or the m
     [true, true, false, false, false]);
   const daily = s({}); const hourly = s({ cron: '5 * * * *' });
   assert.deepEqual(dailyCopies([daily, hourly, s({ cron: '0 2 * * 1' }), s({ enabled: false }), s({ secondCopy: true }), s({ cron: '*/7 1 * 2 *' })], cronIntervalDays), [daily, hourly]);
-  const r = (archives: number, sizeBytes: number) => ({ archives, sizeBytes }) as never;
-  assert.deepEqual(switchFigures({ runs: [r(3, 100), r(3, 90), r(0, 0)], lastRunBytes: 100 }), { n: 2, total: 190, one: 100 });
-  assert.equal(switchFigures({ runs: [], lastRunBytes: null }), null);
 });
 
 test('storage available: GB with a comma, empty = not known', () => {

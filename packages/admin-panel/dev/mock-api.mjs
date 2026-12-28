@@ -446,13 +446,24 @@ const backupState = {
   schedules: [
     { id: 'bs1', name: 'Nightly full backup', cron: '0 2 * * *', enabled: true, scope: 'full', format: process.env.MOCK_BACKUP === 'ok' ? 'snapshot' : 'zip', targetUserId: null, retentionDays: 14, ...NO_KEEP, lastRunAt: dayAt(2), lastStatus: 'COMPLETED', lastJobId: 'full2' },
     { id: 'bs2', name: 'Nightly system backup', cron: '30 1 * * *', enabled: process.env.MOCK_BACKUP === 'ok', scope: 'system', format: 'pgdump', targetUserId: null, retentionDays: 30, ...NO_KEEP, keepDaily: 7, lastRunAt: dayAt(0, 0), lastStatus: 'FAILED', lastJobId: 'sysfail' },
-    { id: 'bs3', name: 'Incremental (anna)', cron: '0 4 * * *', enabled: true, scope: 'user', format: 'snapshot', targetUserId: 'u1', retentionDays: 7, ...NO_KEEP, keepDaily: 7, keepWeekly: 4, keepMonthly: 6, lastRunAt: dayAt(2, 4), lastStatus: 'COMPLETED', lastJobId: 'snap1' },
+    { id: 'bs3', name: 'Incremental (anna)', cron: '0 4 * * *', timeZone: 'Europe/Berlin', enabled: true, scope: 'user', format: 'snapshot', targetUserId: 'u1', retentionDays: 7, ...NO_KEEP, keepDaily: 7, keepWeekly: 4, keepMonthly: 6, lastRunAt: dayAt(2, 4), lastStatus: 'COMPLETED', lastJobId: 'snap1' },
     { id: 'bs4', name: 'Monthly ZIP copy', cron: '0 5 1 * *', enabled: true, scope: 'full', format: 'zip', secondCopy: true, targetUserId: null, retentionDays: 1, ...NO_KEEP, keepLast: 1, lastRunAt: null, lastStatus: null },
     { id: 'bs5', name: 'Paused export', cron: '*/30 6 * * *', enabled: false, scope: 'full', format: 'zip', targetUserId: null, retentionDays: 30, ...NO_KEEP, lastRunAt: dayAt(9), lastStatus: 'PARTIAL', lastJobId: 'full9' },
     { id: 'bs6', name: 'Weekly incremental', cron: '0 3 * * 1,4', enabled: true, scope: 'full', format: 'snapshot', targetUserId: null, retentionDays: 30, ...NO_KEEP, lastRunAt: null, lastStatus: null },
   ],
   runs: [],
 };
+/** Next start; a zone counts as UTC+1. */
+function mockNextRun({ cron, timeZone }) {
+  const [m, h, dom, , dow] = cron.split(' ');
+  const off = timeZone && timeZone !== 'UTC' ? 3_600_000 : 0;
+  for (let i = 0, at = Math.ceil((Date.now() + 1) / 60_000) * 60_000; i < 62 * 1440; i++, at += 60_000) {
+    const d = new Date(at + off);
+    if (Number.isNaN(Number(m)) ? d.getUTCMinutes() % 30 : d.getUTCMinutes() !== Number(m)) continue;
+    if ((h === '*' || d.getUTCHours() === Number(h)) && (dom === '*' || d.getUTCDate() === Number(dom)) && (dow === '*' || dow.split(',').includes(String(d.getUTCDay())))) return new Date(at).toISOString();
+  }
+  return null;
+}
 const mockRun = (id, scope, createdAt, o = {}) => ({
   id, scope, scheduleId: null, scheduleName: null, userId: null, userEmail: null, triggeredBy: 'CRON', result: 'ok', expired: false,
   createdAt, completedAt: new Date(Date.parse(createdAt) + 95_000).toISOString(), durationMs: 95_000, progress: 100, errorMsg: null,
@@ -843,10 +854,10 @@ function backups(method, path, query, body) {
       s.importRun.stopping = true;
       return new Reply(202, { stopping: true });
     }
-    return { run: s.importRun, dryRun: s.importDryRun };
+    return { run: s.importRun, dryRun: s.importDryRun, available: process.env.MOCK_BACKUP !== 'ok' };
   }
   if (path === '/schedules') {
-    if (method !== 'POST') return s.schedules;
+    if (method !== 'POST') return s.schedules.map((x) => ({ timeZone: null, ...x, nextRunAt: mockNextRun(x) }));
     if (body.secondCopy) {
       if (s.schedules.some((x) => x.secondCopy)) return new Reply(409, { error: 'Mock: copy exists', code: 'BACKUP_COPY_EXISTS' });
       if (['scope', 'format', 'targetUserId', 'retentionDays', 'keepLast'].some((k) => body[k] !== undefined)) return new Reply(400, { error: 'Mock: fixed values', code: 'BACKUP_COPY_FIXED' });

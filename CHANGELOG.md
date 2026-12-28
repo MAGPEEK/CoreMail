@@ -13,6 +13,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [12.6.0] — 2026-12-28 — Backup schedules
+
+### Added
+- Backup schedules have a time zone (`timeZone`): a backup at 03:00 stays at 03:00 in summer. New schedules take the zone
+  of the browser; existing ones keep running in UTC until "Uhrzeit fest einstellen" is clicked or they are edited.
+- A backup that was due while the server was off is started after the start, once per schedule.
+- `GET /admin/backups/schedules` returns `nextRunAt`; `GET /admin/backups/store/import` returns `available`.
+
+### Changed
+- Admin panel, backup schedules: one row per schedule with time, last run and switch; edit, run now, retention and delete are in the
+  "…" menu. What has no schedule yet (all mailboxes, users and settings) is a row with "Einrichten".
+- All times of the page are in the zone of the browser. Before, the next run was shown in UTC next to a local last run.
+- "Alte Sicherungen übernehmen" shows only while there are old ZIP backups to take over.
+
+---
+
 ## [12.5.0] — 2026-12-28 — Webmail policies, protocols and clients
 
 ### Added

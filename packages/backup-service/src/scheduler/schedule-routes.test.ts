@@ -123,3 +123,42 @@ test('recommended setup: creates the three schedules once', async () => {
   const again = await call('POST', '/recommended');
   assert.deepEqual([again.status, again.json, schedules.rows.length], [200, { created: [], alreadyConfigured: true }, 3]);
 });
+
+test('time zone: stored, kept by an update that does not name it, unknown ones refused; the next start follows it', async () => {
+  const made = await call('POST', '', { name: 'n', cron: '0 3 * * *', timeZone: 'Europe/Berlin' });
+  assert.deepEqual([made.status, schedules.rows[0]!['timeZone']], [201, 'Europe/Berlin']);
+  assert.equal((await call('POST', '', { name: 'n', cron: '0 3 * * *', timeZone: 'Mars/Base' })).status, 400);
+  await call('POST', '', { name: 'utc', cron: '0 3 * * *' });
+  const local = (zone: string, iso: unknown) => new Date(iso as string).toLocaleTimeString('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit' });
+  const list = (await call('GET', '')).json;
+  assert.equal(local('Europe/Berlin', list.find((s) => s['name'] === 'n')!['nextRunAt']), '03:00');
+  assert.equal(local('UTC', list.find((s) => s['name'] === 'utc')!['nextRunAt']), '03:00');
+  assert.equal((await call('PUT', `/${schedules.rows[0]!.id}`, { enabled: false })).status, 200);
+  assert.equal(schedules.rows[0]!['timeZone'], 'Europe/Berlin');
+  await call('PUT', `/${schedules.rows[0]!.id}`, { timeZone: null });
+  assert.equal(schedules.rows[0]!['timeZone'], null);
+});
+
+test('a run that was due while the server was off is started once; nothing for new, edited, paused or unreadable ones', async () => {
+  const { missedSince, catchUpMissedRuns } = await import('./index.js');
+  const now = new Date('2026-12-28T08:00:00Z');
+  const missed = (updatedAt: string, cron = '0 2 * * *', timeZone: string | null = null) => missedSince({ cron, timeZone, updatedAt: new Date(updatedAt) }, now)?.toISOString() ?? null;
+  assert.equal(missed('2026-12-27T02:01:00Z'), '2026-12-28T02:00:00.000Z');
+  assert.equal(missed('2026-12-28T02:00:01Z'), null, 'it has run or was started');
+  assert.equal(missed('2026-12-28T07:00:00Z'), null, 'created, edited or switched on after the time');
+  assert.equal(missed('2026-12-20T02:01:00Z'), '2026-12-21T02:00:00.000Z', 'several nights are one run');
+  assert.equal(missed('2026-12-27T12:00:00Z', '0 9 * * *', 'Europe/Berlin'), '2026-12-28T08:00:00.000Z');
+  assert.equal(missed('2026-12-27T02:01:00Z', 'nonsense'), null);
+
+  const old = new Date(Date.now() - 3 * 86_400_000);
+  schedules.add({ id: 'late', name: 'l', cron: '0 5 * * *', updatedAt: new Date(Date.now() - 2 * 86_400_000) });
+  schedules.add({ id: 'early', name: 'e', cron: '0 5 * * *', updatedAt: old });
+  schedules.add({ id: 'paused', name: 'p', cron: '0 5 * * *', enabled: false, updatedAt: old });
+  schedules.add({ id: 'fresh', name: 'f', cron: '0 5 * * *', updatedAt: new Date() });
+  const fired: Array<[string, boolean]> = [];
+  await catchUpMissedRuns(async (s, stillDue) => {
+    if (s.id === 'late') schedules.rows.find((r) => r.id === 'late')!['updatedAt'] = new Date(); // another instance was faster
+    fired.push([s.id, await stillDue!()]);
+  });
+  assert.deepEqual(fired, [['early', true], ['late', false]]);
+});

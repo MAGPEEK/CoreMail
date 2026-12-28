@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   archiveKeyInfo, restoreSources, sourceLabel, formatLabel, scheduleFormat, restoreFolderPreview, restoreFormError, restoreRequestBody, uploadQuery,
-  restoreSummary, canRestoreJob, canDownloadJob, describeCron,
-  backupCoverage, withRestoreConfirmations, confirmationQuery, type RestoreSource,
+  restoreSummary, canRestoreJob, canDownloadJob,
+  withRestoreConfirmations, confirmationQuery, type RestoreSource,
 } from './backupRestore.ts';
 
 test('10.10.7: restore confirmations — owner mismatch and quota asked once each, then sent with confirmTarget / force', async () => {
@@ -99,30 +99,6 @@ test('jobs list: restore summary, scope labels, restore / download rules', () =>
   assert.equal(canDownloadJob('COMPLIANCE_MANAGEMENT', { scope: 'system', downloadUrl: 'system/x' }), false);
   assert.equal(canDownloadJob('ORGANIZATION_MANAGEMENT', { scope: 'system', downloadUrl: 'system/x' }), true);
   assert.equal(canDownloadJob('COMPLIANCE_MANAGEMENT', { scope: 'user', downloadUrl: 'mailbox/u/1.zip.enc' }), true);
-});
-
-test('schedules: cron descriptions', () => {
-  assert.equal(describeCron('0 2 * * *'), 'täglich 02:00 UTC');
-  assert.equal(describeCron('30 1 * * 0'), 'sonntags 01:30 UTC');
-  assert.equal(describeCron('5 3 1 * *'), 'monatlich am 1. 03:05 UTC');
-  assert.equal(describeCron('0 2 * * 1,4'), 'montags, donnerstags 02:00 UTC');
-  assert.equal(describeCron('15 * * * *'), 'stündlich zur Minute 15');
-  assert.equal(describeCron('*/5 2 * * *'), '*/5 2 * * *');
-});
-
-test('automation: coverage names the gaps', () => {
-  const full = { scope: 'full', enabled: true, cron: '0 2 * * *', retentionDays: 30 };
-  const system = { scope: 'system', enabled: true, cron: '30 1 * * *', retentionDays: 30 };
-  const copy = { ...full, cron: '0 5 1 * *', format: 'zip', secondCopy: true };
-  assert.equal(backupCoverage([copy])[0]!.state, 'missing');
-
-  const none = backupCoverage([]);
-  assert.deepEqual(none.map((c) => c.state), ['missing', 'missing', 'missing', 'manual', 'manual', 'manual']);
-  const all = backupCoverage([full, system]);
-  assert.deepEqual(all.map((c) => c.state), ['covered', 'partial', 'covered', 'manual', 'manual', 'manual']);
-  assert.equal(all[0]!.detail, 'Vollbackup täglich 02:00 UTC, 30 Tage aufbewahrt');
-  assert.ok(all.some((c) => c.what.includes('BACKUP_ENCRYPTION_KEY')), 'keys are never in the backups');
-  assert.equal(backupCoverage([{ scope: 'user', enabled: true, cron: '0 2 * * *', retentionDays: 7, targetUserId: 'u1' }])[0]!.state, 'partial');
 });
 
 test('10.9.3: a shared mailbox\'s full-backup part shows its address and restores without a target user', () => {

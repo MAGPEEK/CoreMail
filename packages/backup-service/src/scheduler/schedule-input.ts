@@ -4,6 +4,8 @@
  * CronJob, and the expiry rule of `retentionDays`. Pure, unit-tested.
  */
 
+import { isValidTimeZone } from '@coremail/core/calendar';
+
 /** Keep rules of a schedule (retention-tiers.ts); null = rule off. */
 export const KEEP_FIELDS = ['keepLast', 'keepDaily', 'keepWeekly', 'keepMonthly', 'keepYearly'] as const;
 export type KeepField = typeof KEEP_FIELDS[number];
@@ -11,6 +13,8 @@ export type KeepField = typeof KEEP_FIELDS[number];
 export interface ScheduleData extends Partial<Record<KeepField, number | null>> {
   name: string;
   cron: string;
+  /** IANA zone of the cron expression; null = UTC. */
+  timeZone?: string | null;
   /** 9.3: 'system' = database dump + object-store manifest (system-backup.ts). */
   scope: 'full' | 'user' | 'system';
   /** 'snapshot' = incremental into the deduplicated store (scope full or user). */
@@ -60,6 +64,11 @@ export function parseScheduleInput(body: unknown, current?: ScheduleData): Sched
   if (b['cron'] !== undefined || create) {
     if (typeof b['cron'] !== 'string' || !b['cron'].trim() || b['cron'].length > 120) return { ok: false, error: 'cron required' };
     out.cron = b['cron'].trim();
+  }
+  if (b['timeZone'] !== undefined) {
+    const zone = b['timeZone'];
+    if (zone !== null && (typeof zone !== 'string' || zone.length > 64 || !isValidTimeZone(zone))) return { ok: false, error: 'unknown timeZone' };
+    out.timeZone = zone as string | null;
   }
   if (b['scope'] !== undefined) {
     if (b['scope'] !== 'full' && b['scope'] !== 'user' && b['scope'] !== 'system') return { ok: false, error: 'scope must be full, user or system' };
@@ -133,8 +142,8 @@ export function parseScheduleInput(body: unknown, current?: ScheduleData): Sched
 }
 
 /** Everything a registered CronJob captured — a change re-registers it. */
-export function scheduleSignature(s: Pick<ScheduleData, 'cron' | 'scope' | 'format' | 'targetUserId'>): string {
-  return [s.cron, s.scope, s.format, s.targetUserId ?? ''].join('|');
+export function scheduleSignature(s: Pick<ScheduleData, 'cron' | 'timeZone' | 'scope' | 'format' | 'targetUserId'>): string {
+  return [s.cron, s.timeZone ?? '', s.scope, s.format, s.targetUserId ?? ''].join('|');
 }
 
 /** Jobs of a schedule completed before this instant are expired (`retentionDays`). */
