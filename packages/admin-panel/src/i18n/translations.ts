@@ -12,6 +12,7 @@ import { logRetentionDe, logRetentionEn } from './ux/logRetention.ts';
 import { retentionEvidenceDe, retentionEvidenceEn } from './ux/retentionEvidence.ts';
 import { displayScaleDe, displayScaleEn } from './ux/displayScale.ts';
 import { mailFlowLogDe, mailFlowLogEn } from './ux/mailFlowLog.ts';
+import { auditLogDe, auditLogEn } from './ux/auditLog.ts';
 import { systemLogsDe, systemLogsEn } from './ux/systemLogs.ts';
 import { mfaSetupDe, mfaSetupEn } from './ux/mfaSetup.ts';
 import { backupsDe, backupsEn } from './ux/backups.ts';
@@ -372,6 +373,7 @@ const de = {
   ...displayScaleDe,
   ...mailFlowLogDe,
   ...systemLogsDe,
+  ...auditLogDe,
   ...mfaSetupDe,
   ...httpsCheckDe,
   ...proxyHintsDe,
@@ -1248,27 +1250,6 @@ const de = {
   delegate_revoked:          'Zugriff entzogen',
 
   // ── Audit-Log ────────────────────────────────────────────────────────────
-  audit_immutable_notice:    'Audit-Log ist schreibgeschützt — Einträge können auch von Admins nicht gelöscht oder verändert werden (Compliance-Anforderung)',
-  audit_export_csv:          'CSV exportieren',
-  audit_verify_title:        'Export-Signatur prüfen',
-  audit_verify_hint:         'Exportdatei unverändert auswählen und den Wert des Headers X-CoreMail-Signature (wird nach jedem Export unten angezeigt) einfügen.',
-  audit_verify_file:         'Exportdatei',
-  audit_verify_sig:          'Signatur',
-  audit_verify_btn:          'Signatur prüfen',
-  audit_verify_valid:        'Signatur gültig — die Datei ist unverändert.',
-  audit_verify_invalid:      'Signatur ungültig — Datei verändert oder mit einem anderen Schlüssel signiert.',
-  audit_last_signature:      'Signatur des letzten Exports:',
-  audit_copy_signature:      'Signatur kopiert',
-  audit_export_pdf:          'PDF exportieren',
-  audit_stat_total:          'Gesamt-Einträge',
-  audit_stat_24h:            'Letzte 24h',
-  audit_stat_7d:             'Letzte 7 Tage',
-  audit_stat_failure_rate:   'Fehlerquote',
-  audit_top_actors:          'Top Akteure',
-  audit_top_actions:         'Top Aktionen',
-  audit_filter_actor_email:  'Akteur (E-Mail)…',
-  audit_filter_ip:           'IP-Adresse…',
-  audit_filter_search:       'Volltextsuche…',
 
   perm_readonly_tooltip:      'Ihre Administratorrolle hat in diesem Bereich nur Lesezugriff',
   perm_readonly_form:         'Nur Lesezugriff — Ihre Rolle darf diese Einstellungen nicht ändern.',
@@ -1614,9 +1595,6 @@ const de = {
   shared_perm_automap: 'Automatisch einblenden',
   shared_perm_automap_hint: 'Das Postfach erscheint ohne Zutun des Benutzers in seiner Ordnerliste (Webmail, IMAP). Aus: der Benutzer fügt es selbst hinzu.',
   shared_perm_not_automapped: 'nicht automatisch eingeblendet',
-  audit_filter_category: 'Kategorie',
-  audit_category_all: 'Alle Einträge',
-  audit_category_mailbox_access: 'Postfachzugriffe',
   settings_sec_mbx_audit: 'Postfachzugriffe protokollieren',
   settings_sec_mbx_audit_hint: 'Protokolliert, was Stellvertreter und Benutzer freigegebener Postfächer in fremden Postfächern tun (Öffnen, Senden als / im Auftrag, Löschen, Verschieben, Ordneränderungen) — aus Webmail, IMAP, JMAP und ActiveSync. Öffnen wird höchstens einmal pro Stunde je Benutzer und Postfach erfasst. Gilt nur bei eingeschaltetem Audit-Log.',
   settings_sec_mbx_audit_on: 'Aktiviert — Zugriffe auf fremde Postfächer werden protokolliert',
@@ -2068,6 +2046,7 @@ const en: { [K in keyof DE]: string } = {
   ...displayScaleEn,
   ...mailFlowLogEn,
   ...systemLogsEn,
+  ...auditLogEn,
   ...mfaSetupEn,
   ...httpsCheckEn,
   ...proxyHintsEn,
@@ -2942,27 +2921,6 @@ const en: { [K in keyof DE]: string } = {
   delegate_revoked:          'Access revoked',
 
   // ── Audit Log ─────────────────────────────────────────────────────────────
-  audit_immutable_notice:    'Audit log is read-only — entries cannot be deleted or modified, even by admins (compliance requirement)',
-  audit_export_csv:          'Export CSV',
-  audit_verify_title:        'Verify export signature',
-  audit_verify_hint:         'Select the unchanged export file and paste the value of its X-CoreMail-Signature header (shown below after every export).',
-  audit_verify_file:         'Export file',
-  audit_verify_sig:          'Signature',
-  audit_verify_btn:          'Verify signature',
-  audit_verify_valid:        'Signature valid: the file is unchanged.',
-  audit_verify_invalid:      'Signature invalid: the file was changed or signed with another key.',
-  audit_last_signature:      'Signature of the last export:',
-  audit_copy_signature:      'Signature copied',
-  audit_export_pdf:          'Export PDF',
-  audit_stat_total:          'Total entries',
-  audit_stat_24h:            'Last 24h',
-  audit_stat_7d:             'Last 7 days',
-  audit_stat_failure_rate:   'Failure rate',
-  audit_top_actors:          'Top actors',
-  audit_top_actions:         'Top actions',
-  audit_filter_actor_email:  'Actor (email)…',
-  audit_filter_ip:           'IP address…',
-  audit_filter_search:       'Full-text search…',
 
   perm_readonly_tooltip:      'Your admin role has read-only access to this area',
   perm_readonly_form:         'Read-only — your role cannot change these settings.',
@@ -3308,9 +3266,6 @@ const en: { [K in keyof DE]: string } = {
   shared_perm_automap: 'Show automatically',
   shared_perm_automap_hint: 'The mailbox appears in the folder list of the user on its own (webmail, IMAP). Off: the user adds it.',
   shared_perm_not_automapped: 'not shown automatically',
-  audit_filter_category: 'Category',
-  audit_category_all: 'All entries',
-  audit_category_mailbox_access: 'Mailbox access',
   settings_sec_mbx_audit: 'Log mailbox access',
   settings_sec_mbx_audit_hint: 'Logs what delegates and shared mailbox users do in mailboxes that are not their own (open, send as / on behalf, delete, move, folder changes) — from webmail, IMAP, JMAP and ActiveSync. Opening is logged at most once per hour per user and mailbox. Only while the audit log is on.',
   settings_sec_mbx_audit_on: 'Enabled — access to other mailboxes is logged',

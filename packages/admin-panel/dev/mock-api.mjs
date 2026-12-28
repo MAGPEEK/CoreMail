@@ -230,6 +230,8 @@ function route(method, url, body) {
     const actions = { recipients: ['resetPassword', 'toggleActive', 'revokeSessions'], servers: ['backupMailboxData'] };
     return { role: 'ORGANIZATION_MANAGEMENT', areas, actions, scope: { kind: 'organisation' }, mfaVerified: true };
   }
+  if (path === '/admin/audit-log/filters') return { actions: [...new Set(AUDIT.map((e) => e.action))].sort(), actors: ['anna@firma.test', 'tom@firma.test'] };
+  if (path === '/admin/audit-log') return audit(new URLSearchParams(url.split('?')[1]));
   if (path === '/admin/logs/levels') return { '*': 'info', smtp: 'debug' };
   if (path === '/admin/logs/services') return { services: ['api-gateway', 'autodiscover', 'smtp-server'] };
   if (path.startsWith('/admin/logs/') && path.endsWith('/acknowledge')) { state.acked = true; return { ok: true }; }
@@ -817,3 +819,30 @@ function serve(port) {
 
 serve(3000);
 serve(3003);
+
+// 12.3: audit log
+const AUDIT = [
+  [12, 'backup.budget.update', null, 'anna', { storageBudgetBytes: 16106127360 }],
+  [40, 'backups.settings.copy-target.put', null, 'anna', null, 'Zugangsdaten abgelehnt'],
+  [65, 'settings.protocol-access.update', 'firma.test', 'anna', { switches: { mapi: { before: 'off', after: 'on' } }, changedUsers: 3 }],
+  [130, 'mailbox.foreign.open', 'support@firma.test', 'tom', { source: 'webmail', count: 4 }],
+  [1500, 'user.role.change', 'tom@firma.test', 'anna', { before: { role: 'USER' }, after: { role: 'HELP_DESK' } }],
+  [1560, 'certificate.protocol.switch', 'imap.firma.test', 'anna', { from: [{ id: 'c1', name: 'mail.firma.test' }], to: { id: 'c2', name: 'imap.firma.test' } }],
+  [1600, 'mcp.tool.list_mailboxes', null, 'anna', null],
+  [1700, 'retention.batch.delete', 'eine-sehr-lange-adresse-mit-vielen-zeichen@unterabteilung.firma.test', null, { tag: 'Papierkorb 30 Tage', count: 1314, mode: 'recoverable' }],
+  [4400, 'queues.jobs.api-564a6733.retry.post', null, 'tom', null],
+  [4500, 'etwas.unbekanntes', null, 'tom', null],
+].map(([min, action, targetName, actor, changes, errorMsg], i) => ({
+  id: `a${i}`, timestamp: new Date(Date.now() - min * 60_000).toISOString(), action, targetType: action.split('.')[0], targetId: targetName ? 'cmxxa9vu90002n6b2h21s0t2l' : null, targetName,
+  actorId: actor ? 'cmxhs30kc000txgry46xr51vd' : null, actorEmail: actor ? `${actor}@firma.test` : null, changes, success: !errorMsg, errorMsg: errorMsg ?? null,
+  ipAddress: actor ? '192.0.2.14' : null, userAgent: actor ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' : null,
+}));
+function audit(p) {
+  const text = (p.get('searchText') ?? '').toLowerCase();
+  const codes = (p.get('searchActions') ?? '').split(',');
+  const prefix = { ai: 'mcp.', 'mailbox-access': 'mailbox.foreign.' }[p.get('category')] ?? '';
+  const entries = AUDIT.filter((e) => e.action.startsWith(prefix) && (!p.get('success') || !e.success) && (!p.get('actorEmail') || e.actorEmail === p.get('actorEmail'))
+    && (!p.get('from') || e.timestamp >= p.get('from')) && (!p.get('to') || e.timestamp <= p.get('to'))
+    && (!text || codes.includes(e.action) || [e.action, e.targetName, e.actorEmail, e.ipAddress].some((v) => v?.toLowerCase().includes(text))));
+  return { total: entries.length, limit: 100, offset: 0, entries };
+}

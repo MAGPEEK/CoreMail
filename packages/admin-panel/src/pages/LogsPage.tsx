@@ -1,19 +1,19 @@
-import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { ChevronDown, ChevronLeft, ChevronRight, Loader2, RotateCcw, Search, X } from 'lucide-react';
+import { Loader2, RotateCcw, Search, X } from 'lucide-react';
 import { api } from '../api/client.js';
 import { useT } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
 import { useLanguageStore } from '../store/language.js';
 import { errorMessage, toastError } from '../lib/errors.js';
-import { copyToClipboard } from '../utils/clipboard.js';
 import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
+import { CopyFacts, dayName as nameOfDay, LogLine, LogPager, longDay, ViewButtons, type Fact } from '../components/LogList.js';
 import { Drawer } from './backups/Drawer.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { LOG_LEVEL_SERVICES, LOG_LEVELS, effectiveLogLevel, type LogLevel } from '../lib/logLevels.js';
 import {
-  dayBounds, describeEntry, localDay, logDays, LOG_RANGES, LOG_VIEWS, reasonKey,
+  dayBounds, describeEntry, logDays, LOG_RANGES, LOG_VIEWS, rangeFrom, reasonKey,
   type LogEntry, type LogRange, type LogView, type RejectionGroup,
 } from '../lib/logEntries.js';
 
@@ -84,45 +84,6 @@ const VIEW_KEYS: Record<LogView, TranslationKey> = {
 };
 const TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-interface Fact { label: string; value: string; mono?: boolean | undefined }
-
-/** One line of the list; a click opens what is known about it. */
-function LogLine({ time, type, tone = 'plain', children, status, facts, open, onToggle, action }: {
-  time: string; type: string; tone?: keyof typeof TONE; children: ReactNode; status: ReactNode;
-  facts: Fact[]; open: boolean; onToggle: () => void; action: ReactNode;
-}) {
-  return (
-    <Fragment>
-      <tr className={`h-10 cursor-pointer border-t border-line transition-colors duration-150 ${open ? 'bg-surface-2' : 'hover:bg-surface-2'}`}
-        onClick={(e) => { if (!(e.target as HTMLElement).closest('button')) onToggle(); }}>
-        <td className="whitespace-nowrap pl-4 pr-3 tabular-nums text-fg-subtle">{time}</td>
-        <td className={`whitespace-nowrap px-3 ${TONE[tone]}`}>{type}</td>
-        <td className="px-3">
-          <button type="button" onClick={onToggle} aria-expanded={open}
-            className="block w-full truncate rounded text-left text-fg outline-none focus-visible:ring-2 focus-visible:ring-accent-fg">{children}</button>
-        </td>
-        <td className="truncate px-3 text-right text-fg-subtle">{status}</td>
-        <td className="pr-4"><ChevronDown size={16} aria-hidden="true" className={`text-fg-subtle transition-transform duration-150 ${open ? 'rotate-180' : ''}`} /></td>
-      </tr>
-      {open && (
-        <tr className="bg-surface-2">
-          <td className="pb-4 pl-[12.25rem] pr-4 pt-1" colSpan={5}>
-            <dl className="grid grid-cols-[minmax(0,8rem)_minmax(0,1fr)] gap-x-4 gap-y-1">
-              {facts.map((f) => (
-                <Fragment key={f.label}>
-                  <dt className="text-fg-subtle">{f.label}</dt>
-                  <dd className={`break-words text-fg ${f.mono ? 'font-mono text-xs leading-5' : ''}`}>{f.value}</dd>
-                </Fragment>
-              ))}
-            </dl>
-            <div className="mt-3 flex flex-wrap gap-2">{action}</div>
-          </td>
-        </tr>
-      )}
-    </Fragment>
-  );
-}
-
 export function LogsPage() {
   const t = useT();
   const locale = useLanguageStore((s) => s.lang) === 'de' ? 'de-DE' : 'en-GB';
@@ -155,13 +116,7 @@ export function LogsPage() {
       if (only) {
         const { from, to } = dayBounds(only.day);
         params.set('from', from); params.set('to', to); params.set('reason', only.reason);
-      } else if (range === '24h') params.set('from', new Date(Date.now() - 86_400_000).toISOString());
-      else if (LOG_RANGES[range]) {
-        // whole days, so the count of a grouped line is the count of its day
-        const start = new Date();
-        start.setDate(start.getDate() - LOG_RANGES[range]);
-        params.set('from', dayBounds(localDay(start)).from);
-      }
+      } else if (range !== 'all') params.set('from', rangeFrom(range));
       return api.get<LogsResponse>(`/admin/logs?${params}`);
     },
     refetchInterval: 15_000,
@@ -189,10 +144,7 @@ export function LogsPage() {
   const days = logDays(data?.logs ?? [], data?.rejections ?? []);
   const toggle = (key: string) => setOpen((o) => (o === key ? null : key));
   const time = (iso: string) => new Date(iso).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
-  const today = localDay(new Date());
-  const yesterday = localDay(new Date(new Date().setDate(new Date().getDate() - 1)));
-  const longDay = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-  const dayName = (day: string) => (day === today ? t('slg_today') : day === yesterday ? t('slg_yesterday') : longDay(day));
+  const dayName = (day: string) => nameOfDay(day, locale, t);
   const go = (next: number) => { setOffset(next); setOpen(null); };
 
   const entryLine = (e: LogEntry) => {
@@ -205,14 +157,10 @@ export function LogsPage() {
       <button type="button" className="btn-secondary px-2 py-1 text-xs" disabled={acknowledge.isPending} onClick={() => acknowledge.mutate(e.id)}>{t('slg_ack')}</button>
     );
     return (
-      <LogLine key={e.id} time={time(e.timestamp)} type={t(d.type)} tone={e.acknowledgedAt ? 'plain' : d.tone} open={open === e.id} onToggle={() => toggle(e.id)} facts={facts}
-        status={canAck ? ackButton : e.acknowledgedAt ? t('log_ack_badge') : d.status ? t(d.status) : null}
-        action={(
-          <button type="button" className="btn-secondary px-2 py-1 text-xs"
-            onClick={() => { copyToClipboard(facts.map((f) => `${f.label}: ${f.value}`).join('\n')).then(() => toast.success(t('slg_copied')), () => toast.error(t('slg_copy_failed'))); }}>
-            {t('slg_copy')}
-          </button>
-        )}>
+      <LogLine key={e.id} time={time(e.timestamp)} open={open === e.id} onToggle={() => toggle(e.id)} facts={facts}
+        before={<td className={`whitespace-nowrap px-3 ${TONE[e.acknowledgedAt ? 'plain' : d.tone]}`}>{t(d.type)}</td>}
+        after={<td className="truncate px-3 text-right text-fg-subtle">{canAck ? ackButton : e.acknowledgedAt ? t('log_ack_badge') : d.status ? t(d.status) : null}</td>} colSpan={5} detailClass="pl-[12.25rem]"
+        action={<CopyFacts facts={facts} />}>
         {d.lead && `${t(d.lead)}: `}{d.text}
       </LogLine>
     );
@@ -227,7 +175,9 @@ export function LogsPage() {
       ...(g.ip ? [{ label: t('slg_f_ip_top'), value: g.ip, mono: true }] : []),
     ];
     return (
-      <LogLine key={key} time={time(g.last)} type={t('slg_rejected')} open={open === key} onToggle={() => toggle(key)} facts={facts} status={null}
+      <LogLine key={key} time={time(g.last)} open={open === key} onToggle={() => toggle(key)} facts={facts}
+        before={<td className={`whitespace-nowrap px-3 ${TONE['plain']}`}>{t('slg_rejected')}</td>}
+        after={<td className="truncate px-3 text-right text-fg-subtle">{null}</td>} colSpan={5} detailClass="pl-[12.25rem]"
         action={(
           <button type="button" className="btn-secondary px-2 py-1 text-xs" onClick={() => { pickView('rejected'); setOnly({ day: g.day, reason: g.reason }); }}>{t('slg_single')}</button>
         )}>
@@ -241,15 +191,8 @@ export function LogsPage() {
       <PageHeader titleKey="nav_logs" description={t('slg_desc')}
         action={<button type="button" className="btn-secondary" onClick={() => setShowLevels(true)}>{t('slg_levels')}</button>} />
 
-      <div role="group" aria-label={t('slg_views')} className="flex flex-wrap gap-1">
-        {LOG_VIEWS.filter((v) => canSeeMailData || (v !== 'rejected' && v !== 'mail')).map((v) => (
-          <button key={v} type="button" aria-pressed={view === v} onClick={() => pickView(v)}
-            className={`h-8 whitespace-nowrap rounded px-3 text-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-accent-fg ${
-              view === v ? 'bg-surface-3 font-medium text-fg' : 'text-fg-muted hover:bg-surface-2 hover:text-fg'}`}>
-            {t(VIEW_KEYS[v])}
-          </button>
-        ))}
-      </div>
+      <ViewButtons view={view} onPick={pickView}
+        views={LOG_VIEWS.filter((v) => canSeeMailData || (v !== 'rejected' && v !== 'mail')).map((id) => ({ id, label: VIEW_KEYS[id] }))} />
 
       <div className="flex flex-wrap gap-2">
         <div className="relative min-w-[14rem] flex-1">
@@ -257,7 +200,7 @@ export function LogsPage() {
           <input type="search" className="input pl-9" value={q} onChange={(e) => filter(setQ)(e.target.value)} placeholder={t('slg_search')} aria-label={t('slg_search')} />
         </div>
         {only ? (
-          <button type="button" className="btn-secondary" aria-label={`${t('slg_filter_clear')}: ${longDay(only.day)}, ${t(reasonKey(only.reason))}`} onClick={() => filter(setOnly)(null)}>
+          <button type="button" className="btn-secondary" aria-label={`${t('slg_filter_clear')}: ${longDay(only.day, locale)}, ${t(reasonKey(only.reason))}`} onClick={() => filter(setOnly)(null)}>
             {dayName(only.day)}, {t(reasonKey(only.reason))} <X size={16} aria-hidden="true" />
           </button>
         ) : (
@@ -307,13 +250,7 @@ export function LogsPage() {
         </table>
       </div>
 
-      {total > PAGE_SIZE && (
-        <nav className="flex items-center justify-end gap-2 text-xs text-fg-subtle" aria-label={t('dt_pagination')}>
-          <button type="button" className="btn-secondary px-2 py-1" disabled={offset === 0} onClick={() => go(offset - PAGE_SIZE)} aria-label={t('dt_prev_page')}><ChevronLeft size={16} aria-hidden="true" /></button>
-          <span className="tabular-nums" aria-live="polite">{t('dt_page')} {offset / PAGE_SIZE + 1} / {Math.ceil(total / PAGE_SIZE)}</span>
-          <button type="button" className="btn-secondary px-2 py-1" disabled={offset + PAGE_SIZE >= total} onClick={() => go(offset + PAGE_SIZE)} aria-label={t('dt_next_page')}><ChevronRight size={16} aria-hidden="true" /></button>
-        </nav>
-      )}
+      <LogPager offset={offset} pageSize={PAGE_SIZE} total={total} onGo={go} />
 
       {showLevels && (
         <Drawer title={t('slg_levels')} subtitle={t('slg_levels_hint')} width="md:w-[32rem]" onClose={() => setShowLevels(false)}><LogLevels /></Drawer>

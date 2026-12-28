@@ -2,9 +2,6 @@
 // Placeholders ({list}, {name}, {holder}) are filled by the page with String.replace.
 export const complianceDe = {
   cox_info_desc:            'Version, Laufzeit und Verweise auf Quellcode und Versionshinweise.',
-  cox_audit_desc:           'Alle Aktionen der Administratoren — unveränderlich protokolliert und signiert exportierbar.',
-  cox_audit_pdf_title:      'PDF — signiert mit HMAC-SHA256 (siehe Header X-CoreMail-Signature)',
-  cox_audit_json_title:     'JSON — signiert mit HMAC-SHA256, für die Übernahme in ein SIEM',
   cox_quar_desc:            'Zurückgehaltene Nachrichten prüfen, freigeben oder löschen.',
   cox_quar_delete_message:  'Die Nachricht wird endgültig gelöscht und kann nicht mehr freigegeben werden.',
   cox_tr_desc:              'Regeln, die Mails bei der Zustellung prüfen und verändern, umleiten oder zurückhalten.',
@@ -133,9 +130,6 @@ export const complianceDe = {
 
 export const complianceEn: Record<keyof typeof complianceDe, string> = {
   cox_info_desc:            'Version, uptime and links to the source code and release notes.',
-  cox_audit_desc:           'Every administrator action — logged immutably and exportable with a signature.',
-  cox_audit_pdf_title:      'PDF — signed with HMAC-SHA256 (see the X-CoreMail-Signature header)',
-  cox_audit_json_title:     'JSON — signed with HMAC-SHA256, for import into a SIEM',
   cox_quar_desc:            'Review, release or delete held messages.',
   cox_quar_delete_message:  'The message is deleted permanently and can no longer be released.',
   cox_tr_desc:              'Rules that check mail on delivery and change, redirect or hold it.',

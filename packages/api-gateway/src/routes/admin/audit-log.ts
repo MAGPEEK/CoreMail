@@ -5,6 +5,7 @@
  *
  * Routes:
  *   GET /api/v1/admin/audit-log               — list (filterable, paginated)
+ *   GET /api/v1/admin/audit-log/filters       — actions and actors that occur (12.3, choices of the filters)
  *   GET /api/v1/admin/audit-log/export.csv    — CSV export (all filters)
  *   GET /api/v1/admin/audit-log/export.pdf    — PDF export (all filters, capped at 1000 rows)
  *   GET /api/v1/admin/audit-log/export.jsonl  — JSON Lines, oldest first, `since` cursor (10.13, SIEM pull)
@@ -80,7 +81,9 @@ export interface AuditFilters {
   targetId?: string;
   ipAddress?: string;
   searchText?: string;
-  /** 9.4: 'mailbox-access' = the mailbox access audit (mailbox.foreign.*). */
+  /** 12.3: exact action codes that also match a `searchText` (the BCP searches their plain-word names). */
+  searchActions?: string[];
+  /** 9.4: 'mailbox-access' = the mailbox access audit (mailbox.foreign.*); 12.3: 'ai' = the AI interface (mcp.*). */
   category?: string;
   success?: string;
   from?: string;
@@ -96,6 +99,7 @@ function parseFilters(q: Record<string, string | undefined>): AuditFilters {
   if (q['targetId']) out.targetId = q['targetId'];
   if (q['ipAddress']) out.ipAddress = q['ipAddress'];
   if (q['searchText']) out.searchText = q['searchText'];
+  if (q['searchActions']) out.searchActions = q['searchActions'].split(',').filter(Boolean).slice(0, 200);
   if (q['category']) out.category = q['category'];
   if (q['success'] !== undefined) out.success = q['success'];
   if (q['from']) out.from = q['from'];
@@ -103,9 +107,10 @@ function parseFilters(q: Record<string, string | undefined>): AuditFilters {
   return out;
 }
 
-/** Audit categories (9.4) — BCP filter "Postfachzugriffe" = mailbox access audit. */
+/** Audit categories (9.4): the BCP views of the mailbox access audit and of the AI interface. */
 export const AUDIT_CATEGORIES: Readonly<Record<string, { action: { startsWith: string } }>> = {
   'mailbox-access': { action: { startsWith: 'mailbox.foreign.' } },
+  ai: { action: { startsWith: 'mcp.' } },
 };
 
 /** Pure: the filter of a category; null for none / an unknown one. */
@@ -142,6 +147,8 @@ function buildWhere(filters: AuditFilters): Record<string, unknown> {
       { targetName: { contains: filters.searchText, mode: 'insensitive' } },
       { actorEmail: { contains: filters.searchText, mode: 'insensitive' } },
       { errorMsg: { contains: filters.searchText, mode: 'insensitive' } },
+      { ipAddress: { contains: filters.searchText, mode: 'insensitive' } },
+      ...(filters.searchActions ? [{ action: { in: filters.searchActions } }] : []),
     ];
   }
 
@@ -208,14 +215,15 @@ const hasTextFilter = (f: AuditFilters): boolean => !!f.actorEmail || !!f.search
 
 /**
  * Pure: the text filters of buildWhere (actor e-mail, free-text search over
- * action / target name / actor / error; case-insensitive substrings) on an
+ * action / target name / actor / error / IP address, or one of `searchActions`; case-insensitive substrings) on an
  * entry. A scoped admin's text filters run on the redacted entries, so a search
  * for a hidden address finds nothing (no oracle).
  */
-export function matchesAuditText(e: Pick<AuditAddressColumns, 'actorEmail' | 'targetName' | 'errorMsg'> & { action: string }, f: AuditFilters): boolean {
+export function matchesAuditText(e: Pick<AuditAddressColumns, 'actorEmail' | 'targetName' | 'errorMsg'> & { action: string; ipAddress?: string | null }, f: AuditFilters): boolean {
   const has = (value: string | null, needle: string): boolean => !!value && value.toLowerCase().includes(needle.toLowerCase());
   if (f.actorEmail && !has(e.actorEmail, f.actorEmail)) return false;
-  if (f.searchText && ![e.action, e.targetName, e.actorEmail, e.errorMsg].some((v) => has(v, f.searchText!))) return false;
+  if (f.searchText && !f.searchActions?.includes(e.action)
+    && ![e.action, e.targetName, e.actorEmail, e.errorMsg, e.ipAddress ?? null].some((v) => has(v, f.searchText!))) return false;
   return true;
 }
 
@@ -330,6 +338,22 @@ adminAuditLogRouter.get('/', async (req: Request, res: Response) => {
   const { limit, offset } = auditPage(q['limit'], q['offset']);
   const { entries, total, truncated } = await readEntries(req, filters, { skip: offset, take: limit });
   res.json({ total, limit, offset, entries, ...(truncated ? { truncated } : {}) });
+});
+
+// ─── GET /api/v1/admin/audit-log/filters ─────────────────────────────────────
+// 12.3: the actions and actors that occur in the entries the admin may read
+// (a scoped admin: only of its scope, addresses of other domains redacted).
+
+adminAuditLogRouter.get('/filters', async (req: Request, res: Response) => {
+  const targets = await auditScopeTargets(req);
+  const where = targets ? auditScopeWhere(targets) : {};
+  const [actions, actors] = await Promise.all([
+    prisma.auditLog.groupBy({ by: ['action'], where, orderBy: { action: 'asc' } }),
+    prisma.auditLog.groupBy({ by: ['actorEmail'], where, orderBy: { actorEmail: 'asc' } }),
+  ]);
+  const redactor = await redactorOf(req);
+  const names = actors.map((a) => (redactor.active ? redactor.optionalText(a.actorEmail) : a.actorEmail));
+  res.json({ actions: actions.map((a) => a.action), actors: [...new Set(names.filter((n): n is string => !!n))] });
 });
 
 // ─── GET /api/v1/admin/audit-log/stats ───────────────────────────────────────

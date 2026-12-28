@@ -175,6 +175,20 @@ test('audit log: a scoped text search matches the redacted entries only (no sear
   assert.equal((await call('org', '/audit-log?searchText=ub1%40b')).json['total'], 4);
 });
 
+test('audit log: search by action code and IP address, filter choices (12.3)', async () => {
+  // a code of `searchActions` matches in addition to the text, for both kinds of admin; without a text it does nothing
+  for (const who of ['coA', 'org']) {
+    const r = await call(who, '/audit-log?searchText=no-such-text&searchActions=mailbox.delegate.grant,x');
+    assert.deepEqual((r.json['entries'] as Row[]).map((e) => e['id']), ['auChanges'], who);
+  }
+  assert.equal((await call('coA', '/audit-log?searchActions=mailbox.delegate.grant')).json['total'], 3);
+  const f = await call('coA', '/audit-log/filters');
+  assert.equal(f.status, 200);
+  assert.ok((f.json['actions'] as string[]).includes('mailbox.delegate.grant'));
+  assert.ok((f.json['actors'] as string[]).includes(OTHER) && !leaks(f.text), f.text);
+  assert.ok(((await call('org', '/audit-log/filters')).json['actors'] as string[]).includes('boss@b.example'));
+});
+
 test('audit log: CSV / JSON / PDF exports are redacted as well; statistics stay organisation-wide only', async () => {
   for (const ext of ['csv', 'json']) {
     const r = await call('coA', `/audit-log/export.${ext}`);
@@ -262,6 +276,7 @@ test('pure: redactAuditEntry, matchesAuditText, quarantineSearchWhere', () => {
   assert.equal(matchesAuditText(red, { searchText: 'boss' }), false);
   assert.equal(matchesAuditText(red, { searchText: 'UA1@' }), true);
   assert.equal(matchesAuditText(red, { actorEmail: 'andere' }), true);
+  assert.equal(matchesAuditText({ ...red, ipAddress: '192.0.2.7' }, { searchText: '192.0.2' }), true);
   assert.deepEqual(quarantineSearchWhere('q', NO_REDACTION)['OR'], [
     { fromAddr: { contains: 'q', mode: 'insensitive' } },
     { toAddr: { contains: 'q', mode: 'insensitive' } },

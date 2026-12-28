@@ -78,6 +78,11 @@ export function memoryModel(rows: Row[]): Record<string, Fn> {
       const hit = find(q.where).slice(q.skip ?? 0, q.take !== undefined ? (q.skip ?? 0) + q.take : undefined);
       return hit.map((r) => applySelect({ ...r }, q.select));
     },
+    groupBy: (a) => {
+      const q = a as { by: string[]; where?: Row };
+      const key = q.by[0]!;
+      return [...new Set(find(q.where).map((r) => r[key] ?? null))].map((v) => ({ [key]: v }));
+    },
     findUnique: (a) => {
       const q = a as { where: Row; select?: Row };
       const r = find(q.where)[0];

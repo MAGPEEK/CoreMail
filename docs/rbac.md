@@ -210,6 +210,7 @@ matrix already limits the route to ORGANIZATION_MANAGEMENT (never scoped) ·
 | Route | Decision |
 |---|---|
 | `GET /audit-log`, `/export.csv`, `/export.json`, `/export.pdf`, `/export.jsonl` (10.13) | filter: entries whose `targetId` is an object of the scope (user, its mailbox, shared mailbox and its mailbox, alias, domain), whose `targetName` names an address of the scope's domains, or whose actor is the admin itself; addresses of other domains redacted (see "Addresses of other domains") |
+| `GET /audit-log/filters` (12.3) | the actions and actors that occur in the entries of the scope; actor e-mails of other domains redacted |
 | `GET /audit-log/stats`, `GET /audit-log/anomalies` | org |
 | `POST /audit-log/verify-export` | unchanged (checks a file, returns no data) |
 | `GET /message-trace`, `GET /message-trace/export` (mail-flow log) | filter: sender or a recipient in the scope's domains (always the filtered scan, `TRACE_SCAN_LIMIT`); addresses of other domains redacted |

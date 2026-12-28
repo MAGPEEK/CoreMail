@@ -96,6 +96,15 @@ export function dayBounds(day: string): { from: string; to: string } {
   return { from: new Date(y, m - 1, d).toISOString(), to: new Date(new Date(y, m - 1, d + 1).getTime() - 1).toISOString() };
 }
 
+/** Start of a range as an instant ('' = no start); 7 and 30 days are whole days, so a day is never cut in half. */
+export function rangeFrom(range: LogRange): string {
+  if (range === '24h') return new Date(Date.now() - 86_400_000).toISOString();
+  if (!LOG_RANGES[range]) return '';
+  const start = new Date();
+  start.setDate(start.getDate() - LOG_RANGES[range]);
+  return dayBounds(localDay(start)).from;
+}
+
 /** Entries and groups in one order (newest first), cut into days. */
 export function logDays(entries: readonly LogEntry[], groups: readonly RejectionGroup[]): LogDay[] {
   const rows = [
