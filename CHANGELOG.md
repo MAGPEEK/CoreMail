@@ -13,6 +13,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [12.8.2] — 2026-12-29 — Clearer message when a certificate is missing
+
+### Fixed
+
+- Webmail: when a recipient of an encrypted mail has no certificate, the message says how to get one, and removing the
+  recipients is only offered when somebody is left.
+
+---
+
 ## [12.8.1] — 2026-12-29 — Larger icons in the webmail settings
 
 ### Fixed

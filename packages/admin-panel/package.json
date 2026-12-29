@@ -1,6 +1,6 @@
 {
   "name": "@coremail/admin-panel",
-  "version": "12.8.1",
+  "version": "12.8.2",
   "private": true,
   "type": "module",
   "scripts": {
