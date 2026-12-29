@@ -7,11 +7,11 @@
 //    master key; it needs the backup bucket (skipped with E2E_STORAGE=filesystem).
 //  - Everything created here is removed at the end, the mail CA too: the steps after this one run
 //    without mail certificates.
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   check, record, assert, creds, setCred, http, session, mailPassword, waitFor, sleep, dockerExec, compose, imapCmd, imapQuote,
-  smtpOpen, smtpCmd, smtpSend, BASE, CONTAINER, DOMAIN, HOST, PORTS, STORAGE_MODE,
+  redisCli, smtpOpen, smtpCmd, smtpSend, BASE, CONTAINER, DOMAIN, HOST, PORTS, STORAGE_MODE,
 } from '../lib.mjs';
 import { imapLogin } from './imap.mjs';
 import {
@@ -83,6 +83,16 @@ const serialOf = (file) => sh(`openssl x509 -in ${file} -noout -serial`).trim().
 
 /** Names in the secrets file, also while the app is stopped. */
 const secretNames = () => execFileSync('docker', ['cp', `${CONTAINER}:/secrets/coremail.env`, '-']).toString('latin1').match(/^[A-Z_]+(?==)/gm) ?? [];
+
+/** Object names under a prefix of the store of this stack. */
+function storedKeys(prefix) {
+  const [container, dir] = STORAGE_MODE === 'filesystem' ? [CONTAINER, '/data/objects'] : [process.env.E2E_MINIO_CONTAINER ?? 'coremail-e2e-minio', '/data/coremail-attachments'];
+  let at = '';
+  return dockerExec(['sh', '-c', `ls -R ${dir}/${prefix} 2>/dev/null || true`], { container }).split('\n').flatMap((l) => {
+    if (l.endsWith(':')) { at = l.slice(dir.length + 1, -1); return []; }
+    return l ? [`${at}/${l}`] : [];
+  });
+}
 
 async function appUp() {
   await waitFor(async () => (await fetch(`${BASE}/healthz`)).ok, { timeout: 180_000, interval: 2000, what: 'healthz' });
@@ -308,6 +318,34 @@ export async function run(state) {
       return note;
     });
 
+    await check('smime-keys: the signature is no attachment in list, thread, detail and shared mailbox; a file of that name is one; the original has both', async () => {
+      const [token, alice] = [await tokB(), await tokA()];
+      const names = (m) => m.attachments.map((x) => x.filename).join();
+      const views = async (t, w, base = MAIL) => {
+        const m = await detail(t, w, base);
+        const row = (await search(t, w, base)).find((x) => x.id === m.id);
+        const thread = expectStatus(await http('GET', `${base}/threads/${encodeURIComponent(row.threadId)}`, { token: t }), 200, 'thread').messages.find((x) => x.id === m.id);
+        return [m, row, thread].map(names);
+      };
+      const same = (list, want, what) => assert(list.every((x) => x === want), `${what}: ${JSON.stringify(list)}, expected "${want}"`);
+      const upload = async (row, smime, name) => {
+        const f = new FormData();
+        for (const [k, v] of Object.entries({ to: B.email, subject: `E2E ${word(row)}`, bodyText: 'with a file', smime })) f.append(k, v);
+        f.append('attachments', new Blob(['not a signature'], { type: 'application/pkcs7-signature' }), name);
+        expectStatus(await http('POST', `${MAIL}/send`, { token: alice, body: f }), 200, row);
+      };
+      same(await views(alice, word('r04b')), '', 'signed');
+      await sent(token, 'r04t', { to: [TEAM.email] }, 'sign');
+      same(await views(alice, word('r04t'), `${MAIL}/shared-mailboxes/${TEAM.id}`), '', 'signed to the shared mailbox');
+      await upload('r04p', 'none', 'smime.p7s');
+      same(await views(token, word('r04p')), 'smime.p7s', 'unsigned with a file of that name');
+      await upload('r04q', 'sign', 'smime.p7s');
+      same(await views(token, word('r04q')), 'smime.p7s', 'signed with a file of that name');
+      const raw = (await rawOfB(word('r04q'))).toString('latin1');
+      assert((raw.match(/filename="?smime\.p7s/g) ?? []).length === 2, 'the original lacks a part');
+      return 'none, none, the file, the file';
+    });
+
     const s5 = secret('r05'), s5file = secret('r05file'), findable = `findme${randomBytes(6).toString('hex')}`;
     await check('smime-keys 5: A encrypts to B with an attachment → B reads it, trusted; no plaintext over IMAP, in the row, in the search; the Sent copy opens', async () => {
       const f = new FormData();
@@ -320,7 +358,7 @@ export async function run(state) {
       mails.r05 = m.id;
       const note = expectSmime(m.smime, { ...OPENED, status: 'trusted', reason: null, signerEmail: A.email, fromMatches: true, attachmentsBlocked: false });
       assert(m.bodyText.includes(s5), `text ${JSON.stringify(m.bodyText)}`);
-      const files = m.attachments.filter((x) => x.filename !== 'smime.p7s'); // the signature is listed like in any signed mail
+      const files = m.attachments;
       assert(files.length === 1 && files[0].filename === 'secret-plan.txt', JSON.stringify(m.attachments));
       const answer = await http('GET', `${MAIL}/messages/${m.id}?markRead=false`, { token, raw: true });
       assert(/no-store/.test(answer.headers.get('cache-control') ?? ''), `Cache-Control ${answer.headers.get('cache-control')}`);
@@ -473,6 +511,44 @@ export async function run(state) {
       return 'one mail to Frank and B, both read it; the unsigned encrypted answer opens';
     });
 
+    await check('smime-keys: finished mail too long for the queue, signed and encrypted, scheduled; the app restarts before the time → both arrive unchanged, nothing stays behind', async () => {
+      const token = await tokA(), data = randomBytes(150 * 1024), sha = (b) => createHash('sha256').update(b).digest('hex');
+      const at = Date.now() + 90_000;
+      const jobs = [];
+      for (const [row, smime] of [['bigs', 'sign'], ['bige', 'encrypt']]) {
+        const f = new FormData();
+        for (const [k, v] of Object.entries({ to: `${B.email},${FRANK}`, subject: `E2E ${word(row)}`, bodyText: 'long', smime, scheduledAt: new Date(at).toISOString() })) f.append(k, v);
+        f.append('attachments', new Blob([data], { type: 'application/octet-stream' }), 'long.bin');
+        expectStatus(await http('POST', `${MAIL}/send`, { token, body: f }), 200, row);
+        const id = psql(`SELECT "scheduledJobId" FROM messages WHERE subject = 'E2E ${word(row)}'`);
+        const job = redisCli(['HGET', `bull:smtp-outbound:${id}`, 'data']);
+        const { rawKey, rawMessage } = JSON.parse(job);
+        assert(rawKey?.startsWith('outbound-queue/') && !rawMessage && job.length < 20_000, `${row}: job of ${job.length} B, rawKey ${rawKey}`);
+        assert(storedKeys('outbound-queue').includes(rawKey), `control: ${rawKey} not in the store`);
+        jobs.push(rawKey);
+      }
+      mx?.close(); mx = null;
+      compose(['restart', 'coremail']);
+      const early = Math.round((at - Date.now()) / 1000);
+      assert(early > 0, 'the restart took longer than the time of sending');
+      await appUp();
+      await sleep(Math.max(0, at - Date.now()));
+      const inbox = await tokB();
+      for (const [row, path] of [['bigs', (m, x) => `${MAIL}/attachments/${x.id}`], ['bige', (m, x) => `${MAIL}/messages/${m.id}/smime-parts/${x.id.split(':')[1]}`]]) {
+        await waitFor(async () => (await search(inbox, word(row))).length > 0, { timeout: 90_000, what: `${row} at B` });
+        const m = await detail(inbox, word(row));
+        assert(m.smime.status === 'trusted' && m.attachments.length === 1, `${row}: ${JSON.stringify([m.smime, m.attachments])}`);
+        assert(sha(await bytes(path(m, m.attachments[0]), inbox)) === sha(data), `${row}: the file differs at B`);
+      }
+      const plain = data.toString('base64');
+      const signed = sh('openssl cms -verify -inform SMIME -CAfile ca.pem 2>/dev/null', (await sinkMail(FRANK, word('bigs'))).raw);
+      const opened = openOutside((await sinkMail(FRANK, word('bige'))).raw, 'frank').text;
+      assert([signed, opened].every((x) => x.replace(/\s/g, '').includes(plain)), 'the file differs outside');
+      await waitFor(async () => !storedKeys('outbound-queue').some((k) => jobs.includes(k)),
+        { timeout: 30_000, what: 'the stored copies to go' });
+      return `2 jobs with a key only, restarted ${early} s before the time`;
+    });
+
     await check('smime-keys 13: Eve changes her certificate → "changed", the accepted one is used until A accepts the new one; an expired one counts as missing', async () => {
       const token = await tokA();
       await deliver(A.email, signedOnly(fromEve('r13'), textPart('New certificate'), 'eve2'));
@@ -613,6 +689,57 @@ export async function run(state) {
       await sent(await tokB(), 'r14d', { to: [A.email], smime: 'sign' }, 'sign');
       expectStatus(await http('PUT', `${ADMIN}/settings`, { token, body: { autoIssue: true } }), 200, 'automatic issue on');
       return `${list.length} on the list, openssl: certificate revoked`;
+    });
+
+    await check('smime-keys: a mailbox is deactivated → its certificate is revoked and on the list, nobody encrypts to it; reactivated → a new one, old mail opens', async () => {
+      const gone = await createUser('gone');
+      const first = await issued('mailboxes', gone.id);
+      const box = `/api/v1/admin/mailboxes/${gone.id}`;
+      put('gone.der', await bytes(`${SMIME}/certificate.cer`, await gone.token()));
+      sh('openssl x509 -inform DER -in gone.der -out gone.pem');
+      const s = secret('gone');
+      await sent(await tokA(), 'gone', { to: [gone.email], smime: 'encrypt', bodyText: s }, 'encrypt');
+      assert((await detail(await gone.token(), word('gone'))).bodyText.includes(s), 'control: the mail does not open');
+      const t0 = Date.now();
+      expectStatus(await http('PUT', box, { token: await admin(), body: { active: false } }), 200, 'deactivate');
+      await waitFor(async () => (await publishedCrl()).includes(serialOf('gone.pem')), { timeout: 60_000, interval: 1000, what: 'the serial on the list' });
+      const seconds = Math.round((Date.now() - t0) / 1000);
+      const now = await certs('mailboxes', gone.id);
+      assert(now.active === null && now.earlier.find((x) => x.id === first.id)?.status === 'REVOKED', JSON.stringify(now));
+      assert(psql(`SELECT "revokeReason" FROM smime_keys WHERE id = '${first.id}'`) === 'mailbox-deactivated', 'reason');
+      await refused(await tokA(), 'goneb', { to: [gone.email], smime: 'encrypt' }, 'SMIME_RECIPIENT_CERT_MISSING');
+      expectStatus(await http('PUT', box, { token: await admin(), body: { active: true } }), 200, 'reactivate');
+      await issued('mailboxes', gone.id, first.fingerprint);
+      const m = await detail(await gone.login(), word('gone'));
+      assert(m.smime.decrypted === true && m.bodyText.includes(s), JSON.stringify(m.smime));
+      await sent(await tokA(), 'gonec', { to: [gone.email], smime: 'encrypt' }, 'encrypt');
+      return `on the list after ${seconds} s; new certificate after the reactivation`;
+    });
+
+    await check('smime-keys: a hidden shared mailbox → its member finds the certificate, everybody else sees an unknown address; encrypted mail from both arrives', async () => {
+      const token = await admin(), email = `sm-hidden-${runId}@${DOMAIN}`;
+      const { id } = expectStatus(await http('POST', '/api/v1/admin/shared-mailboxes', { token, body: { email, displayName: 'Hidden E2E', domainId: state.domainId } }), 201, 'shared mailbox');
+      made.shared.push(id);
+      expectStatus(await http('POST', `/api/v1/admin/shared-mailboxes/${id}/permissions`, { token, body: { userId: A.id, permissions: ['FULL_ACCESS'] } }), 201, 'permission');
+      await issued('shared-mailboxes', id);
+      const seenBy = async (t, address = email) => {
+        const { address: _own, ...x } = expectStatus(await http('POST', `${SMIME}/recipients`, { token: t, body: { addresses: [address] } }), 200, 'recipients').recipients[0];
+        return JSON.stringify(x);
+      };
+      assert(JSON.parse(await seenBy(await tokB())).state === 'organisation', 'control: visible before');
+      expectStatus(await http('PUT', `/api/v1/admin/shared-mailboxes/${id}/mail-flow`, { token, body: { hiddenFromGal: true } }), 200, 'hide');
+      const [member, stranger, unknown] = [await seenBy(await tokA()), await seenBy(await tokB()), await seenBy(await tokB(), `nobody-${runId}@${DOMAIN}`)];
+      assert(JSON.parse(member).state === 'organisation' && stranger === unknown && JSON.parse(stranger).state === 'missing', JSON.stringify({ member, stranger, unknown }));
+      const nobody = 'nobody@external-e2e.test';
+      const r = await refused(await tokB(), 'hidc', { to: [email, nobody], smime: 'encrypt' }, 'SMIME_RECIPIENT_CERT_MISSING');
+      assert(r.missing.join() === `${email},${nobody}`, `the refusal tells them apart: ${r.missing}`);
+      // whoever knows the address may write encrypted
+      for (const [row, from] of [['hida', tokA], ['hidb', tokB]]) {
+        const s = secret(row);
+        await sent(await from(), row, { to: [email], smime: 'encrypt', bodyText: s }, 'encrypt');
+        assert((await detail(await tokA(), word(row), `${MAIL}/shared-mailboxes/${id}`)).bodyText.includes(s), `the member cannot read ${row}`);
+      }
+      return `member ${member}, others ${stranger}`;
     });
 
     // ── hostile mail ─────────────────────────────────────────────────────────

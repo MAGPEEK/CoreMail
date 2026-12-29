@@ -29,7 +29,15 @@ A mail is **not sent**, and the draft stays, when:
 - there is a Bcc recipient: the encrypted mail would reveal the address;
 - you answer or forward an encrypted mail without encryption. You can confirm this; the quoted text then
   leaves unencrypted;
-- your mailbox has no certificate.
+- your mailbox has no certificate;
+- you encrypt to many new addresses in a short time (see [Server limits](#server-limits)). Try again later.
+
+The signature (`smime.p7s`) of a signed mail is not listed as an attachment in the webmail and does not count for the
+paperclip, for rules or for forwarding; the result stands above the text instead. Other mail programs show it as they
+always did. Signed mail that arrived before 12.8.0 keeps the paperclip in the list until it is opened once.
+
+Read receipts: an encrypted mail never causes an automatic receipt, a signed one only to the address of the signer.
+You can still send one yourself.
 
 ### Exchange certificates with somebody outside
 
@@ -64,6 +72,9 @@ also refuse to encrypt before that. For this reason mail to the outside is not s
   gives a `.p12` file with certificate and key. Whoever has the file and its password can read your
   encrypted mail and sign as you. Mail these programs send is not signed or encrypted by the server.
   Export again after a renewal, and keep the old key in the program for old mail.
+  The export asks for your password, a code of the second factor or a passkey; an account with none of them (sign-in
+  only at your organisation's own login) asks an administrator. Mail that arrived before the export may not open in every
+  other program: until then the server encrypts in a newer form that some programs do not read. The webmail opens both.
 
 ## For administrators
 
@@ -81,6 +92,10 @@ Organization Management and a sign-in with a second factor.
   warning. It replaces the issued certificate; its renewal is yours.
 - **Revoke** when a device with an exported key is lost. The server stops using the certificate at once and
   puts it on the revocation list. Old mail stays readable. With automatic issue on, the mailbox gets a new certificate.
+- **A deactivated mailbox** loses its certificate: it is revoked, listed at once (reason `mailbox-deactivated`) and no
+  new one is issued. Old mail stays readable. After the reactivation the mailbox gets a new certificate; an imported one
+  has to be imported again. Changes in the admin panel (create, delete, deactivate, aliases) take effect right away,
+  changes of the directory synchronisation within 15 minutes.
 - **Export** of a mailbox key notifies its owner and is in the audit log, like every other step (`smime.*`).
 - **Delete the CA**: every issued certificate ends, the revocation list disappears, old mail stays readable.
 - A certificate of a **shared mailbox** works for everybody who may read it or send as it.
@@ -92,8 +107,24 @@ http://<public host name>/pki/mail-ca.crt
 http://<public host name>/pki/mail-ca.crl
 ```
 
-Certificates contain the second address. Keep port 80 reachable from outside when partners check revocation;
-only people who imported the CA certificate do.
+The revocation list is valid for seven days and is signed again every day. Certificates contain the second address.
+Keep port 80 reachable from outside when partners check revocation; only people who imported the CA certificate do.
+
+### Server limits
+
+| What | Limit |
+|---|---|
+| Opening encrypted mail | 120 a minute per user; 2 at a time per user, 4 per process; 600 MB per user and minute |
+| Certificate lookup and encrypted sending | As many different addresses per hour as the hourly send limit has recipients, the mailbox's own limit first; also while the send limit is off. Then 429 `SMIME_LOOKUP_LIMIT` |
+| Mailboxes hidden from the address list | The lookup, and the list of missing addresses when a mail is refused, treat them like an unknown address for everybody who has no right on them. Whoever sends an encrypted mail to the address itself still reaches it |
+
+The counters are per process and start again with a restart.
+
+Mail from an import, a restore or an IMAP upload is judged by the clock of the server, not by the date in the mail:
+its signature is checked when the mail is opened.
+
+A finished signed or encrypted message over about 96 KB waits in the object store (`outbound-queue/<job>/`) until it is
+sent, not in Redis ([storage.md](storage.md)).
 
 ### Keys, backup and restore
 
@@ -111,6 +142,10 @@ only people who imported the CA certificate do.
 Webmail: `/api/v1/smime` (`settings`, `certificate`, `certificate.cer`, `certificate/export`, `recipients`, `contacts`,
 `contacts/inspect`). `POST /api/v1/mail/send` takes `smime: none | sign | encrypt` and answers 409 with
 `SMIME_NO_OWN_CERT`, `SMIME_RECIPIENT_CERT_MISSING` (`missing`: addresses), `SMIME_BCC`, `SMIME_REPLY_PLAIN`
-(repeat with `confirmPlain: true`) or `SMIME_KEYS_UNREADABLE`. A message detail has the result in `smime`.
+(repeat with `confirmPlain: true`) or `SMIME_KEYS_UNREADABLE`, and 429 with `SMIME_LOOKUP_LIMIT`. A message detail has the result in `smime`.
 Administration: `/api/v1/admin/smime`. Fields: [plans/smime-security.md](plans/smime-security.md) section 9.3.
+
+Deprecated since 12.8.0: `POST`, `PUT` and `DELETE /api/v1/smime/certificates` answer 409 `SMIME_MANAGED_BY_SERVER`; the
+table `user_certificates` gets no new rows.
+
 E2E steps: `smime` and `smime-keys` ([e2e.md](e2e.md)).

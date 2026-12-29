@@ -277,5 +277,5 @@ these events come out black on white (Abwesend keeps the dashed border).
 Tests: `core/src/calendar/exceptions.test.ts`, `event-copy.test.ts`, `free-busy.test.ts`,
 `api-gateway/src/routes/calendar.test.ts`, storage `calendar/organizer-copy.test.ts`,
 `web-client/src/lib/recurrence.test.ts`; e2e `scripts/e2e/steps/dav.mjs`
-(series exception via CalDAV ⇄ REST), `rest.mjs` (meeting-time suggestions; `/calendar/rooms` is gone)
+(series exception via CalDAV ⇄ REST), `calendar.mjs` (event menu, cancellation), `rest.mjs` (meeting-time suggestions; `/calendar/rooms` is gone)
 and `smtp.mjs` (a room address is an unknown recipient).

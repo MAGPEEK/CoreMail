@@ -37,6 +37,14 @@ test('tokenizer: quotes, quoted operator values, negation', () => {
   assert.deepEqual(tokenize('a - b').map((x) => [x.value, x.negate]), [['a', false], ['-', false], ['b', false]]);
 });
 
+/** a part that is no signature, or any part of a message without a recognised signature (NULL allowed for) */
+const WITH_ATTACHMENT = { OR: [
+  { attachments: { some: { NOT: { OR: [
+    { mimeType: { in: ['application/pkcs7-signature', 'application/x-pkcs7-signature'], mode: 'insensitive' } }, { filename: { equals: 'smime.p7s', mode: 'insensitive' } },
+  ] } } } },
+  { attachments: { some: {} }, OR: [{ smimeMeta: null }, { NOT: { smimeMeta: { contains: '"signaturePart"' } } }] },
+] };
+
 test('operators map onto Prisma conditions', () => {
   const p = parseSearchQuery('from:alice to:Bob@X.test cc:c@x.test subject:Report has:attachment is:unread is:flagged report', NOW);
   assert.equal(p.freeText, 'report');
@@ -46,15 +54,15 @@ test('operators map onto Prisma conditions', () => {
     { toAddrs: { hasSome: ['Bob@X.test', 'bob@x.test'] } },
     { ccAddrs: { hasSome: ['c@x.test'] } },
     { subject: ci('Report') },
-    { attachments: { some: {} } },
+    WITH_ATTACHMENT,
     { NOT: { flags: { has: '\\Seen' } } },
     { flags: { has: '\\Flagged' } },
   ]);
   assert.deepEqual(buildSearchConditions(parseSearchQuery('hasattachment:yes is:read', NOW)), [
-    { attachments: { some: {} } }, { flags: { has: '\\Seen' } },
+    WITH_ATTACHMENT, { flags: { has: '\\Seen' } },
   ]);
   assert.deepEqual(buildSearchConditions(parseSearchQuery('hasattachment:no is:starred', NOW)), [
-    { attachments: { none: {} } }, { flags: { has: '\\Flagged' } },
+    { NOT: WITH_ATTACHMENT }, { flags: { has: '\\Flagged' } },
   ]);
 });
 

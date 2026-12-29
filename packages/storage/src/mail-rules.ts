@@ -1,6 +1,7 @@
 import { prisma } from './prisma/index.js';
 import { moveMessages, touchMessages } from './message-store.js';
 import type { ParsedMessage } from './mime/index.js';
+import { hasAttachment } from './smime-content.js';
 import { deliveredImportance } from './importance.js';
 import { isRecoverableItemsName } from './recoverable-items.js';
 import { createLogger } from '@coremail/core';
@@ -105,7 +106,7 @@ function getFieldValue(field: RuleField, parsed: ParsedMessage, userEmail: strin
     case 'recipient': return [...parsed.toAddrs, ...parsed.ccAddrs, ...parsed.bccAddrs].join(', ').toLowerCase();
     case 'subject':   return (parsed.subject ?? '').toLowerCase();
     case 'body':      return ((parsed.bodyText ?? '') + ' ' + (parsed.bodyHtml ?? '')).toLowerCase();
-    case 'hasAttachment': return parsed.attachments.length > 0;
+    case 'hasAttachment': return hasAttachment(parsed);
     case 'size':      return parsed.size;
     case 'importance': return parsed.importance ?? 'normal';
     case 'sentOnlyToMe': {

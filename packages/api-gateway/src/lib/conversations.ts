@@ -16,6 +16,7 @@
  * (totalCount still counts them all).
  */
 import { prisma } from '@coremail/storage';
+import { withShownAttachments } from './shown-attachments.js';
 
 type Row = Record<string, unknown>;
 type FindMany = (args: unknown) => Promise<Row[]>;
@@ -44,6 +45,11 @@ export function folderRole(f: { name: string; parentId: string | null }): string
 /** MessageSummary.threadId: a row without a thread is its own thread. */
 export function withThreadId<T extends { id: string; threadId?: string | null }>(m: T): T & { threadId: string } {
   return { ...m, threadId: m.threadId ?? m.id };
+}
+
+/** A list row (selected with smimeMeta and ATTACHMENT_SELECT) as answered. */
+export function summaryOf<T extends { id: string; threadId?: string | null; attachments?: readonly object[]; smimeMeta?: string | null }>(m: T): Omit<T, 'smimeMeta'> & { threadId: string } {
+  return { ...withShownAttachments(m), threadId: m.threadId ?? m.id };
 }
 
 /** Prisma condition: rows whose COALESCE(threadId, id) is one of `tids`. */
@@ -139,7 +145,7 @@ export async function listConversations(o: ConversationListOptions): Promise<{ c
     findMessages({ where: { id: { in: page.map((r) => r.id) } }, select: o.select }),
     findMessages({
       where: { folderId: o.folderId, deletedAt: null, AND: [snooze, { OR: inThreads(tids) }] },
-      select: { id: true, threadId: true, flags: true, attachments: { select: { id: true } } },
+      select: { id: true, threadId: true, flags: true, smimeMeta: true, attachments: { select: { sha256: true } } },
     }),
     // one capped query per thread of the page (a cap over all of them would let one big thread crowd out the rest)
     Promise.all(tids.map(async (tid) => {
@@ -155,7 +161,7 @@ export async function listConversations(o: ConversationListOptions): Promise<{ c
     s.count++;
     if (!flags.includes('\\Seen')) s.unread++;
     s.flagged ||= flags.includes('\\Flagged');
-    s.hasAttachments ||= ((m['attachments'] as unknown[] | undefined) ?? []).length > 0;
+    s.hasAttachments ||= attachmentsOf(m).length > 0;
     here.set(tidOf(m), s);
   }
   const across = new Map<string, { totalCount: number; participants: string[] }>();
@@ -167,7 +173,7 @@ export async function listConversations(o: ConversationListOptions): Promise<{ c
     }
     across.set(tid, { totalCount, participants });
   }
-  const byId = new Map(latest.map((m) => [m['id'] as string, m]));
+  const byId = new Map(latest.map((m) => [m['id'] as string, withShownAttachments(m)]));
   const conversations = page.flatMap(({ tid, id }) => {
     const row = byId.get(id);
     if (!row) return []; // expunged between the two statements
@@ -181,9 +187,11 @@ export async function listConversations(o: ConversationListOptions): Promise<{ c
   return { conversations, total };
 }
 
+const attachmentsOf = (m: Row): readonly object[] => withShownAttachments(m as { attachments?: readonly object[]; smimeMeta?: string | null }).attachments ?? [];
+
 /** Trash / Junk: one conversation per row, its threadId as stored (null → own id), figures of the row alone. */
 function flatConversations(page: Array<{ id: string }>, rows: Row[]): Row[] {
-  const byId = new Map(rows.map((m) => [m['id'] as string, m]));
+  const byId = new Map(rows.map((m) => [m['id'] as string, withShownAttachments(m)]));
   return page.flatMap(({ id }) => {
     const row = byId.get(id);
     if (!row) return []; // expunged between the two statements
@@ -192,7 +200,7 @@ function flatConversations(page: Array<{ id: string }>, rows: Row[]): Row[] {
     return [{
       threadId: tidOf(row), latest: { ...row, threadId: tidOf(row) }, count: 1, totalCount: 1,
       unread: flags.includes('\\Seen') ? 0 : 1, participants: from ? [from] : [],
-      hasAttachments: ((row['attachments'] as unknown[] | undefined) ?? []).length > 0, flagged: flags.includes('\\Flagged'),
+      hasAttachments: attachmentsOf(row).length > 0, flagged: flags.includes('\\Flagged'),
     }];
   });
 }
@@ -217,7 +225,7 @@ export async function loadThread(mailboxId: string, threadId: string, select: Ro
   const byId = new Map(folders.map((f) => [f.id, f]));
   return [...rows].sort(byDate).flatMap((m) => {
     const f = byId.get(m['folderId'] as string);
-    return f ? [{ ...m, threadId: threadId, folderName: f.displayName || f.name, folderRole: folderRole(f) }] : [];
+    return f ? [{ ...withShownAttachments(m), threadId: threadId, folderName: f.displayName || f.name, folderRole: folderRole(f) }] : [];
   });
 }
 

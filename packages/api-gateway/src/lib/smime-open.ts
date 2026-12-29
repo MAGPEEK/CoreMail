@@ -8,7 +8,7 @@
  */
 import { createLogger, FixedWindowCounter } from '@coremail/core';
 import {
-  prisma, checkSmime, cmsKind, decryptionKey, downloadBuffer, isSmimeSignaturePart, maxOutgoingMessageBytes, openEnveloped,
+  prisma, checkSmime, cmsKind, decryptionKey, downloadBuffer, maxOutgoingMessageBytes, openEnveloped,
   ownerOfMailbox, parseRawMessage, recipientIds, replaceEntity, smimeEntity, SmimeKeyUnreadableError, unwrapSigned,
   type ParsedAttachment, type ParsedMessage, type SmimeVerdict,
 } from '@coremail/storage';
@@ -121,7 +121,7 @@ async function open(msg: Source, maxBytes: number): Promise<OpenResult | null> {
   } else if (!encrypted) {
     return null;
   }
-  const files = parsed.attachments.filter((a) => !isSmimeSignaturePart(a));
+  const files = parsed.attachments.filter((a) => a.sha256 !== verdict.signaturePart);
   return { ok: true, message, signed, parsed, verdict, scan: files.length ? await scanAttachments(files) : 'not-scanned' };
 }
 

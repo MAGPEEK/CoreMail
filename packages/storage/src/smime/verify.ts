@@ -43,7 +43,7 @@ import { emailTrustAnchors } from './trust-anchors.js';
 const log = createLogger('storage:smime');
 
 /** Version of the rules and trust anchors a verdict was made with. Raise it when either changes: older verdicts are made again. */
-export const SMIME_VERDICT_VERSION = 4;
+export const SMIME_VERDICT_VERSION = 5;
 
 export type SmimeStatus = 'trusted' | 'valid-untrusted' | 'invalid';
 export type SmimeReason = SignerReason | 'revoked' | 'address-mismatch' | 'altered' | 'unsupported';
@@ -56,6 +56,8 @@ export interface SmimeVerdict {
   signed: boolean;
   status: SmimeStatus | null;
   reason: SmimeReason | null;
+  /** multipart/signed: sha256 of the attachment that is the signature; the webmail does not list it. */
+  signaturePart?: string;
   /** Address of the certificate; only with a correct signature. */
   signerEmail?: string;
   /** Only with 'trusted': the name of the mailbox for a certificate of this server, else the name in the certificate. */
@@ -135,8 +137,9 @@ export async function verifyIncomingSmime(rawMessage: Buffer, opts: SmimeCheckOp
 export async function checkSmime(rawMessage: Buffer, opts: SmimeCheckOptions = {}): Promise<SmimeCheck> {
   const at = opts.now ?? new Date();
   const verdict = (v: Partial<SmimeVerdict>): SmimeCheck => ({ verdict: { v: SMIME_VERDICT_VERSION, encrypted: false, signed: false, status: null, reason: null, ...v } });
-  const checked = (v: Partial<SmimeVerdict>): SmimeCheck => verdict({ signed: true, checkedAt: at.toISOString(), ...v });
-  const skipped = (): SmimeCheck => verdict({ signed: true, skippedAt: at.toISOString() });
+  let part: Pick<SmimeVerdict, 'signaturePart'> = {};
+  const checked = (v: Partial<SmimeVerdict>): SmimeCheck => verdict({ signed: true, checkedAt: at.toISOString(), ...part, ...v });
+  const skipped = (): SmimeCheck => verdict({ signed: true, skippedAt: at.toISOString(), ...part });
   const unsupported = (detail: string): SmimeCheck => checked({ status: 'invalid', reason: 'unsupported', detail });
   let signedRoot = false;
   try {
@@ -174,6 +177,7 @@ export async function checkSmime(rawMessage: Buffer, opts: SmimeCheckOptions = {
       const signaturePart = parsed.attachments.at(-1);
       if (!protocol && !(signaturePart && isSmimeSignaturePart(signaturePart))) return verdict({});
       signedRoot = true;
+      if (parsed.signaturePart) part = { signaturePart: parsed.signaturePart };
       if (opts.verify === false) return skipped();
 
       if (contentTypes.length > 1) return unsupported('several Content-Type fields');

@@ -87,7 +87,7 @@ test('encrypted: the queue, the Sent copy and the store hold only what leaves th
     assert.ok(String(m['bodyHtml']).includes(SECRET), user);
     assert.deepEqual([m.smime['decrypted'], m.smime['status'], m.smime['signerEmail'], m.smime['fromMatches']], [true, 'trusted', 'alice@x.test', true]);
     assert.equal((m.smime['cert'] as Row)['state'], 'organisation');
-    assert.deepEqual(m.attachments.map((a) => a['filename']), ['image1.png', 'geheim.txt', 'smime.p7s']);
+    assert.deepEqual(m.attachments.map((a) => a['filename']), ['image1.png', 'geheim.txt'], 'the signature inside is not listed');
     assert.ok(String(m['bodyHtml']).includes(`src="data:image/png;base64,${PNG}"`));
     const part = await call(user, 'GET', `/mail/messages/${String(id)}/smime-parts/1`);
     assert.equal(part.body.toString(), `file ${SECRET}`);
@@ -102,6 +102,8 @@ test('signed with Bcc: hidden from the recipients, kept for the sender', async (
   assert.ok(!/bcc|carol/i.test(leaving().toString('latin1')));
   const [sent] = live('alice-Sent');
   assert.deepEqual(sent!['bccAddrs'], ['carol@ext.test']);
+  assert.deepEqual((await read('alice', sent!['id'])).attachments, [], 'the signature is not listed');
+  assert.ok(db.attachments.some((a) => a['messageId'] === sent!['id'] && a['filename'] === 'smime.p7s'), 'its row stays, for the other protocols');
   for (const raw of [leaving(), rawOf(sent!)]) assert.equal((await s.checkSmime(raw)).verdict.status, 'trusted');
   assert.equal(((await read('bob', (await deliver('bob'))['id'])).smime)['status'], 'trusted');
 });

@@ -20,6 +20,7 @@
 
 import { prisma } from './prisma/index.js';
 import type { ParsedMessage } from './mime/index.js';
+import { hasAttachment } from './smime-content.js';
 import { createLogger } from '@coremail/core';
 import {
   matchRulePattern, createRulePatternBudget, evaluateRulePattern, withRuleBudget, ruleMessageStepBudget, type RulePatternBudget,
@@ -75,7 +76,7 @@ function getFieldValue(field: TransportField, parsed: ParsedMessage, ctx: Transp
     case 'cc':            return parsed.ccAddrs.join(', ').toLowerCase();
     case 'subject':       return (parsed.subject ?? '').toLowerCase();
     case 'body':          return ((parsed.bodyText ?? '') + ' ' + (parsed.bodyHtml ?? '')).toLowerCase();
-    case 'hasAttachment': return parsed.attachments.length > 0;
+    case 'hasAttachment': return hasAttachment(parsed);
     case 'size':          return parsed.size;
     case 'spamScore':     return ctx.spamScore ?? 0;
   }

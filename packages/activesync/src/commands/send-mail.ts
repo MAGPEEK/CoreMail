@@ -3,7 +3,7 @@ import { prisma } from '@coremail/storage/prisma';
 import {
   listAllowedSenderAddresses, createMessageInThread, threadForNewMessage, modifyFlags, loadRawMessage, parseRawMessage, storeRawMessage,
   truncateBodyColumn, uploadBuffer, attachmentKey, checkSendQuota, maxOutgoingMessageBytes, deferMailboxChanges,
-  checkSubmissionLimits, afterForeignSend, consumeSendRate, recordMailFlow, newTraceId, rawHeaderFacts,
+  checkSubmissionLimits, afterForeignSend, consumeSendRate, recordMailFlow, newTraceId, rawHeaderFacts, importedSmimeMeta,
   type RawSourceMessage, type SendLimitVerdict, type SendRateDecision,
 } from '@coremail/storage';
 import { createLogger, getRedisClient } from '@coremail/core';
@@ -412,6 +412,7 @@ async function storeSentCopy(userId: string, plan: EasSubmissionPlan): Promise<v
     bodyHtml: truncateBodyColumn(parsed.bodyHtml),
     rawSize: plan.raw.length,
     storagePath,
+    ...importedSmimeMeta(parsed),
   }, thread));
   for (const [index, att] of parsed.attachments.entries()) {
     const key = attachmentKey(msg.id, `${index}-${att.sha256.slice(0, 16)}`);

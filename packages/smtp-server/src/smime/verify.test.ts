@@ -306,7 +306,8 @@ test('only the root of the message counts', async () => {
       '--b', 'Content-Type: text/plain', '', 'hi', '--b', 'Content-Type: application/pgp-signature', '', 'x', '--b--', ''].join('\r\n'));
     assert.deepEqual(await verifyIncomingSmime(pgp), none, 'OpenPGP');
   }
-  const off = await verifyIncomingSmime(signedMail(sign()), { verify: false, now: days(-3) });
+  const { signaturePart, ...off } = await verifyIncomingSmime(signedMail(sign()), { verify: false, now: days(-3) });
+  assert.match(signaturePart ?? '', /^[0-9a-f]{64}$/, 'known without a check');
   assert.deepEqual({ ...off, skippedAt: off.skippedAt?.slice(0, 10) }, { ...none, signed: true, skippedAt: days(-3).toISOString().slice(0, 10) }, 'check switched off');
 });
 

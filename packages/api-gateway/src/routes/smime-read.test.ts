@@ -91,7 +91,7 @@ test('detail: the decrypted text and attachments, nothing external, not cached, 
     assert.equal(m['externalImages'], 'never');
     assert.equal(m['subject'], 'outside');
     assert.deepEqual(m.attachments.map((a) => [a['id'], a['filename'], a['contentId'], a['inline'], Object.keys(a).length]),
-      [['smime:0', 'i.png', '<i1>', true, 6], ['smime:1', 'run.exe', null, false, 6], ['smime:2', 'smime.p7s', null, false, 6]]);
+      [['smime:0', 'i.png', '<i1>', true, 6], ['smime:1', 'run.exe', null, false, 6]], 'not the signature inside');
     const fingerprint = s.certificateFingerprint(outsider.certDer);
     assert.deepEqual({ ...m.smime, checkedAt: '' }, {
       encrypted: true, decrypted: true, decryptError: null, signed: true, status: 'valid-untrusted', reason: 'untrusted-issuer',

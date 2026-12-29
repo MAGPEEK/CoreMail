@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import { extractReferences } from '../references.js';
 import { receiptAddressOfRaw } from '../mdn.js';
 import { importanceOfRaw, storedImportance } from '../importance.js';
+import { signaturePartOf } from '../smime-content.js';
 import { sensitivityOfRaw, storedSensitivity, type Sensitivity } from '../sensitivity.js';
 
 export interface ParsedMessage {
@@ -27,6 +28,8 @@ export interface ParsedMessage {
   bodyText: string;
   bodyHtml: string;
   attachments: ParsedAttachment[];
+  /** sha256 of the attachment that is the signature of an S/MIME multipart/signed message. */
+  signaturePart?: string;
   size: number;
 }
 
@@ -108,6 +111,8 @@ export async function parseRawMessage(rawBuffer: Buffer): Promise<ParsedMessage>
     },
   );
 
+  const signaturePart = signaturePartOf(capped, attachments);
+
   return {
     subject: parsed.subject ?? '',
     fromAddr,
@@ -126,6 +131,7 @@ export async function parseRawMessage(rawBuffer: Buffer): Promise<ParsedMessage>
     bodyText: parsed.text ?? '',
     bodyHtml: parsed.html !== false ? (parsed.html ?? '') : '',
     attachments,
+    ...(signaturePart ? { signaturePart } : {}),
     size: rawBuffer.length,
   };
 }

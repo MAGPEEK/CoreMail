@@ -24,6 +24,7 @@ import { parsePaging } from './mail.js';
 import { MAX_SIGNATURE_HTML, saveLegacySignature } from '../lib/signatures.js';
 import { clientMailHost, clientWebHost, mailboxDomain } from '../lib/client-mail-hosts.js';
 import { withSmimeInfo } from '../lib/smime-info.js';
+import { ATTACHMENT_SELECT } from '../lib/shown-attachments.js';
 
 export const userRouter: RouterType = Router();
 const log = createLogger('api:user');
@@ -937,7 +938,7 @@ userRouter.get('/shared-mailboxes/:id/messages/:messageId', async (req: Request,
     include: {
       folder:      { select: { id: true, name: true, displayName: true } },
       // contentId + inline: the shared reader resolves cid: images like the own reader
-      attachments: { select: { id: true, filename: true, mimeType: true, size: true, contentId: true, inline: true } },
+      attachments: { select: ATTACHMENT_SELECT },
     },
   });
   if (!message) { res.status(404).json({ error: 'Nachricht nicht gefunden' }); return; }

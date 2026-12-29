@@ -2466,7 +2466,7 @@ describe('state checks, flags, APPEND date and HEADER search', () => {
     const stored = db.messages.find((m) => m.subject === 'dated');
     assert.equal(stored?.createdAt.toISOString(), '2026-02-03T09:20:30.000Z');
     const mark = (subject: string) => (db.messages.find((m) => m.subject === subject) as { smimeMeta?: string } | undefined)?.smimeMeta;
-    assert.deepEqual([mark('dated'), mark('undated')], ['server clock', undefined], 'S/MIME is not judged at the client\'s date');
+    assert.deepEqual([mark('dated'), mark('undated')], ['server clock', 'server clock'], 'S/MIME is not judged at the client\'s date');
     assert.equal(bad.status, 'BAD');
   });
 

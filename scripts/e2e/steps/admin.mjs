@@ -121,7 +121,7 @@ export async function run(state) {
       return r.ids?.length ? r : null;
     }, { timeout: 40000, what: 'auto-reply at A' });
     await sleep(8000);
-    const all = await findSubject(A, passA, 'Auto:');
+    const all = await findSubject(A, passA, 'Automatische Antwort:');
     const hdr = got.raw.split('\r\n\r\n')[0];
     assert(/^Auto-Submitted: auto-replied/im.test(hdr), 'Auto-Submitted header missing');
     assert(/internal e2e/.test(got.raw), 'internal OOF text not used');

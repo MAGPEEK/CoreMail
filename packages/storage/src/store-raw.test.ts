@@ -93,14 +93,15 @@ test('10.9.3: a failing attachment upload after the row is committed does not fa
   }
 });
 
-test('S/MIME mail with a given arrival time carries the server clock for the check of its certificate', async () => {
+test('S/MIME mail carries the server clock for the check of its certificate, never the given arrival time', async () => {
   for (const type of ['application/pkcs7-mime; name="smime.p7m"', 'multipart/signed; boundary="b"']) {
     const raw = Buffer.from(`From: a@x.test\r\nMIME-Version: 1.0\r\nContent-Type: ${type}\r\n\r\n--b\r\n\r\nx\r\n--b\r\nContent-Type: application/pkcs7-signature; name="smime.p7s"\r\n\r\nx\r\n--b--\r\n`);
-    const store = (createdAt?: Date) => storeRawInFolder({ mailboxId: 'mb1', folderId: 'sent', raw, flags: [], ...(createdAt ? { createdAt } : {}) });
-    const { skippedAt, ...rest } = JSON.parse(String((await store(new Date('2020-01-01'))).smimeMeta)) as Record<string, unknown>;
-    assert.ok(Date.now() - Date.parse(String(skippedAt)) < 60_000, type);
-    assert.deepEqual(rest, {}, 'no verdict');
-    assert.equal((await store()).smimeMeta ?? null, null, 'its createdAt is the server clock');
+    for (const given of [{ createdAt: new Date('2020-01-01') }, {}]) {
+      const msg = await storeRawInFolder({ mailboxId: 'mb1', folderId: 'sent', raw, flags: [], ...given });
+      const { skippedAt, ...rest } = JSON.parse(String(msg.smimeMeta)) as Record<string, unknown>;
+      assert.ok(Date.now() - Date.parse(String(skippedAt)) < 60_000, type);
+      assert.deepEqual(rest, {}, 'no verdict');
+    }
   }
 });
 

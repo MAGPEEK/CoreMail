@@ -546,7 +546,8 @@ export async function handleAppend(
       flags,
       messageId: parsed.messageId,
       // RFC 9051 §6.3.12: the date-time argument sets the internal date.
-      ...(internalDate ? { createdAt: internalDate, ...importedSmimeMeta(parsed) } : {}),
+      ...(internalDate ? { createdAt: internalDate } : {}),
+      ...importedSmimeMeta(parsed),
       ...creatorOf(session, folder.target),
   }, thread));
   const newUid = created.uid;

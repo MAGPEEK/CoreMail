@@ -220,6 +220,36 @@ test('folder permissions only: thread and conversation figures never show folder
   assert.ok(messages.every((m) => !(m['flags'] as string[]).includes('\\Seen')));
 });
 
+test('12.8: the signature of a signed message is no attachment in list, conversation, thread, search and detail; nothing internal is answered', async () => {
+  const file = (id: string, filename: string): Row => ({ id, filename, mimeType: 'application/pkcs7-signature', size: 1, contentId: null, inline: false, sha256: `sha-${id}` });
+  const signed = { smimeMeta: JSON.stringify({ skippedAt: new Date(), signaturePart: 'sha-sig' }) };
+  for (const [folder, base] of [['f-alice-inbox', OWN], ['f-sm1-inbox', S('sm1')], ['f-sm1-trash', S('sm1')]] as const) {
+    if (folder === 'f-sm1-trash' && !messages.some((m) => m['folderId'] === folder)) addFolder(folder, 'mb-sm1', 'Trash');
+    addMessage('p1', folder, { ...signed, threadId: 'p1', attachments: [file('sig', 'smime.p7s')] });
+    addMessage('p2', folder, { ...signed, threadId: 'p2', attachments: [file('own', 'smime.p7s'), file('sig', 'smime.p7s')] });
+    addMessage('p3', folder, { threadId: 'p3', attachments: [file('sig', 'smime.p7s')] }); // ordinary mail
+    const want: Record<string, string[]> = { p1: [], p2: ['own'], p3: ['sig'] };
+    const t = tok('alice');
+    const seen = (rows: Row[], what: string) => {
+      const mine = rows.filter((m) => String(m['id']) in want);
+      for (const m of mine) {
+        assert.deepEqual((m['attachments'] as Row[]).map((a) => a['id']), want[String(m['id'])], `${base} ${what} ${String(m['id'])}`);
+        assert.ok(!('smimeMeta' in m) && !(m['attachments'] as Row[]).some((a) => 'sha256' in a), what);
+      }
+      return mine.length;
+    };
+    assert.equal(seen((await call('GET', `${base}/folders/${folder}/messages`, t)).json['messages'] as Row[], 'list'), 3);
+    const conversations = (await call('GET', `${base}/folders/${folder}/messages?view=conversations`, t)).json['conversations'] as Row[];
+    assert.equal(seen(conversations.map((c) => c['latest'] as Row), 'conversations'), 3);
+    for (const c of conversations.filter((x) => String(x['threadId']) in want)) assert.equal(c['hasAttachments'], c['threadId'] !== 'p1', `${base} ${String(c['threadId'])}`);
+    for (const id of Object.keys(want)) {
+      if (folder !== 'f-sm1-trash') assert.equal(seen((await call('GET', `${base}/threads/${id}`, t)).json['messages'] as Row[], 'thread'), 1);
+      assert.equal(seen([(await call('GET', `${base}/messages/${id}?markRead=false`, t)).json], 'detail'), 1);
+    }
+    for (const id of Object.keys(want)) messages.splice(messages.findIndex((m) => m['id'] === id), 1);
+  }
+});
+
 test('page SQL: sort column and direction only from the fixed map; snooze clause only for INBOX', () => {
   const hostile = conversationPageSql({ sort: 'date"; DROP TABLE messages; --', dir: 'sideways' }, false);
   assert.ok(hostile.includes('ORDER BY p.pinned DESC NULLS LAST, l."date" DESC, l."id" ASC'));

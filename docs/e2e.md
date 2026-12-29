@@ -98,7 +98,13 @@ node scripts/e2e/run.mjs imap pop3       # single steps (state is kept in state.
 node --test scripts/e2e/repo-hygiene.test.mjs   # static regression checks (no stack needed)
 ```
 
-Steps: `setup users smtp imap pop3 jmap dav dav-tasks contacts eas eas-body eas-commands eas-legacy eas-pim rest webmail conversations mailbox-mgmt smime smime-keys folder-permissions admin tls tls-multi legacy-clients backup branding profile-photo mfa live protocols policies scopes mapi passkeys lockout attack restart storage schema-upgrade`.
+Steps: `setup users smtp imap pop3 jmap dav calendar dav-tasks contacts eas eas-body eas-commands eas-legacy eas-pim rest webmail conversations mailbox-mgmt smime smime-keys folder-permissions admin tls tls-multi legacy-clients backup branding profile-photo mfa live protocols policies scopes mapi passkeys lockout attack restart storage schema-upgrade`.
+The optional step `mail-ca` (12.8.0) creates a mail CA and waits for every certificate; the steps named after it send
+internal mail signed, as a server with a mail CA does. `smime-keys` deletes the CA, so name it twice:
+`node scripts/e2e/run.mjs setup users mail-ca smtp … smime smime-keys mail-ca folder-permissions …`.
+`calendar` (12.8.0): A invites B and a guest outside. B answers in the calendar (A sees it; 409 for the organizer, 404
+for anybody else); show-as, privacy and categories cause no mail; categories go to CalDAV and back; the `.ics` copy names
+no attendee; when A deletes the meeting, B's event goes and the mail stays. See [calendar.md](calendar.md).
 `attack` (10.6): a fresh account is locked by 11 wrong IMAPS logins (the 11th is refused as locked, the correct
 password too); `GET /api/v1/admin/security/protection/locks` lists the account lock (protocol `imap`, remaining
 time, 10 failures), the attack summary counts IMAP events and an `AUTH_LOCKOUT` event names the account; the
@@ -173,9 +179,12 @@ disclaimer; an ordinary mail has `smime: null`. A real push is not sent: the pus
 address.
 `smime-keys` (12.8.0): the certificates of the server, signing, encrypting and opening; rows 1–19 of
 [plans/smime-security.md](plans/smime-security.md) section 10 ([smime.md](smime.md)). The step creates the mail CA, users, a
-shared mailbox and a domain and removes them at the end. People outside are openssl in the app container; mail to
+shared mailboxes and a domain and removes them at the end. People outside are openssl in the app container; mail to
 them is read from the SMTP sink. Covered: roles and scope, automatic certificates, mail inside the organisation
-(trusted, no plaintext over IMAP, in the database or in the search), a shared mailbox, the exchange with outside by signed
+(trusted, no plaintext over IMAP, in the database or in the search), a shared mailbox, the signature that is no
+attachment in the webmail (a file named `smime.p7s` is one), a deactivated mailbox (revoked, on the list, a new certificate after
+the reactivation), a hidden shared mailbox (found by its member only), two scheduled mails of more than 96 KB that
+wait in the object store over a restart, the exchange with outside by signed
 mail and by `.cer` file, every 409 of the send route (nothing sent or stored), `.p12` export and import, renewal (the
 stored end date is moved, not the clock), revocation with the published list checked by `openssl crl` / `verify
 -crl_check`, hostile mail (5,000 recipients included), a virus in an encrypted attachment, logs and a full dump without plaintext or open keys. The last part

@@ -82,7 +82,8 @@ import {
   MAX_QUERY_LENGTH, type FolderRef,
 } from '../lib/search-query.js';
 import { MESSAGE_SUMMARY_SELECT, attachmentPolicyDeps, SYSTEM_FOLDER_NAMES, ThreadActionSchema, parsePaging, suggestRateLimiter, rejectRecoverableTarget, toggleFlag } from './mail.js';
-import { isHiddenThreadFolder, listConversations, loadThread, threadIdsInFolder, withThreadId } from '../lib/conversations.js';
+import { isHiddenThreadFolder, listConversations, loadThread, summaryOf, threadIdsInFolder } from '../lib/conversations.js';
+import { ATTACHMENT_SELECT } from '../lib/shown-attachments.js';
 import { EMPTY_SUGGESTIONS, loadSuggestions, normalizeSuggestQuery, type SuggestDb } from '../lib/search-suggest.js';
 import { isWebmailFeatureEnabled } from '@coremail/storage';
 import { listedFolders } from '../lib/client-hidden-folders.js';
@@ -484,7 +485,7 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
       }),
       prisma.message.count({ where }),
     ]);
-    res.json({ messages: messages.map((m) => ({ ...withThreadId(m), categories: [] })), total, limit, offset });
+    res.json({ messages: messages.map((m) => ({ ...summaryOf(m), categories: [] })), total, limit, offset });
   });
 
   r.get('/search', auth, async (req: Request, res: Response) => {
@@ -518,7 +519,7 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       prisma.message.count({ where: where as any }),
     ]);
-    res.json({ messages: messages.map((m) => ({ ...withThreadId(m), categories: [] })), total, limit, offset, chips });
+    res.json({ messages: messages.map((m) => ({ ...summaryOf(m), categories: [] })), total, limit, offset, chips });
   });
 
   // 10.2: suggestions while typing (lib/search-suggest.ts) — exactly the folders
@@ -545,7 +546,7 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
     const msg = await messageIn(f, await prisma.message.findFirst({
       where: { id: messageId, deletedAt: null, folder: { mailboxId: f.entry.mailboxId } },
       // contentId + inline: the reader resolves cid: images; no internal storage keys
-      include: { attachments: { select: { id: true, filename: true, mimeType: true, size: true, contentId: true, inline: true } } },
+      include: { attachments: { select: ATTACHMENT_SELECT } },
     }), res);
     if (!msg) return;
     // Opening marks the mail read for everyone with access — only with the edit

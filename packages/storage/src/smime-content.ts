@@ -6,6 +6,8 @@
  * for mail stored without a verdict (api-gateway lib/smime-info.ts). Pure.
  */
 
+import { paramValue, parseMimeTree } from './mime/tree.js';
+
 export type CmsKind = 'signed' | 'enveloped';
 
 /** Bytes of a CMS object that {@link cmsKind} needs. */
@@ -33,6 +35,26 @@ export function isSmimeSignaturePart(a: { mimeType: string; filename: string }):
 }
 
 /**
+ * sha256 of the signature of an S/MIME multipart/signed message (its second and last part), else undefined.
+ * Only this part is no attachment of the message: a file that is merely named smime.p7s is one.
+ */
+export function signaturePartOf(raw: Buffer, attachments: ReadonlyArray<{ mimeType: string; filename: string; sha256: string; buffer: Buffer }>): string | undefined {
+  const last = attachments.at(-1);
+  if (!last || !isSmimeSignaturePart(last) || cmsKind(last.buffer) !== 'signed') return undefined;
+  const { type, subtype, params, children } = parseMimeTree(raw);
+  const second = children[1];
+  if (type !== 'multipart' || subtype !== 'signed' || !second || children.length !== 2) return undefined;
+  if (!/^(application\/(x-)?pkcs7-signature)?$/i.test(paramValue(params, 'protocol') ?? '')) return undefined; // OpenPGP
+  const filename = (second.disposition && paramValue(second.disposition.params, 'filename')) ?? paramValue(second.params, 'name') ?? '';
+  return isSmimeSignaturePart({ mimeType: `${second.type}/${second.subtype}`, filename }) ? last.sha256 : undefined;
+}
+
+/** Has the message an attachment besides its signature? For the rules. */
+export function hasAttachment(m: { attachments: ReadonlyArray<{ sha256: string }>; signaturePart?: string }): boolean {
+  return m.attachments.some((a) => a.sha256 !== m.signaturePart);
+}
+
+/**
  * The pkcs7-mime part that is the whole content of a message, else null. A .p7m
  * file attached to a mail with text is an attachment, not an encrypted mail.
  */
@@ -46,10 +68,12 @@ export function smimeEntity<T extends { mimeType: string; filename: string }>(
 }
 
 /**
- * For a message stored with an arrival time that a client or an archive gives: the server's
- * clock, for the S/MIME check on the first read (it judges certificates at the arrival, and
- * a withdrawn one must not become good again by a date in the past).
+ * For a message stored without a check (Sent copy, import): the server's clock for the check on
+ * the first read (it judges certificates at the arrival, and a withdrawn one must not become good
+ * again by a date a client or an archive gives), and the signature part for the lists until then.
  */
-export function importedSmimeMeta(m: Parameters<typeof smimeEntity>[0]): { smimeMeta?: string } {
-  return smimeEntity(m) || m.attachments.some(isSmimeSignaturePart) ? { smimeMeta: JSON.stringify({ skippedAt: new Date() }) } : {};
+export function importedSmimeMeta(m: Parameters<typeof smimeEntity>[0] & { signaturePart?: string }): { smimeMeta?: string } {
+  const { signaturePart } = m;
+  return smimeEntity(m) || m.attachments.some(isSmimeSignaturePart)
+    ? { smimeMeta: JSON.stringify({ skippedAt: new Date(), ...(signaturePart ? { signaturePart } : {}) }) } : {};
 }

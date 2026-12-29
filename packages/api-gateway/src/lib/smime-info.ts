@@ -12,6 +12,7 @@ import {
 } from '@coremail/storage';
 import { canonicalAddress } from '@coremail/storage/idn';
 import { openForReader, READ_LIMIT_MS, within, type OpenResult } from './smime-open.js';
+import { shownAttachments, signaturePartIn } from './shown-attachments.js';
 import { peekStream } from './stream-peek.js';
 
 const log = createLogger('api:smime-info');
@@ -105,7 +106,7 @@ function uncheckedInfo(meta: Meta, attachments: SmimeSource['attachments'], cont
   // before 12.8.0 an OpenPGP signature was stored as an S/MIME one
   const pgp = !attachments.some(isSmimeSignaturePart) && attachments.some((a) => /^application\/pgp-signature$/i.test(a.mimeType));
   const encrypted = meta['encrypted'] === true || content === 'enveloped';
-  const signed = (meta['signed'] === true && !pgp) || content === 'signed';
+  const signed = (meta['signed'] === true && !pgp) || content === 'signed' || typeof meta['signaturePart'] === 'string';
   return encrypted || signed ? { ...open(encrypted), signed, ...NOT_SIGNED } : null;
 }
 
@@ -235,7 +236,7 @@ export async function withSmimeInfo<T extends SmimeSource>(msg: T, userId: strin
       ...detail,
       bodyText: truncateBodyColumn(parsed.bodyText),
       bodyHtml: truncateBodyColumn(parsed.bodyHtml),
-      attachments: attachmentsBlocked ? [] : parsed.attachments.map(({ filename, mimeType, size, contentId, inline }, i) => ({ id: `smime:${i}`, filename, mimeType, size, contentId: contentId ?? null, inline })),
+      attachments: attachmentsBlocked ? [] : shownAttachments(parsed.attachments.map(({ filename, mimeType, size, contentId, inline, sha256 }, i) => ({ id: `smime:${i}`, filename, mimeType, size, contentId: contentId ?? null, inline, sha256 })), verdict.signaturePart),
       smime: {
         ...currentInfo(meta)!, decrypted: verdict.encrypted || null, attachmentsBlocked,
         cert: await certOf(msg, meta, userId, async () => opened.signed),
@@ -246,11 +247,12 @@ export async function withSmimeInfo<T extends SmimeSource>(msg: T, userId: strin
     const entity = smimeEntity(msg)!;
     const head = parseMeta(msg.smimeMeta)['v'] === SMIME_VERDICT_VERSION ? null : await attachmentHead(entity.id);
     const info = smimeInfo(msg.smimeMeta, msg.attachments, head && cmsKind(head));
-    return { ...detail, smime: info && { ...info, decryptError: opened.reason } } as Detail<T>;
+    return { ...detail, attachments: shownAttachments(msg.attachments, null), smime: info && { ...info, decryptError: opened.reason } } as Detail<T>;
   }
   const { info, meta } = await storedInfo(msg);
   const cert = info && await certOf(msg, parseMeta(meta), userId, () => downloadBuffer(msg.storagePath!));
-  return { ...detail, smime: info && { ...info, cert: cert ?? null } } as Detail<T>;
+  const attachments = shownAttachments(msg.attachments, signaturePartIn(meta ?? msg.smimeMeta));
+  return { ...detail, attachments, smime: info && { ...info, cert: cert ?? null } } as Detail<T>;
 }
 
 /** Never fails a detail: without the certificate the reader sees the signature all the same. */

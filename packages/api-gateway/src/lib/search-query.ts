@@ -207,6 +207,20 @@ function addressVariants(value: string): string[] {
   return [...new Set([value, value.toLowerCase()])];
 }
 
+/**
+ * An attachment besides the signature of a signed message (lib/shown-attachments.ts). Never NULL in SQL, so it can be negated.
+ * shortcut: a signed mail whose only attachment is itself a signature file is not found, until the row can be compared by sha256.
+ */
+const WITH_ATTACHMENT = {
+  OR: [
+    { attachments: { some: { NOT: { OR: [
+      { mimeType: { in: ['application/pkcs7-signature', 'application/x-pkcs7-signature'], mode: 'insensitive' } },
+      { filename: { equals: 'smime.p7s', mode: 'insensitive' } },
+    ] } } } },
+    { attachments: { some: {} }, OR: [{ smimeMeta: null }, { NOT: { smimeMeta: { contains: '"signaturePart"' } } }] },
+  ],
+};
+
 /** Prisma where-fragment for one clause (without negation), or null for `in:`. */
 function clauseWhere(c: SearchClause): Record<string, unknown> | null {
   switch (c.kind) {
@@ -216,7 +230,7 @@ function clauseWhere(c: SearchClause): Record<string, unknown> | null {
     case 'to': return { toAddrs: { hasSome: addressVariants(c.value) } };
     case 'cc': return { ccAddrs: { hasSome: addressVariants(c.value) } };
     case 'subject': return { subject: ci(c.value) };
-    case 'attachment': return c.value ? { attachments: { some: {} } } : { attachments: { none: {} } };
+    case 'attachment': return c.value ? WITH_ATTACHMENT : { NOT: WITH_ATTACHMENT };
     case 'flag':
       switch (c.value) {
         case 'read': return { flags: { has: '\\Seen' } };

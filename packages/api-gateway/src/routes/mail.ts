@@ -37,7 +37,8 @@ import { emptyFolder } from '../lib/empty-folder.js';
 import { auditOwner } from '../lib/owner-audit.js';
 import { markReadRequested } from '../lib/mark-read.js';
 import { messageOrderBy } from '../lib/message-sort.js';
-import { isHiddenThreadFolder, listConversations, loadThread, threadIdsInFolder, withThreadId } from '../lib/conversations.js';
+import { isHiddenThreadFolder, listConversations, loadThread, summaryOf, threadIdsInFolder } from '../lib/conversations.js';
+import { ATTACHMENT_SELECT } from '../lib/shown-attachments.js';
 import {
   parseSearchQuery, buildSearchConditions, resolveFolderScope, searchChips, hasCriteria,
   MAX_QUERY_LENGTH, type FolderRef,
@@ -780,15 +781,17 @@ export const MESSAGE_SUMMARY_SELECT = {
   spamScore: true, scheduledAt: true, scheduledStatus: true, folderId: true,
   // 9.4: follow-up flag (list icon, due date, "Gekennzeichnete Elemente")
   flagStatus: true, flagStartAt: true, flagDueAt: true, flagReminderAt: true, flagCompletedAt: true,
-  // conversation view: null (not threaded yet) is answered as the row's own id (withThreadId)
+  // conversation view: null (not threaded yet) is answered as the row's own id (summaryOf)
   threadId: true,
-  attachments: { select: { id: true, filename: true, mimeType: true, size: true, contentId: true, inline: true } },
+  // not answered: the signature part of signed mail is not listed (lib/shown-attachments.ts)
+  smimeMeta: true,
+  attachments: { select: ATTACHMENT_SELECT },
   categories: { select: { category: { select: { id: true, name: true, color: true } } } },
 } as const;
 
 /** MessageSummary as answered: threadId never null, the categories relation flattened. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const summaryOut = (m: any) => ({ ...withThreadId(m), categories: m.categories?.map((c: any) => c.category) ?? [] });
+const summaryOut = (m: any) => ({ ...summaryOf(m), categories: m.categories?.map((c: any) => c.category) ?? [] });
 
 // GET /api/v1/mail/folders/:folderId/messages?limit=&offset=[&view=conversations]
 mailRouter.get('/folders/:folderId/messages', async (req: Request, res: Response) => {
@@ -839,7 +842,7 @@ mailRouter.get('/messages/:id', async (req: Request, res: Response) => {
   const msg = await prisma.message.findFirst({
     where: { id, deletedAt: null, folder: { mailbox: { userId: req.apiUser!.userId } } },
     // contentId + inline: the reader resolves cid: images; no internal storage keys
-    include: { attachments: { select: { id: true, filename: true, mimeType: true, size: true, contentId: true, inline: true } } },
+    include: { attachments: { select: ATTACHMENT_SELECT } },
   });
   if (!msg) { res.status(404).json({ error: 'Message not found' }); return; }
 
