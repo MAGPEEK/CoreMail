@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { settingsNavClass, settingsNavIconSize, SETTINGS_NAV, SETTINGS_ALIASES, resolveSettingsSection } from './settingsNav.ts';
+import { settingsNavClass, SETTINGS_NAV, SETTINGS_ALIASES, resolveSettingsSection } from './settingsNav.ts';
 import { readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +15,6 @@ test('a sub-entry is indented; active and inactive entries keep the same left bo
   assert.doesNotMatch(sub, /\bpx-4\b/);
   for (const active of [true, false]) for (const indent of [true, false]) assert.match(settingsNavClass({ active, indent }), /\bborder-l-2\b/);
   assert.match(settingsNavClass({ active: true, indent: true }), /\bborder-accent\b/);
-  assert.ok(settingsNavIconSize(true) < settingsNavIconSize(false));
 });
 
 test('"Gelöschte Elemente" sits right below "Speicher" aligned like the other entries, with its own short label', () => {

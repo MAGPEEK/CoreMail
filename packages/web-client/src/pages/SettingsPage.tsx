@@ -43,7 +43,7 @@ import { PasswordPromptDialog, type ReauthKind } from '../components/PasswordPro
 import { apiErrorFromBody, ApiError } from '../lib/errors.js';
 import { totpConfirmFailure } from '../lib/totpSetup.js';
 import {
-  settingsNavClass, settingsNavIconSize, SETTINGS_NAV, resolveSettingsSection, type SettingsSection,
+  settingsNavClass, SETTINGS_NAV, resolveSettingsSection, type SettingsSection,
 } from '../lib/settingsNav.js';
 import { queryView } from '../lib/queryView.js';
 import { useRegional } from '../store/preferences.js';
@@ -2488,7 +2488,8 @@ export function SettingsPage() {
               return (
                 <button key={id} type="button" onClick={() => setSection(id)} aria-current={shown === id ? 'page' : undefined}
                   className={settingsNavClass({ active: shown === id })}>
-                  <Icon size={settingsNavIconSize(false)} aria-hidden="true" />
+                  {/* same size as the folder icons (FolderItem) */}
+                  <Icon size={17} className="shrink-0" aria-hidden="true" />
                   {t(label as TranslationKey)}
                 </button>
               );

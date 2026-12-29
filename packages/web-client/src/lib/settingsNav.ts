@@ -19,9 +19,6 @@ export function settingsNavClass({ active, indent }: SettingsNavLook): string {
   return `w-full flex items-center gap-2.5 ${pad} py-2 text-sm transition-colors ${state}`;
 }
 
-/** Icon size: sub-entries get a slightly smaller icon. */
-export const settingsNavIconSize = (indent: boolean | undefined): number => (indent ? 12 : 14);
-
 // ── 10.12: the four groups of the Settings navigation ─────────────────────────
 
 /** Entries of the Settings navigation (one page each; some pages stack several former sections). */
