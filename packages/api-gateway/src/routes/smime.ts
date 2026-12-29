@@ -52,14 +52,14 @@ smimeRouter.post('/certificates', async (req: Request, res: Response) => {
     return;
   }
   // 10.10.6: the fingerprint becomes part of the storage path — hex only (no "../"); "AB:CD:…" is fine
-  const fingerprint = rawFingerprint.replace(/:/g, '');
-  if (!/^[0-9a-f]{40,128}$/i.test(fingerprint)) {
+  const fingerprint = rawFingerprint.replace(/:/g, '').toLowerCase();
+  if (!/^[0-9a-f]{40,128}$/.test(fingerprint)) {
     res.status(400).json({ error: 'Invalid certificate fingerprint' });
     return;
   }
 
   // Check for duplicate
-  const existing = await prisma.userCertificate.findUnique({ where: { userId_fingerprint: { userId: req.apiUser!.userId, fingerprint } } });
+  const existing = await prisma.userCertificate.findFirst({ where: { userId: req.apiUser!.userId, fingerprint: { equals: fingerprint, mode: 'insensitive' } } });
   if (existing) {
     res.status(409).json({ error: 'Certificate already imported' });
     return;

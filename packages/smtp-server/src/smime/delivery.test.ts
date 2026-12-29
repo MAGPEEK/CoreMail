@@ -108,7 +108,9 @@ test('an opaque signed mail is signed, not encrypted — also in a shared mailbo
     assert.deepEqual([meta!['encrypted'], meta!['signed'], meta!['status'], meta!['reason']], [false, true, null, 'unsupported'], rcpt);
   }
   settings = { verifyIncoming: false };
-  assert.deepEqual((await deliver(raw, 'bob@corp.test')).meta, { ...ENCRYPTED, encrypted: false, signed: true }, 'check switched off: still a signed mail');
+  const { skippedAt, ...off } = (await deliver(raw, 'bob@corp.test')).meta!;
+  assert.deepEqual(off, { ...ENCRYPTED, encrypted: false, signed: true }, 'check switched off: still a signed mail');
+  assert.ok(Date.now() - Date.parse(String(skippedAt)) < 60_000, 'marked for a later check');
   assert.equal((await deliver(raw, 'team@corp.test')).meta!['reason'], 'unsupported', 'a user setting does not reach the shared mailbox');
 });
 

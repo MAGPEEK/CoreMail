@@ -36,6 +36,7 @@ interface SmimeSource {
   storagePath?: string | null;
   rawSize?: number;
   createdAt?: Date;
+  fromAddr: string;
   bodyText: string;
   bodyHtml: string;
   attachments: ReadonlyArray<{ id: string; mimeType: string; filename: string }>;
@@ -47,6 +48,8 @@ const MAX_RECHECK_BYTES = 32 * 1024 * 1024;
 const MAX_RECHECKS = 2;
 /** The message opens without a verdict after this time (the check still finishes and is stored). */
 const RECHECK_WAIT_MS = 5000;
+/** A read of the original that hangs gives its place free after this time. */
+const READ_LIMIT_MS = 60_000;
 
 const NOT_SIGNED = { status: null, reason: null, signerEmail: null, signerName: null, fromMatches: null, checkedAt: null } as const;
 const VALID_REASONS = new Set<unknown>(['expired', 'not-yet-valid', 'weak', 'not-for-email', 'untrusted-issuer', 'address-mismatch'] satisfies SmimeReason[]);
@@ -97,6 +100,13 @@ export function smimeInfo(smimeMeta: string | null | undefined, attachments: Smi
   return meta['v'] === SMIME_VERDICT_VERSION ? currentInfo(meta) : uncheckedInfo(meta, attachments, content);
 }
 
+/** The result of `work`, or null when it takes longer. */
+async function within<T>(work: Promise<T>, ms: number): Promise<T | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ms); });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
 let running = 0;
 
 /**
@@ -117,10 +127,16 @@ async function recheck(msg: SmimeSource): Promise<string | null> {
         select: { mailbox: { select: { user: { select: { smimeSettings: { select: { verifyIncoming: true } } } } } } },
       });
       const verify = folder?.mailbox?.user?.smimeSettings?.verifyIncoming !== false;
+      const old = parseMeta(msg.smimeMeta);
+      if (!verify && old['v'] === SMIME_VERDICT_VERSION) return null; // still switched off
       // an older verdict knows the arrival time also for a copy, whose createdAt is the time of copying
-      const arrival = new Date(String(parseMeta(msg.smimeMeta)['checkedAt'] ?? ''));
+      const arrival = new Date(String(old['checkedAt'] ?? old['skippedAt'] ?? ''));
       const now = Number.isNaN(arrival.getTime()) ? createdAt : arrival;
-      const meta = JSON.stringify(await verifyIncomingSmime(await downloadBuffer(storagePath), { now, verify }));
+      const raw = await within(downloadBuffer(storagePath), READ_LIMIT_MS);
+      if (!raw) throw new Error('original not read in time');
+      const attachments = await prisma.attachment.findMany({ where: { messageId: msg.id }, select: { filename: true, mimeType: true, contentId: true, sha256: true } });
+      const stored = { fromAddr: msg.fromAddr, bodyText: msg.bodyText, bodyHtml: msg.bodyHtml, attachments };
+      const meta = JSON.stringify(await verifyIncomingSmime(raw, { now, verify, stored }));
       await prisma.message.updateMany({ where: { id: msg.id, smimeMeta: msg.smimeMeta ?? null }, data: { smimeMeta: meta } })
         .catch((err: unknown) => log.warn({ err, messageId: msg.id }, 'S/MIME verdict not stored'));
       return meta;
@@ -129,9 +145,7 @@ async function recheck(msg: SmimeSource): Promise<string | null> {
       return null;
     } finally { running--; }
   })();
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), RECHECK_WAIT_MS); });
-  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+  return within(work, RECHECK_WAIT_MS);
 }
 
 /** First bytes of a stored attachment; null when it is not readable. */
@@ -151,17 +165,20 @@ async function attachmentHead(id: string): Promise<Buffer | null> {
 /**
  * A message detail with `smime` in place of the stored `smimeMeta`. Mail that may
  * be S/MIME and has no verdict of the current version (delivered before 12.8.0,
- * sent or imported) is checked once, on its first read.
+ * sent or imported) is checked once, on its first read; mail that arrived while
+ * the owner had the check switched off, on the first read after it is on again.
  */
 export async function withSmimeInfo<T extends SmimeSource>(msg: T): Promise<Omit<T, 'smimeMeta'> & { smime: SmimeInfo | null }> {
   const { smimeMeta, ...detail } = msg;
   const { attachments } = msg;
   const entity = smimeEntity(msg);
-  if (parseMeta(smimeMeta)['v'] === SMIME_VERDICT_VERSION || !(smimeMeta || entity || attachments.some(isSmimeSignaturePart))) {
+  const meta = parseMeta(smimeMeta);
+  const current = meta['v'] === SMIME_VERDICT_VERSION;
+  if (current ? !meta['skippedAt'] : !(smimeMeta || entity || attachments.some(isSmimeSignaturePart))) {
     return { ...detail, smime: smimeInfo(smimeMeta, attachments, null) };
   }
   const fresh = await recheck(msg);
-  if (fresh) return { ...detail, smime: smimeInfo(fresh, attachments, null) };
+  if (fresh || current) return { ...detail, smime: smimeInfo(fresh ?? smimeMeta, attachments, null) };
   const head = entity && await attachmentHead(entity.id);
   return { ...detail, smime: smimeInfo(smimeMeta, attachments, head && cmsKind(head)) };
 }

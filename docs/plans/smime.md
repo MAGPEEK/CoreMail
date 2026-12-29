@@ -40,7 +40,7 @@ released). Concept, contract, work packages and test plan: [smime-security.md](s
 - Message detail: `smime` as in smime-security.md 9.3 (stage 1 fields plus `decrypted`, `decryptError`,
   `cert`, `attachmentsBlocked`, reason `revoked`). Stage 1 rules stay: only the root of the message
   counts, the verdict is about what the reader shows, the certificate is judged at arrival, the verdict
-  is stored with a version (`SMIME_VERDICT_VERSION`, now 3).
+  is stored with a version (`SMIME_VERDICT_VERSION`).
 - A signature is `trusted` when its certificate is one this server holds for the From address and had
   not withdrawn at arrival, or (later) when it leads to a public e-mail trust anchor. Never through the
   TLS roots of the runtime.
@@ -50,6 +50,12 @@ released). Concept, contract, work packages and test plan: [smime-security.md](s
 
 - Exactly three choices: none, signed, signed and encrypted. No encryption without a signature. Sign
   first, then encrypt.
+- A re-check of a stored verdict answers `unsupported` when the stored columns and attachment rows do not
+  show what the original says. Mail that arrived while the check was off is marked (`skippedAt`) and
+  checked on the first read after it is on again.
+- Invitations are read only between the delimiters of a multipart (`storage/src/mime/calendar-parts.ts`).
+  A signature is `unsupported` when the whole message gives other calendar parts than its signed part. A
+  new reader of originals needs the same comparison.
 - Never fall back to sending unencrypted. A missing recipient certificate stops the send with a choice.
 - Signing and encryption happen in the api-gateway before the message is queued; the queue and the Sent
   folder hold the finished message; DKIM follows in the worker.

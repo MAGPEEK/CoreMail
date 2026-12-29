@@ -19,7 +19,7 @@ process.env['NODE_ENV'] = 'test';
 (globalThis as unknown as { __prisma: unknown }).__prisma = { $on: () => undefined };
 
 const { verifyIncomingSmime, SMIME_VERDICT_VERSION } = await import('./verify.js');
-const { parseTrustAnchors, parseRawMessage } = await import('@coremail/storage');
+const { parseTrustAnchors, parseRawMessage, truncateBodyColumn, findITipRequest } = await import('@coremail/storage');
 const { newKeys, makeCert, signCms, signedMail, sigPart, x509, days, wrap, PART } = await import('./test-signed-mail.js');
 type CertOpts = import('./test-signed-mail.js').CertOpts;
 type SignOpts = import('./test-signed-mail.js').SignOpts;
@@ -68,6 +68,7 @@ test('B, C: two From fields or two mailboxes never match', async () => {
     ['From: ceo@victim.example, <attacker@evil.example>'],
     ['From: <attacker@evil.example>, ceo@victim.example'],
     ['From: team: attacker@evil.example;'],
+    ['From: <ceo@victim.example> <attacker@evil.example>'], // one address in the field, another one shown
     ['Subject: no From'],
   ]) {
     const v = await check(sign(attacker), { from });
@@ -119,6 +120,50 @@ test('F: a URI in the certificate is not an e-mail address', async () => {
 test('G: an address inside the common name is not an e-mail address', async () => {
   const v = await check(sign(leaf('', {}, 'x emailAddress=ceo@victim.example')));
   assert.deepEqual([...verdict(v), v.signerEmail, v.fromMatches], ['valid-untrusted', 'address-mismatch', undefined, false]);
+});
+
+// the invitation routes read the calendar part from the original, not from what the display parser gives
+test('an invitation outside the signed part is neither found nor covered', async () => {
+  const ics = (summary: string) => ['Content-Type: text/calendar; charset=utf-8; method=REQUEST', '', 'BEGIN:VCALENDAR', 'VERSION:2.0', 'METHOD:REQUEST', 'BEGIN:VEVENT',
+    'UID:u1@evil.example', 'DTSTAMP:20260101T000000Z', 'DTSTART:20260102T100000Z', 'DTEND:20260102T110000Z', 'ORGANIZER:mailto:attacker@evil.example',
+    `SUMMARY:${summary}`, 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  const summary = (raw: Buffer) => findITipRequest(raw)?.event.summary ?? null;
+  const evil = ics('EVIL');
+  const outside: Record<string, Buffer> = {
+    epilogue: Buffer.concat([signedMail(sign()), Buffer.from(evil)]),
+    'delimiter in the epilogue': Buffer.concat([signedMail(sign()), Buffer.from(`--B1\r\n${evil}`)]),
+    preamble: signedMail(sign(), { preamble: `x--B1\r\n${evil}` }),
+  };
+  for (const [name, raw] of Object.entries(outside)) {
+    assert.equal(summary(raw), null, name);
+    assert.equal((await verifyIncomingSmime(raw, { roots })).status, 'trusted', `${name}: shown by nobody`);
+  }
+  // a header only one of the two readers understands: the comparison finds the difference
+  const raw = Buffer.from(outside['epilogue']!.toString('latin1').replace('Content-Type: multipart', 'Content-Type : multipart'), 'latin1');
+  assert.equal(summary(raw), 'EVIL');
+  assert.deepEqual(verdict(await verifyIncomingSmime(raw, { roots })), ['invalid', 'unsupported']);
+  // an invitation that is signed
+  const part = ['Content-Type: multipart/alternative; boundary="I1"', '', '--I1', 'Content-Type: text/plain', '', 'Planning', '--I1', ics('Planning'), '--I1--'].join('\r\n');
+  const signed = signedMail(sign(ceo, {}, part), { part });
+  assert.equal(summary(signed), 'Planning');
+  assert.deepEqual(verdict(await verifyIncomingSmime(signed, { roots })), ['trusted', null]);
+  assert.deepEqual(verdict(await verifyIncomingSmime(Buffer.from(signed.toString('latin1').replace(/\r\n/g, '\n'), 'latin1'), { roots })), ['trusted', null], 'LF line ends');
+});
+
+test('a stored message must show what its original says', async () => {
+  const part = ['Content-Type: multipart/mixed; boundary="I1"', '', '--I1', 'Content-Type: text/plain', '', 'x'.repeat(1_100_000),
+    '--I1', 'Content-Type: application/pdf; name="a.pdf"', '', '%PDF', '--I1--'].join('\r\n');
+  const raw = signedMail(sign(ceo, {}, part), { part });
+  const p = await parseRawMessage(raw);
+  const stored = { fromAddr: 'CEO@victim.example', bodyText: truncateBodyColumn(p.bodyText), bodyHtml: '', attachments: [...p.attachments].reverse() };
+  const by = async (o: Partial<typeof stored>) => verdict(await verifyIncomingSmime(raw, { roots, stored: { ...stored, ...o } }));
+  assert.ok(stored.bodyText.length < p.bodyText.length);
+  assert.deepEqual(await by({}), ['trusted', null], 'a long text is cut in its column, attachment rows have no order');
+  assert.deepEqual(await by({ bodyText: 'other' }), ['invalid', 'unsupported']);
+  assert.deepEqual(await by({ bodyHtml: '<p>other</p>' }), ['invalid', 'unsupported']);
+  assert.deepEqual(await by({ attachments: stored.attachments.slice(1) }), ['invalid', 'unsupported']);
+  assert.deepEqual(await by({ attachments: stored.attachments.map((a) => ({ ...a, sha256: '0' })) }), ['invalid', 'unsupported']);
+  assert.deepEqual(await by({ fromAddr: 'boss@victim.example' }), ['valid-untrusted', 'address-mismatch']);
 });
 
 // ── sender and signer address ────────────────────────────────────────────────
@@ -218,6 +263,7 @@ test('chain: intermediates need the CA rights; limits that are not evaluated are
   assert.deepEqual(await via({}), ['trusted', null]);
   assert.deepEqual(await via({ pathLen: 0 }), ['trusted', null]);
   assert.deepEqual(await via({}, false), untrusted, 'not a CA');
+  assert.deepEqual(await via({ keyUsage: { keyCertSign: true } }, false), untrusted, 'not a CA, but with the key usage of one');
   assert.deepEqual(await via({ keyUsage: { digitalSignature: true } }), untrusted, 'may not sign certificates');
   assert.deepEqual(await via({ eku: { serverAuth: true } }), untrusted, 'CA for TLS only');
   assert.deepEqual(await via({ from: days(-9), to: days(-2) }), untrusted, 'expired CA');
@@ -236,6 +282,11 @@ test('chain: intermediates need the CA rights; limits that are not evaluated are
   const inter = makeCert('Intermediate', '', caKeys.publicKey, { cert: shortRoot, key: rootKeys.privateKey }, true);
   const v = await verifyIncomingSmime(signedMail(sign(leaf('ceo@victim.example', {}, 'CEO', { cert: inter, key: caKeys.privateKey }), { extra: [inter] })), { roots: [x509(shortRoot)] });
   assert.deepEqual(verdict(v), untrusted, 'path length');
+  // certificates that only name the root as their issuer: signed with another key
+  const forger = { cert: root, key: caKeys.privateKey };
+  assert.deepEqual(verdict(await check(sign(leaf('ceo@victim.example', {}, 'CEO', forger)))), untrusted, 'signer not issued by the root it names');
+  const forged = makeCert('Intermediate', '', caKeys.publicKey, forger, true);
+  assert.deepEqual(verdict(await check(sign(leaf('ceo@victim.example', {}, 'CEO', { cert: forged, key: caKeys.privateKey }), { extra: [forged] }))), untrusted, 'intermediate not issued by the root it names');
   // the signer's own certificate among the anchors is no authority
   const self = makeCert('CEO', 'ceo@victim.example', keys.publicKey, keys.privateKey);
   assert.deepEqual(verdict(await verifyIncomingSmime(signedMail(sign(self)), { roots: [x509(self)] })), untrusted);
@@ -255,8 +306,8 @@ test('only the root of the message counts', async () => {
       '--b', 'Content-Type: text/plain', '', 'hi', '--b', 'Content-Type: application/pgp-signature', '', 'x', '--b--', ''].join('\r\n'));
     assert.deepEqual(await verifyIncomingSmime(pgp), none, 'OpenPGP');
   }
-  const off = await verifyIncomingSmime(signedMail(sign()), { verify: false });
-  assert.deepEqual(off, { ...none, signed: true }, 'check switched off');
+  const off = await verifyIncomingSmime(signedMail(sign()), { verify: false, now: days(-3) });
+  assert.deepEqual({ ...off, skippedAt: off.skippedAt?.slice(0, 10) }, { ...none, signed: true, skippedAt: days(-3).toISOString().slice(0, 10) }, 'check switched off');
 });
 
 test('opaque signed mail: signed, no verdict', async () => {

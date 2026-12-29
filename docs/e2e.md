@@ -98,7 +98,7 @@ node scripts/e2e/run.mjs imap pop3       # single steps (state is kept in state.
 node --test scripts/e2e/repo-hygiene.test.mjs   # static regression checks (no stack needed)
 ```
 
-Steps: `setup users smtp imap pop3 jmap dav dav-tasks contacts eas eas-body eas-commands eas-legacy eas-pim rest webmail conversations admin tls tls-multi legacy-clients backup branding profile-photo mfa live protocols policies scopes mapi passkeys lockout attack restart storage schema-upgrade`.
+Steps: `setup users smtp imap pop3 jmap dav dav-tasks contacts eas eas-body eas-commands eas-legacy eas-pim rest webmail conversations mailbox-mgmt smime folder-permissions admin tls tls-multi legacy-clients backup branding profile-photo mfa live protocols policies scopes mapi passkeys lockout attack restart storage schema-upgrade`.
 `attack` (10.6): a fresh account is locked by 11 wrong IMAPS logins (the 11th is refused as locked, the correct
 password too); `GET /api/v1/admin/security/protection/locks` lists the account lock (protocol `imap`, remaining
 time, 10 failures), the attack summary counts IMAP events and an `AUTH_LOCKOUT` event names the account; the
@@ -136,7 +136,7 @@ VTODO `PUT` is a task in `GET /api/v1/tasks/:id` (status rules applied), a webma
 `GET` (WAITING as `NEEDS-ACTION`, `CATEGORIES` kept), a task created with `POST /api/v1/tasks` is in
 `REPORT calendar-query` (VTODO time-range), completing a recurring task over CalDAV creates the
 next one, `DELETE` honours `If-Match`. See [caldav.md](caldav.md).
-`schema-upgrade` builds a database from the 8.0.0 schema (`E2E_SCHEMA_BASE`, default `d5ad681`) and checks that schema-sync upgrades it (new unique constraint over the new optional `tasks.uid`, two tasks of one user kept); on 9.5.x databases (`E2E_SCHEMA_BASE_9_5`, default `af6bd185` = v9.5.1) it refuses duplicates for a new unique constraint and fails closed on a dropped column with data — both times the room tables next to it stay untouched; 9.5: it also upgrades a 9.4.0 database (`E2E_SCHEMA_BASE_9_4`, default `46ec9d80`) whose user has two tasks — the new `UNIQUE (userId, uid)` over the new optional `tasks.uid` is applied without a duplicate check, the tasks are kept. 10.0: a 9.5.x database with room rows is upgraded **without** `COREMAIL_ALLOW_SCHEMA_DATA_LOSS` — every retired room table is logged, the pre-migration dump is written first and holds the room rows, the room's own owner-less mailbox (folder, message, attachment) is deleted while a user's mailbox and an unrelated mailbox stay, then the tables and the `ResourceType` enum are gone and the other data is kept (the refused dropped-column scenario keeps the room mailbox until its `COREMAIL_ALLOW_SCHEMA_DATA_LOSS` run removes it) (`E2E_PG_CONTAINER` selects the PostgreSQL container). `rest` checks that `/calendar/rooms` answers 404, `smtp` that `/admin/resources` answers 404 and a room address is refused at RCPT with 550 5.1.1.
+`schema-upgrade` builds a database from the 8.0.0 schema (`E2E_SCHEMA_BASE`, default `d5ad681`) and checks that schema-sync upgrades it (new unique constraint over the new optional `tasks.uid`, two tasks of one user kept); on 9.5.x databases (`E2E_SCHEMA_BASE_9_5`, default `af6bd185` = v9.5.1) it refuses duplicates for a new unique constraint and fails closed on a dropped column with data — both times the room tables next to it stay untouched; 9.5: it also upgrades a 9.4.0 database (`E2E_SCHEMA_BASE_9_4`, default `46ec9d80`) whose user has two tasks — the new `UNIQUE (userId, uid)` over the new optional `tasks.uid` is applied without a duplicate check, the tasks are kept. 10.0: a 9.5.x database with room rows is upgraded **without** `COREMAIL_ALLOW_SCHEMA_DATA_LOSS` — every retired room table is logged, the pre-migration dump is written first and holds the room rows, the room's own owner-less mailbox (folder, message, attachment) is deleted while a user's mailbox and an unrelated mailbox stay, then the tables and the `ResourceType` enum are gone and the other data is kept (the refused dropped-column scenario keeps the room mailbox until its `COREMAIL_ALLOW_SCHEMA_DATA_LOSS` run removes it). 12.8.0: a 12.7.0 database (`E2E_SCHEMA_BASE_12_7`, default `4c06bfbb`) with certificates of two users is upgraded without that switch — the fingerprint is unique per user instead of for all users, the rows are kept, a second user may store the same fingerprint, the same user may not (`E2E_PG_CONTAINER` selects the PostgreSQL container). `rest` checks that `/calendar/rooms` answers 404, `smtp` that `/admin/resources` answers 404 and a room address is refused at RCPT with 550 5.1.1.
 `webmail` (9.3): shared / delegated mailboxes in the mail view at API level — A lists the team
 mailbox in `GET /api/v1/user/accessible-mailboxes` (FULL_ACCESS + SEND_AS), hides and shows it
 (persisted; B without access gets 404, an invalid ref 400), lists folders / messages / search and
@@ -158,6 +158,22 @@ replaces it (new id, the old one 404), the draft is deleted again; see [compose.
 `?view=conversations` has exactly one row for the thread (count 2, totalCount 3), `GET /threads/:id`
 returns the 3 mails (one in Sent), the thread action `read` affects 2; A's view: one row (count 1,
 totalCount 3), 2 mails in Sent, `read` affects 1. See [plans/conversation-view.md](plans/conversation-view.md).
+`smime` (12.8.0): signature status and "encrypted" of received mail, API level; rows 1–11 of the table in
+[plans/smime-security.md](plans/smime-security.md) section 8. openssl in the app container makes a test CA, the
+certificates, the signatures and the encrypted content; the mails go to A and the team mailbox over port 25 with
+From B. For this the step puts the private networks on the spoofing allow list and switches greylisting off, and
+restores both at the end. Checked in `smime` of the message detail: a correct signature, one changed byte
+(`altered`), a self-made certificate, an expired one, a From that is not the signer (two From mailboxes are refused
+with 550 on port 25 and come in by IMAP APPEND), a third body part and ambiguous boundaries (`unsupported`), a CA
+limited to another domain, an attachment named `smime.p7s` (null), CBC and GCM encrypted mail (no text, not found by
+a word of its content; the notification made from the `mail:new` event with the image's own function has sender and
+subject only), the same field in the shared mailbox and through a delegation; the settings that cannot be switched on
+(409), also with an old row in which they are on. `openssl cms -verify` accepts the signed mail fetched over IMAP,
+at the sink after a rule forward and redirect, and after a transport rule with a disclaimer; an ordinary mail has
+`smime: null`. The server trusts no certification authority for mail yet, so what the plan calls `trusted` is
+expected as `valid-untrusted` / `untrusted-issuer`, and row 5 is told apart by `fromMatches: false`; the
+constant `CA_IS_ANCHOR` in `scripts/e2e/steps/smime.mjs` switches these rows to the results of the plan. A real
+push is not sent: the push service must have a public https address.
 `rest` (9.4) additionally checks the preferences round trip (partial PATCH,
 400 on invalid values, `migrateFromLocal` ignored once written), `?markRead=false`, `?sort=&dir=`,
 `/auth/sessions` (current marked, ending another session, `revoke-others`) and the read-receipt
