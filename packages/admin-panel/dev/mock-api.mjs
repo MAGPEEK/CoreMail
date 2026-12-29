@@ -369,12 +369,6 @@ function route(method, url, body) {
     if (method === 'PUT') { Object.assign(webmailPolicy.features, body.features); Object.assign(webmailPolicy.content, body.content); }
     return globalPolicy();
   }
-  if (path === '/admin/webmail-policies/exceptions') {
-    return { total: 2, items: [
-      { level: 'domain', id: 'd1', name: 'firma.test', features: { profilePhoto: 'off' }, content: ['externalImages'] },
-      { level: 'user', id: 'u1', name: 'anna@firma.test', features: { calendar: 'on', contacts: 'on', tasks: 'on', notes: 'on' }, content: [] },
-    ] };
-  }
   if (path.startsWith('/admin/webmail-policies/')) return policyView(path.includes('/users/') ? 'user' : 'domain', 'x');
   if (path === '/admin/self-registration/settings') {
     if (method === 'PUT') Object.assign(state.selfReg, body);

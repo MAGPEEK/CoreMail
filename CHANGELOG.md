@@ -18,6 +18,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ### Changed
 
 - Webmail: with no message selected, the content card is not drawn and the background shows. It comes back with the message.
+- Admin panel, webmail policies: the line "own settings" with the list of domains and mailboxes is gone. Their values are in
+  the tab *Webmail* of the domain or mailbox, as before.
 - JMAP: the VAPID key of the server (RFC 9749) is announced on every installation.
 
 ### Fixed

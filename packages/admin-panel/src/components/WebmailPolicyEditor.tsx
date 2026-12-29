@@ -4,7 +4,6 @@
  * Saving sends only what changed.
  */
 import { useEffect, useId, useState, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, X } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -15,7 +14,6 @@ import { useReportDirty } from './EditPanel.js';
 import { SaveBar } from './SaveBar.js';
 import { Toggle } from './Toggle.js';
 import { LoadError } from '../pages/backups/shared.js';
-import { useLeaveGuard } from '../hooks/useLeaveGuard.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { useT } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
@@ -25,7 +23,7 @@ import type { ProtocolSetting } from '../lib/protocolAccess.js';
 import {
   EXTERNAL_IMAGE_MODES, FEATURE_GROUPS, addTyped, draftFromView, formatExtensions, parseExtensionText, patchFromDraft,
   patchSize, turnsOffAppPasswords,
-  type ContentKey, type ExternalImageMode, type ListDraft, type PolicyDraft, type PolicyExceptions, type WebmailFeature,
+  type ContentKey, type ExternalImageMode, type ListDraft, type PolicyDraft, type WebmailFeature,
   type WebmailPolicyView,
 } from '../lib/webmailPolicies.js';
 
@@ -90,48 +88,6 @@ function TypeList({ id, value, onChange, canWrite }: { id: string; value: ListDr
         {error && t('wp_type_invalid').replace('{list}', invalid.join(', '))}
       </p>
     </div>
-  );
-}
-
-/** Server page: which domains and mailboxes keep their own values whatever is set here. */
-function Exceptions() {
-  const t = useT();
-  const id = useId();
-  const [open, setOpen] = useState(false);
-  const guard = useLeaveGuard();
-  const { data, isError, refetch } = useQuery<PolicyExceptions>({
-    queryKey: ['webmail-policies', 'exceptions'],
-    queryFn: () => api.get<PolicyExceptions>('/admin/webmail-policies/exceptions'),
-  });
-  if (!data) return isError ? <div className="mb-4"><LoadError onRetry={() => { void refetch(); }} /></div> : null;
-  if (data.total === 0) return null;
-  const count = (n: number, one: TranslationKey, many: TranslationKey) => (n === 0 ? [] : [n === 1 ? t(one) : t(many).replace('{n}', String(n))]);
-  const domains = data.items.filter((e) => e.level === 'domain').length;
-  const list = [...count(domains, 'wp_exc_domain_one', 'wp_exc_domain_many'), ...count(data.total - domains, 'wp_exc_user_one', 'wp_exc_user_many')].join(', ');
-  return (
-    <section className="mb-4">
-      <div className="flex flex-wrap items-center gap-3">
-        <p className="text-sm text-fg">{t('wp_exceptions').replace('{list}', list)}</p>
-        {data.items.length > 0 && (
-          <button type="button" className="text-sm text-accent-fg hover:underline" aria-expanded={open} aria-controls={id} onClick={() => setOpen((v) => !v)}>
-            {t(open ? 'wp_exc_hide' : 'wp_exc_show')}
-          </button>
-        )}
-      </div>
-      <ul id={id} hidden={!open} className="mt-2 divide-y divide-line rounded border border-line bg-surface">
-        {data.items.map((e) => ({ ...e, to: `/${e.level === 'domain' ? 'domains' : 'mailboxes'}?q=${encodeURIComponent(e.name)}` })).map((e) => (
-          <li key={e.id} className="px-4 py-2 text-sm">
-            <Link className="text-accent-fg hover:underline break-all" to={e.to} onClick={guard(e.to)}>{e.name}</Link>
-            <p className="text-xs text-fg-subtle">
-              {[
-                ...(Object.entries(e.features) as Array<[WebmailFeature, 'on' | 'off']>).map(([f, v]) => `${t(featureKey(f))} ${t(v === 'on' ? 'proto_state_on' : 'proto_state_off')}`),
-                ...e.content.map((k) => t(CONTENT_LABELS[k])),
-              ].join(' · ')}
-            </p>
-          </li>
-        ))}
-      </ul>
-    </section>
   );
 }
 
@@ -234,7 +190,7 @@ export function WebmailPolicyEditor({ path, area }: {
 
   return (
     <div>
-      {global ? <Exceptions /> : <p className="mb-3 text-sm text-fg-muted">{t(view.level === 'domain' ? 'wp_hint_domain' : 'wp_hint_user')}</p>}
+      {!global && <p className="mb-3 text-sm text-fg-muted">{t(view.level === 'domain' ? 'wp_hint_domain' : 'wp_hint_user')}</p>}
       <WriteGuard area={area}>
         <div className={`grid gap-x-12 gap-y-6 ${global ? `${card} md:grid-cols-2 xl:grid-cols-3` : ''}`}>
           {FEATURE_GROUPS.map((g) => (

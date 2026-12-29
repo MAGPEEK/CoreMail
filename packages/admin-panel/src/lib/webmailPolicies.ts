@@ -56,13 +56,6 @@ export const FEATURE_GROUPS: ReadonlyArray<{ id: 'areas' | 'mail' | 'account'; f
   { id: 'account', features: ['changePassword', 'profilePhoto', 'themes', 'externalClients', 'appPasswords'] },
 ];
 
-/** GET /admin/webmail-policies/exceptions: domains and mailboxes with own values. */
-export interface PolicyExceptions {
-  /** Includes mailboxes the admin may not see. */
-  total: number;
-  items: Array<{ level: 'domain' | 'user'; id: string; name: string; features: Partial<Record<WebmailFeature, 'on' | 'off'>>; content: ContentKey[] }>;
-}
-
 /** "*.EXE, .js; tar.gz" → valid ['exe', 'js'], invalid ['tar.gz'] (same rule as the server). */
 export function parseExtensionText(text: string): { valid: string[]; invalid: string[] } {
   const valid = new Set<string>();

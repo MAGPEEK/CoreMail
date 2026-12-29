@@ -128,8 +128,7 @@ settings at once.
 
 ## Administration
 
-**BCP**: *Infrastruktur → Webmail-Richtlinien* (server level) has one switch per module and names the
-domains and mailboxes with own values. The tab *Webmail* of a domain or mailbox offers "Wie Server" /
+**BCP**: *Infrastruktur → Webmail-Richtlinien* (server level) has one switch per module. The tab *Webmail* of a domain or mailbox offers "Wie Server" /
 "Wie Domain" with the inherited value, An and Aus; own values are bold. Switching app passwords off
 asks first. Rules that exist keep running while the module is off.
 
