@@ -99,6 +99,12 @@ export interface OutboundJob {
   to:             string[];  // SMTP envelope RCPT TO (all: To + CC + BCC)
   senderUserId?:  string;    // for S/MIME auto-sign
   /**
+   * 12.7.1: an invitation / cancellation this server wrote for the organizer of an event (storage
+   * calendar/imip.ts; `from` is that organizer). Counts as sender authentication like `senderUserId`,
+   * without its S/MIME signing, so a local invitee's calendar follows a cancellation.
+   */
+  calendarOrganizer?: boolean;
+  /**
    * Created by a user's redirect rule: the envelope sender is the ORIGINAL
    * (possibly forged) sender, so a failure is bounced only to a local sender —
    * never to an external one (no backscatter).
@@ -628,11 +634,11 @@ export function finalBounceRecipients(data: OutboundJob, err: unknown): Recipien
 /**
  * Pure: sender authentication for a locally delivered queue job. Only jobs of
  * an authenticated user (REST/JMAP/EAS/SMTP submission set `senderUserId`,
- * after their sender-identity check) count — not rule forwards/redirects
+ * after their sender-identity check) or of the calendar (`calendarOrganizer`) count — not rule forwards/redirects
  * (they carry someone else's message) and not quarantine releases.
  */
 export function senderAuthForJob(job: OutboundJob, raw: Buffer): { senderAuth: SenderAuth } | Record<string, never> {
-  if (!job.senderUserId || job.ruleRedirect || job.ruleForward || job.quarantineReleaseId) return {};
+  if (!(job.senderUserId || job.calendarOrganizer) || job.ruleRedirect || job.ruleForward || job.quarantineReleaseId) return {};
   if (isRuleForwardedAlready(raw)) return {};   // rule forwards queued before 9.4 carry no job flag
   return { senderAuth: { authenticatedSender: job.from } };
 }

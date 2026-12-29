@@ -5,7 +5,8 @@ import { patchSchema } from '../lib/zod-compat.js';
 import {
   prisma, getProductName, announceCalendarChange, insertCalendarEvent, removeCalendarEvent, saveCalendarEvent, announceUserEvent, GAL_VISIBLE_WHERE, downloadBuffer,
   canAccessCalendar, listAccessibleCalendars,
-  enqueueInvitation, buildEventUid, consumeInvitationRate, isOrganizerCopy, type EventData, type AttendeeData,
+  enqueueInvitation, buildEventUid, consumeInvitationRate, deleteCancelsMeeting, isOrganizerCopy, type EventData, type AttendeeData,
+  checkSendQuota, declineOnDelete, invitationReply, mailHtmlAsDescription,
 } from '@coremail/storage';
 import { requireAuth } from '../middleware/auth.js';
 import { audit, auditContext } from '../lib/audit.js';
@@ -19,11 +20,12 @@ import {
   stricterClassification, granteeView, MASKED_SUMMARY,
   type AlarmSpec, type ShowAs, type VEventFields, type VEventPatch,
 } from '@coremail/core/calendar';
-import { excludeOccurrence, isSeriesOccurrence, upsertOccurrence } from '@coremail/core/calendar-exceptions';
+import { eventDescriptionHtml, excludeOccurrence, isSeriesOccurrence, upsertOccurrence } from '@coremail/core/calendar-exceptions';
 import { expandStoredEvent, recurrenceRuleProblem } from '../lib/recurrence.js';
 import { busyForUser, freeBusyDirectory, MAX_BUSY_BLOCKS } from '../lib/calendar-busy.js';
 import { calendarSchedulingRouter } from './calendar-scheduling.js';
 import { findReadableAttachment } from '../lib/mailbox-access.js';
+import { queueInvitationReply } from './invitations.js';
 import { splitIcsObjects } from '../lib/ics-import.js';
 
 /**
@@ -141,10 +143,18 @@ function occurrenceParam(req: Request): Date | null | undefined {
   return isNaN(d.getTime()) ? null : d;
 }
 
+/** A stored event in an answer: the raw object only for its owner (12.7.1: it may hold the formatted text of the owner's mail). */
+function eventRowFor<T extends { icalData: string }>(row: T, isOwner: boolean): Omit<T, 'icalData'> {
+  const { icalData, ...rest } = row;
+  return isOwner ? { ...rest, icalData } : rest;
+}
+
 /** Stored attendee list (JSON column) → its entries. */
 function attendeeEntries(list: unknown): Array<Record<string, unknown>> {
   return (Array.isArray(list) ? list : []).filter((a): a is Record<string, unknown> => typeof a === 'object' && a !== null);
 }
+
+const attendeeEmails = (list: unknown): string[] => attendeeEntries(list).map((a) => String(a['email'] ?? ''));
 
 interface OccurrenceView {
   dtStart: Date;
@@ -1031,9 +1041,20 @@ calendarRouter.get('/events/:id', async (req: Request, res: Response) => {
     }
   }
 
+  // who gets mail when this is deleted (the confirmation says so); same decision as DELETE
+  const informedOfDelete = async (): Promise<'attendees' | 'organizer' | null> => {
+    if (!stored.organizer || attendeeEntries(event.attendees).length === 0) return null;
+    if (await deleteCancelsMeeting(stored.organizer, attendeeEmails(stored.attendees), { userId, email: req.apiUser!.email, calendarOwnerId: access.ownerId })) return 'attendees';
+    const at = occurrence && { id: occurrence, dtStart: event.dtStart, dtEnd: event.dtEnd };
+    return access.isOwner && await declineOnDelete(userId, stored, at) ? 'organizer' : null;
+  };
   res.json({
     ...event,
     ...extras,
+    // 12.7.1: untrusted HTML of the invitation mail / X-ALT-DESC; the client sanitizes it like a mail.
+    // It may hold the owner's personal links (answer buttons): a grantee gets the plain text
+    descriptionHtml: access.isOwner ? eventDescriptionHtml(icalData, occurrence) : null,
+    deleteInforms: await informedOfDelete(),
     canWrite: access.permission === 'OWNER' || access.permission === 'WRITE',
     readOnly: access.permission === 'READ',
   });
@@ -1191,6 +1212,13 @@ calendarRouter.post('/import', express.text({ type: ['text/calendar', 'applicati
     return;
   }
 
+  // an invitation taken from its mail keeps the formatted text of that mail, as when it is answered
+  if (parsed?.data && objects.length === 1 && /^METHOD:REQUEST\s*$/im.test(text) && parseCalendarObject(objects[0]!.icalData)?.main.description.trim()) {
+    const mail = await prisma.attachment.findUnique({ where: { id: parsed.data.attachmentId }, select: { message: { select: { bodyHtml: true } } } });
+    const descriptionHtml = mailHtmlAsDescription(mail?.message.bodyHtml ?? '');
+    if (descriptionHtml) objects[0]!.icalData = patchVEvent(objects[0]!.icalData, { descriptionHtml }) ?? objects[0]!.icalData;
+  }
+
   let skipped = 0;
   const errors: string[] = [];
   const ids: string[] = [];
@@ -1245,7 +1273,7 @@ calendarRouter.put('/events/:id', async (req: Request, res: Response) => {
   // invitation update in the organizer's name
   const organizerCopy = await isOrganizerCopy(event.organizer, { userId, email: req.apiUser!.email, calendarOwnerId: access.ownerId });
   if (occurrence) {
-    await updateOccurrence(req, res, event, occurrence, parsed.data, organizerCopy);
+    await updateOccurrence(req, res, event, occurrence, parsed.data, { organizerCopy, isOwner: access.isOwner });
     return;
   }
 
@@ -1400,7 +1428,7 @@ calendarRouter.put('/events/:id', async (req: Request, res: Response) => {
   // never from an attendee's copy
   if (willSendUpdate && organizerCopy) void notifyAttendees(updated, 'REQUEST');
 
-  res.json(updated);
+  res.json(eventRowFor(updated, access.isOwner));
 });
 
 // DELETE /api/v1/calendar/events/:id  (WRITE permission on the event's calendar)
@@ -1422,8 +1450,26 @@ calendarRouter.delete('/events/:id', async (req: Request, res: Response) => {
     return;
   }
   // 9.5: deleting an attendee's copy of someone else's meeting removes only that copy —
-  // nobody gets a cancellation in the organizer's name
-  const organizerCopy = await isOrganizerCopy(event.organizer, { userId, email: req.apiUser!.email, calendarOwnerId: access.ownerId });
+  // nobody gets a cancellation in the organizer's name; 12.7.1: the organizer hears that the invitee declines
+  const organizerCopy = await deleteCancelsMeeting(event.organizer, attendeeEmails(event.attendees), { userId, email: req.apiUser!.email, calendarOwnerId: access.ownerId });
+  const declineFor = async (at?: { id: Date; dtStart: Date; dtEnd: Date }) =>
+    (access.isOwner && !organizerCopy ? declineOnDelete(userId, event, at) : null);
+  // mail of the account like an answer from the mail buttons: refused before anything changes
+  const declineAllowed = async (organizer: string): Promise<boolean> => {
+    const quota = await checkSendQuota(userId);
+    if (!quota.allowed) { res.status(403).json({ error: quota.message, code: 'MAILBOX_QUOTA_EXCEEDED' }); return false; }
+    return invitationRateAllowed(req, res, [{ email: organizer }]);
+  };
+  // the event is already gone: a failure is told in the answer
+  const sendDecline = async (decline: Parameters<typeof invitationReply>[0]): Promise<{ organizerInformed?: false }> => {
+    try {
+      await queueInvitationReply(userId, invitationReply(decline, 'DECLINED', (await loadPreferences(userId)).regional.language));
+      return {};
+    } catch (err) {
+      log.error({ err, userId, eventId: id }, 'Meeting deleted, but the organizer was not informed');
+      return { organizerInformed: false };
+    }
+  };
 
   // 9.4: "only this occurrence" → EXDATE on the series, CANCEL for that occurrence
   if (occurrence) {
@@ -1432,21 +1478,26 @@ calendarRouter.delete('/events/:id', async (req: Request, res: Response) => {
     if (!view || !icalData) { res.status(404).json({ error: 'Occurrence not found' }); return; }
     // 10.5 review: the cancellations count against the send rate — refused before anything changes
     if (organizerCopy && event.organizer && !(await invitationRateAllowed(req, res, event.attendees))) return;
+    const decline = await declineFor({ id: occurrence, dtStart: view.dtStart, dtEnd: view.dtEnd });
+    if (decline && !(await declineAllowed(decline.organizer))) return;
     const saved = await saveCalendarEvent({ event, icalData, keepColumns: true, ifUpdatedAt: event.updatedAt, overrides: { sequence: event.sequence + (organizerCopy ? 1 : 0) } });
     if (!saved.ok) { saveFailed(res, saved.reason); return; }
     const updated = saved.event;
     if (organizerCopy) void notifyAttendees(updated, 'CANCEL', { ...occurrenceFields(view, event), recurrenceId: occurrence });
-    res.json({ ok: true });
+    res.json({ ok: true, ...(decline ? await sendDecline(decline) : {}) });
     return;
   }
 
   // 10.5 review: the cancellations count against the send rate — refused before anything changes
   if (organizerCopy && event.organizer && !(await invitationRateAllowed(req, res, event.attendees))) return;
-  await removeCalendarEvent(event);
+  const decline = await declineFor();
+  if (decline && !(await declineAllowed(decline.organizer))) return;
+  // a reply goes out only for the version it was made from (the organizer may just have cancelled it)
+  if (!(await removeCalendarEvent(event, decline ? { ifUpdatedAt: event.updatedAt } : {})) && decline) { saveFailed(res, 'conflict'); return; }
   // v3.18.25 A5: CANCEL mails to all attendees (with sequence+1)
   if (organizerCopy) void notifyAttendees({ ...event, sequence: event.sequence + 1 }, 'CANCEL');
 
-  res.json({ ok: true });
+  res.json({ ok: true, ...(decline ? await sendDecline(decline) : {}) });
 });
 
 const EVENT_WRITE_SELECT = {
@@ -1505,7 +1556,7 @@ async function updateOccurrence(
   event: StoredEvent,
   occurrence: Date,
   data: { [K in keyof z.infer<typeof EventSchema>]?: z.infer<typeof EventSchema>[K] | undefined },
-  organizerCopy: boolean,
+  { organizerCopy, isOwner }: { organizerCopy: boolean; isOwner: boolean },
 ): Promise<void> {
   const view = isSeriesOccurrence(event.icalData, occurrence) ? occurrenceView(event, occurrence) : null;
   if (!view) { res.status(404).json({ error: 'Occurrence not found' }); return; }
@@ -1534,6 +1585,6 @@ async function updateOccurrence(
   const updated = saved.event;
   const changed = occurrenceView(updated, occurrence) ?? view;
   if (organizerCopy) void notifyAttendees(updated, 'REQUEST', { ...occurrenceFields(changed, updated), recurrenceId: occurrence });
-  res.json({ ...updated, recurrenceId: occurrence.toISOString(), dtStart: changed.dtStart, dtEnd: changed.dtEnd });
+  res.json({ ...eventRowFor(updated, isOwner), recurrenceId: occurrence.toISOString(), dtStart: changed.dtStart, dtEnd: changed.dtEnd });
 }
 

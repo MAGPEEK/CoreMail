@@ -164,7 +164,7 @@ budget of the account that causes it (protocol label in the audit / attack event
 
 | Path | Counted | Over the limit |
 |---|---|---|
-| Calendar invitations, updates, cancellations (REST `POST/PUT/DELETE /api/v1/calendar/events…`, also single occurrences) | the acting user, 1 message with every attendee as a recipient (`calendar`) | `429` + `Retry-After`, `{code: 'SEND_RATE_LIMITED', reason, limit, retryAfter}` **before anything is stored** — the event is not created / changed / deleted; a change that mails nobody is never refused |
+| Calendar invitations, updates, cancellations (REST `POST/PUT/DELETE /api/v1/calendar/events…`, also single occurrences) | the acting user, 1 message with every attendee as a recipient (`calendar`) | `429` + `Retry-After`, `{code: 'SEND_RATE_LIMITED', reason, limit, retryAfter}` **before anything is stored** — the event is not created / changed / deleted; a change that mails nobody is never refused. 12.7.1: an invitee's delete that declines the meeting counts the same way, 1 recipient |
 | Read receipts (`POST /api/v1/mail/messages/:id/receipt`) | the user, 1 recipient (`receipt`) | `429` like above, no receipt sent |
 | ActiveSync `MeetingResponse` REPLY (EAS 16 + SendResponse) | the user, 1 recipient (`activesync`) | Status `4` (server error, the device retries later), no REPLY |
 | Inbox-rule forwards / redirects | the rule's owner, 1 recipient each (`rule`) | the forward is skipped; the inbound delivery is never refused and a "forward and delete" rule keeps the local copy (trace `inbox-rules: forwardsSkippedSendRate`) |

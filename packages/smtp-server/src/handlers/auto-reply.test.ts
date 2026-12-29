@@ -13,6 +13,7 @@ process.env['NODE_ENV'] = 'test';
 (globalThis as unknown as { __prisma: unknown }).__prisma = { $on: () => undefined };
 
 const { decideAutoReply, parseHeaderBlock, sendAutoReplyIfNeeded, buildAutoReply, replyMemoryTtlSec, rateLimitKey } = await import('./auto-reply.js');
+const { parseRawMessage } = await import('@coremail/storage');
 type Settings = NonNullable<Parameters<typeof decideAutoReply>[0]['settings']>;
 
 const S: Settings = {
@@ -115,9 +116,22 @@ test('sends once per sender within the window (rate limit), with RFC 3834 header
   assert.match(reply, /^Auto-Submitted: auto-replied\r?$/m);
   assert.match(reply, /^In-Reply-To: <m1@ext\.example>\r?$/m);
   assert.match(reply, /^References: <m0@ext\.example> <m1@ext\.example>\r?$/m);
-  assert.match(reply, /^Subject: Auto: Meeting\r?$/m);
+  assert.match(reply, /^Subject: Automatische Antwort: Meeting\r?$/m);
   assert.match(reply, /^To: ann@ext\.example\r?$/m);
   assert.match(reply, /^From: Bob Builder <bob@local\.example>\r?$/m);
+});
+
+test('the subject prefix follows the webmail language; umlauts and an empty subject survive', async () => {
+  const subject = async (preferences: unknown, original: string) => {
+    const d = deps({ loadSettings: async () => ({ ...S, preferences }) });
+    const raw = Buffer.from(`From: ann@ext.example\r\nTo: bob@local.example\r\n${original}Message-ID: <m2@ext.example>\r\n\r\nHi\r\n`);
+    assert.equal(await sendAutoReplyIfNeeded({ userId: 'u1', userEmail: 'bob@local.example', envelopeFrom: 'ann@ext.example', raw, deliveredToJunk: false, now: NOW }, d), 'sent');
+    return (await parseRawMessage(d.sent[0]!.raw)).subject;
+  };
+  assert.equal(await subject(null, 'Subject: Hallo\r\n'), 'Automatische Antwort: Hallo');
+  assert.equal(await subject({ regional: { language: 'de' } }, 'Subject: =?UTF-8?Q?Gr=C3=BC=C3=9Fe?=\r\n'), 'Automatische Antwort: Grüße');
+  assert.equal(await subject({}, ''), 'Automatische Antwort: (kein Betreff)');
+  assert.equal(await subject({ regional: { language: 'en' } }, 'Subject: Hello\r\n'), 'Automatic reply: Hello');
 });
 
 test('10.5 review: auto-replies count against the user\'s send rate; over the limit the reply is skipped', async () => {

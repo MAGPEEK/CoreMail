@@ -77,6 +77,8 @@ export * from './calendar/calendar-access.js';
 export * from './calendar/imip.js';
 export * from './calendar/organizer-copy.js';
 export * from './calendar/invitation-response.js';
+export { loadCancellation, removeCancelled, type Cancellation } from './calendar/invitation-cancel.js';
+export * from './calendar/formatted-text.js';
 export * from './submission-limits.js';
 export * from './submission-rate.js';
 export * from './importance.js';

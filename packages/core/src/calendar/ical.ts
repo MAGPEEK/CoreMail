@@ -671,6 +671,8 @@ export interface AttendeeInput {
 export interface VEventFields {
   summary?: string;
   description?: string;
+  /** 12.7.1: the formatted text (X-ALT-DESC); null removes it. Absent: it stays unless `description` changes. */
+  descriptionHtml?: string | null;
   location?: string;
   /** Timed: instant. All-day: `YYYY-MM-DD` (or UTC-midnight Date). */
   start?: Date | string;
@@ -692,6 +694,22 @@ export interface VEventFields {
 function textProp(name: string, value: string): IcalProperty {
   return { name, params: {}, value: escapeText(value) };
 }
+
+/** 12.7.1: longest formatted text kept beside DESCRIPTION; a longer one is not stored and not shown. */
+export const MAX_DESCRIPTION_HTML = 256 * 1024;
+
+/** The formatted text of one VEVENT (X-ALT-DESC as HTML), or null. Untrusted: sanitize before showing it. */
+export function componentDescriptionHtml(ev: IcalComponent): string | null {
+  const p = getProperties(ev, 'X-ALT-DESC').find((x) => /^text\/html\b/i.test(x.params['FMTTYPE'] ?? 'text/html'));
+  const html = p ? unescapeText(p.value) : '';
+  return html.trim() && html.length <= MAX_DESCRIPTION_HTML ? html : null;
+}
+
+/** The same text apart from line ends and outer blanks (clients rewrite those without an edit). */
+export const sameEventText = (a: string, b: string): boolean => {
+  const norm = (s: string): string => s.replace(/\r\n?/g, '\n').trim();
+  return norm(a) === norm(b);
+};
 
 function sanitizeRrule(r: string): string {
   // RRULE is a RECUR value: only [A-Z0-9=;,:+-] are legal — drop anything else (incl. CR/LF)
@@ -885,6 +903,11 @@ export function patchComponent(ev: IcalComponent, root: IcalComponent, patch: VE
 
   if (patch.summary !== undefined) setSingle('SUMMARY', textProp('SUMMARY', patch.summary));
   if (patch.description !== undefined) setSingle('DESCRIPTION', patch.description ? textProp('DESCRIPTION', patch.description) : null);
+  const html = patch.descriptionHtml && patch.descriptionHtml.length <= MAX_DESCRIPTION_HTML ? patch.descriptionHtml : null;
+  // a changed description must not keep the formatted version of the old one
+  if (patch.descriptionHtml !== undefined || (patch.description !== undefined && !sameEventText(patch.description, current?.description ?? ''))) {
+    setSingle('X-ALT-DESC', html ? { name: 'X-ALT-DESC', params: { FMTTYPE: 'text/html' }, value: escapeText(html) } : null);
+  }
   if (patch.location !== undefined) setSingle('LOCATION', patch.location ? textProp('LOCATION', patch.location) : null);
 
   if (patch.start !== undefined || patch.end !== undefined || patch.allDay !== undefined) {
@@ -990,7 +1013,7 @@ function maskComponent(ev: IcalComponent): void {
 export interface EventView {
   /** Calendar object text the viewer may see. */
   data: string;
-  /** true when at least one component was masked (the view differs from the stored object). */
+  /** true when at least one component was masked (the viewer must not write its copy back). */
   masked: boolean;
 }
 
@@ -999,6 +1022,7 @@ export interface EventView {
  *  - owner: everything
  *  - CONFIDENTIAL (column or master CLASS): null → hidden
  *  - PRIVATE master: every VEVENT masked to the allowlist + SUMMARY "Busy"
+ *  - 12.7.1: never the formatted text (X-ALT-DESC): it comes from the owner's mail and may hold personal links
  *  - PUBLIC master: overridden instances with their own CLASS:PRIVATE/CONFIDENTIAL are masked
  */
 export function granteeView(icalData: string, classification: string | null, isOwner: boolean): EventView | null {
@@ -1013,13 +1037,17 @@ export function granteeView(icalData: string, classification: string | null, isO
 
   const events = root.name === 'VEVENT' ? [root] : root.components.filter((c) => c.name === 'VEVENT');
   let masked = false;
+  let formatted = false;
   for (const ev of events) {
+    const kept = ev.properties.filter((p) => p.name !== 'X-ALT-DESC');
+    formatted ||= kept.length < ev.properties.length;
+    ev.properties = kept;
     const cls = ev === master || masterCls === 'PRIVATE' ? masterCls : componentClass(ev);
     if (cls === 'PUBLIC') continue;
     maskComponent(ev); // an override marked CONFIDENTIAL is shown as "busy" like PRIVATE
     masked = true;
   }
-  if (!masked) return { data: icalData, masked: false };
+  if (!masked) return { data: formatted ? serializeComponent(root) + '\r\n' : icalData, masked: false };
   if (root.name === 'VCALENDAR') {
     root.properties = root.properties.filter((p) => MASK_KEEP_VCALENDAR.has(p.name));
     root.components = root.components.filter((c) => c.name === 'VEVENT' || c.name === 'VTIMEZONE');

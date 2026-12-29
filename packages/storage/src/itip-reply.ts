@@ -5,12 +5,13 @@
  * user (ActiveSync MeetingResponse). Dependency-free counterpart of the
  * organizer-side helper `calendar/imip.ts`:
  *  - `findITipRequest()`        — the METHOD:REQUEST VCALENDAR of a raw mail
+ *  - `findITipCancel()`         — what a METHOD:CANCEL of a raw mail cancels (12.7.1)
  *  - `calendarObjectForInvitee()` — the stored calendar object (no METHOD, own PARTSTAT)
  *  - `buildITipReplyIcs()`      — METHOD:REPLY with exactly the responding ATTENDEE
  *  - `buildITipReplyMime()`     — RFC 5322 mail carrying the REPLY (inline + .ics)
  */
 import { randomUUID } from 'node:crypto';
-import { buildVCalendar, findMainVEvent, getProperty, parseCalendarObject, parseDateProperty, parseIcal, patchVEvent, serializeComponent,
+import { buildVCalendar, findMainVEvent, getProperties, getProperty, parseCalendarObject, parseDateProperty, parseIcal, parseVEventComponent, patchVEvent, serializeComponent, unescapeText,
   type IcalComponent, type ParsedVEvent } from '@coremail/core/calendar';
 import { extractCalendarParts, findVCalendar } from './itip-inbound.js';
 
@@ -54,21 +55,87 @@ function tooCostly(vcal: string, spent: { dates: number; work: number }): boolea
   return spent.dates > MAX_DATES || spent.work > MAX_DATE_WORK;
 }
 
+/** The calendar objects with this METHOD, up to the first one that would cost too much to read. */
+function* objectsOf(parts: string[], wanted: 'REQUEST' | 'CANCEL'): Generator<string> {
+  const spent = { dates: 0, work: 0 };
+  for (const part of parts) {
+    const unfolded = part.replace(/\r?\n[ \t]/g, '');
+    const method = /^METHOD:(\S+)/im.exec(unfolded)?.[1]?.toUpperCase();
+    if (method !== wanted) continue;
+    const vcal = findVCalendar(part);
+    if (!vcal) continue;
+    if (tooCostly(vcal, spent)) return;
+    yield vcal;
+  }
+}
+
 /** Pure: the first METHOD:REQUEST calendar part of a raw message (null when none). */
 export function findITipRequest(raw: Buffer | string): ITipRequest | null {
   const text = typeof raw === 'string' ? raw : raw.toString('utf8');
-  const spent = { dates: 0, work: 0 };
-  for (const part of extractCalendarParts(text)) {
-    const unfolded = part.replace(/\r?\n[ \t]/g, '');
-    const method = /^METHOD:(\S+)/im.exec(unfolded)?.[1]?.toUpperCase();
-    if (method !== 'REQUEST') continue;
-    const vcal = findVCalendar(part);
-    if (!vcal) continue;
-    if (tooCostly(vcal, spent)) return null;
+  for (const vcal of objectsOf(extractCalendarParts(text), 'REQUEST')) {
     const parsed = parseCalendarObject(vcal);
     // RFC 5546 §3.2.2: a REQUEST names its ORGANIZER — the REPLY is addressed to it
     if (!parsed?.main.uid || !parsed.main.organizer) continue;
     return { vcal, event: parsed.main as ParsedVEvent & { uid: string } };
+  }
+  return null;
+}
+
+export interface ITipCancel {
+  uid: string;
+  /** Address of the organizer (lower-case). */
+  organizer: string;
+  /** Lowest SEQUENCE and oldest DTSTAMP named (stamp undefined: one is missing). */
+  sequence: number;
+  stamp: number | undefined;
+  /** The cancelled dates of a series; null = the whole meeting. */
+  occurrences: Date[] | null;
+  /** Everybody the cancellation names (lower-case). */
+  attendees: string[];
+  /** For display; null when the cancellation names no time. */
+  event: ParsedVEvent | null;
+  summary: string;
+}
+
+/** Every date costs a rewrite of the stored object; real cancellations name one. */
+const MAX_CANCELLED_DATES = 50;
+
+/** Pure: what the calendar parts of a mail cancel; null when nothing, or when it is not clear what (RFC 5546 §3.2.5). */
+export function findITipCancel(parts: string[]): ITipCancel | null {
+  for (const vcal of objectsOf(parts, 'CANCEL')) {
+    const root = parseIcal(vcal)!;
+    // the components themselves: DTSTART is optional here, and none may be skipped silently
+    const events = root.components.filter((c) => c.name === 'VEVENT');
+    const first = events[0];
+    if (!first) continue;
+    const value = (c: IcalComponent, name: string): string => getProperty(c, name)?.value.trim() ?? '';
+    const address = (v: string): string => v.trim().replace(/^mailto:/i, '').trim().toLowerCase();
+    const uid = value(first, 'UID');
+    const organizer = address(value(first, 'ORGANIZER'));
+    if (!uid || !organizer || events.some((e) => value(e, 'UID') !== uid || address(value(e, 'ORGANIZER')) !== organizer)) return null;
+
+    const masters = events.filter((e) => !getProperty(e, 'RECURRENCE-ID'));
+    let occurrences: Date[] | null = null;
+    if (masters.length === 0) {
+      const ids = events.map((e) => getProperty(e, 'RECURRENCE-ID')!);
+      // RANGE=THISANDFUTURE names a part of the series that cannot be excluded date by date
+      if (ids.length > MAX_CANCELLED_DATES || ids.some((p) => p.params['RANGE'])) return null;
+      const dates = ids.map((p) => parseDateProperty(p, root)?.date);
+      if (dates.some((d) => !d || Number.isNaN(d.getTime()))) return null;
+      occurrences = dates as Date[];
+    } else if (masters.length > 1) return null;
+
+    const sequences = events.map((e) => (/^\d+$/.test(value(e, 'SEQUENCE')) ? Number(value(e, 'SEQUENCE')) : 0));
+    const stamps = events.map((e) => { const p = getProperty(e, 'DTSTAMP'); return p ? parseDateProperty(p, root)?.date.getTime() : undefined; });
+    const shown = masters[0] ?? first;
+    const event = parseVEventComponent(shown, root);
+    return {
+      uid, organizer, occurrences,
+      sequence: Math.min(...sequences),
+      stamp: stamps.every((s): s is number => s !== undefined && !Number.isNaN(s)) ? Math.min(...stamps) : undefined,
+      attendees: events.flatMap((e) => getProperties(e, 'ATTENDEE').map((a) => address(a.value))),
+      event, summary: event?.summary ?? unescapeText(value(shown, 'SUMMARY')),
+    };
   }
   return null;
 }
@@ -95,10 +162,11 @@ export function attendeesWithResponse(event: ParsedVEvent, responder: string, pa
  * Pure: calendar object to store in the invitee's calendar — the organizer's
  * VCALENDAR without METHOD (RFC 4791 §4.1 forbids it in stored objects) and with
  * the invitee's PARTSTAT. Every other property (RRULE, VTIMEZONE, VALARM …) is kept.
+ * `descriptionHtml`: the formatted text of the invitation mail (absent: the one the request brings, if any; null: none).
  */
-export function calendarObjectForInvitee(req: ITipRequest, responder: string, partstat: ITipPartstat): string {
+export function calendarObjectForInvitee(req: ITipRequest, responder: string, partstat: ITipPartstat, descriptionHtml?: string | null): string {
   const withoutMethod = req.vcal.replace(METHOD_LINE, '');
-  const patched = patchVEvent(withoutMethod, { attendees: attendeesWithResponse(req.event, responder, partstat) });
+  const patched = patchVEvent(withoutMethod, { attendees: attendeesWithResponse(req.event, responder, partstat), ...(descriptionHtml !== undefined ? { descriptionHtml } : {}) });
   if (patched) return withRequestStamp(patched, req.vcal);
   const e = req.event;
   return buildVCalendar({

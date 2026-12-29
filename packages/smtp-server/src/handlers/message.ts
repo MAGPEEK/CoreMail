@@ -230,23 +230,29 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
     log.error({ err }, 'TransportRules evaluation failed — delivering mail unchanged');
   }
 
-  // ── iTIP REPLY handler (v3.18.25 A5) ────────────────────────────────────────
+  // ── iTIP REPLY / CANCEL handler (v3.18.25 A5) ───────────────────────────────
   // If the incoming mail is a REPLY to a calendar invitation, we update the
-  // attendee status in the corresponding CalendarEvent. The mail is STILL
+  // attendee status in the corresponding CalendarEvent; a CANCEL of the organizer
+  // removes the event (12.7.1). The mail is STILL
   // delivered normally to the inbox (user awareness). Only after the transport
   // rules let the message through: a rejected or quarantined REPLY changes nothing.
-  try {
-    const handled = await processITipInbound(itipSource, {
-      envelopeFrom: opts.fromAddr,
-      recipientUserId: ownerType === 'user' && user ? user.id : null,
-      senderAuth: opts.senderAuth ?? null,
-    });
-    if (handled) {
-      log.info({ rcptTo: opts.rcptTo, from: opts.fromAddr }, 'iTIP REPLY processed — CalendarEvent attendee updated');
+  // 12.7.1: `hidden` = the user will not see the mail (Junk, Trash, discarded): a CANCEL then
+  // changes nothing, so it runs after the inbox rules are known.
+  const applyITip = async (hidden: boolean): Promise<void> => {
+    try {
+      const handled = await processITipInbound(itipSource, {
+        envelopeFrom: opts.fromAddr,
+        recipientUserId: ownerType === 'user' && user ? user.id : null,
+        senderAuth: opts.senderAuth ?? null,
+        junk: hidden,
+      });
+      if (handled) {
+        log.info({ rcptTo: opts.rcptTo, from: opts.fromAddr }, 'iTIP REPLY / CANCEL processed — calendar updated');
+      }
+    } catch (err) {
+      log.warn({ err, rcptTo: opts.rcptTo }, 'iTIP processing failed — continuing normal delivery');
     }
-  } catch (err) {
-    log.warn({ err, rcptTo: opts.rcptTo }, 'iTIP processing failed — continuing normal delivery');
-  }
+  };
 
   // ── Admin forwarding (9.4, MailFlowPolicy.forwardTo) ─────────────────────────
   // Queued before the local copy is committed, like rule forwards (a failure
@@ -281,6 +287,7 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
     });
     trace.add('admin-forward', 'info', { to: adminForward.to, keepCopy: adminForward.keepCopy });
     if (!adminForward.keepCopy) {
+      await applyITip(forceJunk);
       log.info({ rcptTo: opts.rcptTo, to: adminForward.to }, 'Admin forwarding without a local copy');
       return 'stored';
     }
@@ -342,6 +349,9 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
       log.error({ err, userId: user.id }, 'Mail-Rules engine failed — using default delivery');
     }
   }
+
+  const ruleFolder = mailbox.folders.find((f: { id: string; name: string }) => f.id === ruleFolderId)?.name;
+  await applyITip(forceJunk || ruleDiscard || ruleFolder === 'Junk' || ruleFolder === 'Trash');
 
   // Rule forwards/redirects are enqueued BEFORE the message is committed and a
   // failure propagates (the SMTP transaction is answered 4yz and retried):

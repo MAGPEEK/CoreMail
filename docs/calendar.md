@@ -95,7 +95,20 @@ free/busy access.
 Only the organizer's copy of a meeting sends invitation updates / cancellations — saved by the
 organizer or by a delegate with write access to the organizer's calendar (`isOrganizerCopy`,
 `storage/src/calendar/organizer-copy.ts`; own addresses and active aliases count). An attendee who
-moves or deletes their copy of someone else's meeting changes only that copy and notifies nobody.
+moves their copy of someone else's meeting changes only that copy and notifies nobody.
+
+A delete cancels the meeting for everyone only when it hits the copy in the organizer's own calendar, or a meeting the
+acting user organized in the calendar of somebody it does not invite (there is no other copy; `deleteCancelsMeeting`,
+12.7.1). A delegate who organizes a meeting and deletes the copy of an invitee removes only that copy.
+
+An invitee who deletes the meeting in the webmail (`DELETE /calendar/events/:id`, 12.7.1) declines it: the organizer
+gets an iTIP `REPLY` with `DECLINED` (storage `declineOnDelete`; the same builder, quota, rate and queue as the mail
+buttons; over a limit nothing is deleted). Only from the own calendar, and only while the event, the chosen occurrence or
+some occurrence of the series is not over, not cancelled by the organizer and not declined already. When the reply cannot
+be queued the event is gone all the same; the answer then has `organizerInformed: false` and the webmail says so.
+`GET /calendar/events/:id` says who would be told (`deleteInforms`: `attendees`, `organizer` or `null`), the
+confirmation shows it. CalDAV, ActiveSync and MAPI clients send their own replies: a delete there sends nothing, and
+neither does the deletion of a whole calendar.
 
 ### Rooms and resources (removed in 10.0.0)
 
@@ -128,15 +141,58 @@ Maybe and Decline. `POST /api/v1/mail/messages/:id/invitation { answer: ACCEPTED
 The rules live in storage `calendar/invitation-response.ts` and are shared with the ActiveSync MeetingResponse:
 
 - Refused: the user is the organizer, the stored event has another organizer, or the calendar holds a newer version with
-  other times.
+  other times, or the organizer cancelled this version of the meeting (see below).
 - "Newer" is SEQUENCE, then the DTSTAMP of the request, kept in the stored copy as `X-COREMAIL-REQUEST-DTSTAMP`.
 - An invitation to one occurrence changes only that occurrence; without its series in the calendar it can only be declined.
 - A calendar part whose time zone rules and dates would take long to work out is not read (protection against crafted mails).
 - The version already answered keeps reminders, notes and exceptions; only the answer changes.
 - A decline is remembered as the message keyword `$MeetingDeclined`.
+- 12.7.1: an accepted invitation moves from the inbox to the deleted items once the event is stored and the reply queued
+  (response `moved`). A failed move does not fail the answer.
 
-Not included: cancellations (`CANCEL`) do not remove the event, and invitations in shared mailboxes cannot be answered
-in the webmail.
+Not included: invitations in shared mailboxes cannot be answered in the webmail.
+
+### Cancellations (12.7.1)
+
+An iTIP `CANCEL` removes the event, or the occurrences it names, from the recipient's own calendar on delivery (storage
+`calendar/invitation-cancel.ts`). The mail stays in the inbox. Every rule must hold, otherwise nothing changes:
+
+- The mail does not go to Junk, and no inbox rule of the user files it in Junk or Trash or discards it: an event never
+  vanishes without a mail that says why. With an admin forward without a local copy that mail is at the forward address.
+- `From` holds exactly one address, the organizer named in the cancellation and in the stored event, and that address is
+  authenticated (see [mail-security.md](mail-security.md)). The envelope sender does not matter.
+- The recipient is a user mailbox, is named as an attendee, and is not the organizer.
+- SEQUENCE is not older than the stored event, DTSTAMP not older than the request the copy was made from.
+- One UID, one organizer, at most 50 occurrences. `RANGE=THISANDFUTURE` is ambiguous and ignored.
+
+While the event is still in the calendar, the opened mail says that it is cancelled according to this message, asks to
+check the sender, and offers *Aus dem Kalender entfernen* (`DELETE /api/v1/mail/messages/:id/invitation/event`), with the same organizer and version
+checks but without the sender authentication: the user decides.
+
+SEQUENCE and DTSTAMP of a cancelled meeting (not of single occurrences) are remembered for 90 days, also when the event was
+not in the calendar: Redis `calendar:cancelled:<user>:<sha256 of UID and organizer>`. An invitation that is not newer is
+then outdated and cannot be accepted; a new one can. Only a cancellation that meets the rules above counts. When Redis
+cannot be reached nothing is refused.
+
+At most 10 calendar parts and 1 MB of them are read per mail.
+
+### Formatted text (12.7.1)
+
+`DESCRIPTION` is plain text. The formatted version lives beside it in the calendar object as
+`X-ALT-DESC;FMTTYPE=text/html` (max. 256 KB, no database column; `@coremail/core/ical`):
+
+| Way in | Source |
+|---|---|
+| Invitation answered (webmail, ActiveSync), update, single occurrence | HTML of the mail, else `X-ALT-DESC` of the request; none when the invitation has no `DESCRIPTION`; answering again adds it to an event that has none and whose text is unchanged |
+| `.ics` import | `X-ALT-DESC` of the file; an invitation attached to a mail also takes the HTML of that mail when it has a `DESCRIPTION` |
+| CalDAV `PUT` | `X-ALT-DESC` of the client; dropped when the client changed only `DESCRIPTION` |
+| ActiveSync, desktop mail protocol (MAPI) | not stored, plain text only |
+
+Changing the description drops the HTML, whichever client does it. `GET /calendar/events/:id` returns it as
+`descriptionHtml`, only to the owner of the calendar: the text comes from the owner's mail and may hold personal answer links.
+Grantees see the plain text (REST `null`, CalDAV without `X-ALT-DESC`); what they change keeps the owner's formatting unless
+they change the description. It is stored as received: every
+reader must sanitize it. The webmail shows it through `sanitizeMailHtml()` like a mail, without external pictures.
 
 ## Calendar views
 

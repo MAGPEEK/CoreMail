@@ -229,6 +229,26 @@ export function headerFromAddress(raw: Buffer): string | null {
   return first ? normalizeSenderAddress(first) : null;
 }
 
+const FROM_COMMENT = String.raw`\((?:[^()\\]|\\.)*\)`;
+const FROM_ADDRESS = String.raw`[^\s<>"(),:;@\\]+@[^\s<>"(),:;@\\]+`;
+const ONE_MAILBOX = new RegExp(
+  String.raw`^(?:(?:"(?:[^"\\]|\\.)*"|${FROM_COMMENT}|[^"<>(),:;\\])*<\s*(${FROM_ADDRESS})\s*>|(?:${FROM_COMMENT}|\s)*(${FROM_ADDRESS}))(?:${FROM_COMMENT}|\s)*$`, 's');
+
+/**
+ * Pure: the From: address (lower case) when the message has exactly one From field and that field exactly one
+ * mailbox, else null. For decisions that trust the sender: in anything less clear another reader (the server
+ * that vouched for the mail) may see a different address. Quoted text and comments never count as one.
+ */
+export function onlyFromAddress(raw: Buffer): string | null {
+  const s = raw.subarray(0, 256 * 1024).toString('utf8');
+  const bodyStart = findBodyStart(s, 0, s.length);
+  if (bodyStart === s.length && raw.length > 256 * 1024) return null; // more header than was read
+  if (/\r(?!\n)/.test(s.slice(0, bodyStart))) return null; // a bare CR is a line break to some readers
+  const from = parseHeaderFields(s, 0, bodyStart).filter((f) => f.name.toLowerCase() === 'from');
+  const one = from.length === 1 ? ONE_MAILBOX.exec(from[0]!.value) : null;
+  return one ? (one[1] ?? one[2])!.toLowerCase() : null;
+}
+
 // ─── Database ────────────────────────────────────────────────────────────────
 
 const POLICY_SELECT = {

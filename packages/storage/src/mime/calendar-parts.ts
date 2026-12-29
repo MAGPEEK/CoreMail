@@ -10,6 +10,9 @@ import { paramValue, parseStructuredValue, splitMultipart } from './tree.js';
  * invitations are a few KB, even with hundreds of attendees and several VTIMEZONEs.
  */
 export const MAX_CALENDAR_PART_CHARS = 512 * 1024;
+/** Per mail (a real one carries its object twice, inline and as .ics): anybody can send 30 MB of calendar parts. */
+const MAX_CALENDAR_PARTS = 10;
+const MAX_CALENDAR_TOTAL_CHARS = 1024 * 1024;
 
 const VCAL_BEGIN = /BEGIN:VCALENDAR/i;
 const VCAL_END = /END:VCALENDAR/gi;
@@ -50,12 +53,12 @@ function decodeBody(body: string, cte: string): string {
   return body;
 }
 
-/** Pure: all text/calendar (and application/ics) parts of a raw message, decoded; none above MAX_CALENDAR_PART_CHARS. */
-export function extractCalendarParts(raw: string, depth = 0): string[] {
-  return calendarParts(raw, depth).filter((p) => p.length <= MAX_CALENDAR_PART_CHARS);
+/** Pure: the text/calendar (and application/ics) parts of a raw message, decoded, within the limits above. */
+export function extractCalendarParts(raw: string): string[] {
+  return calendarParts(raw, 0, { parts: MAX_CALENDAR_PARTS, chars: MAX_CALENDAR_TOTAL_CHARS });
 }
 
-function calendarParts(raw: string, depth: number): string[] {
+function calendarParts(raw: string, depth: number, left: { parts: number; chars: number }): string[] {
   if (depth > 8) return [];
   const { head, body } = splitHeadBody(raw);
   const ctype = headerValue(head, 'content-type');
@@ -63,12 +66,17 @@ function calendarParts(raw: string, depth: number): string[] {
   if (lower.startsWith('multipart/')) {
     const b = paramValue(parseStructuredValue(ctype).params, 'boundary');
     if (!b) return [];
-    return splitMultipart(body, 0, body.length, b).flatMap(([from, to]) => calendarParts(body.slice(from, to), depth + 1));
+    return splitMultipart(body, 0, body.length, b).flatMap(([from, to]) => calendarParts(body.slice(from, to), depth + 1, left));
   }
   if (lower.startsWith('text/calendar') || lower.startsWith('application/ics')) {
-    return [decodeBody(body, headerValue(head, 'content-transfer-encoding'))];
+    // no transfer encoding makes a part more than four times longer: not even decoded
+    if (left.parts-- <= 0 || body.length > 4 * MAX_CALENDAR_PART_CHARS) return [];
+    const text = decodeBody(body, headerValue(head, 'content-transfer-encoding'));
+    if (text.length > Math.min(MAX_CALENDAR_PART_CHARS, left.chars)) return [];
+    left.chars -= text.length;
+    return [text];
   }
   // single-part message without Content-Type but with an inline VCALENDAR (legacy)
-  if (depth === 0 && !ctype && findVCalendar(body) !== null) return [body];
+  if (depth === 0 && !ctype && body.length <= MAX_CALENDAR_PART_CHARS && findVCalendar(body) !== null) return [body];
   return [];
 }

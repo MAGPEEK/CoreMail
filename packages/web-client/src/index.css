@@ -287,6 +287,8 @@
   --fc-button-active-bg-color: rgb(var(--surface-3));
   --fc-button-active-border-color: rgb(var(--line-strong));
 }
+/* the second click of a double click removes the mark under the pointer: as its target the browser would send no dblclick */
+.fc .fc-highlight, .fc .fc-daygrid-bg-harness, .fc .fc-timegrid-bg-harness { pointer-events: none; }
 .fc .fc-button:focus-visible,
 .fc .fc-button-primary:focus,
 .fc .fc-button-primary:not(:disabled):active:focus,

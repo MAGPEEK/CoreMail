@@ -13,6 +13,34 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [12.7.1] — 2026-12-29 — Meeting cancellations, answers and formatted event texts
+
+### Changed
+
+- Webmail calendar: a double click on a day or time opens the form for a new event.
+- Out-of-office replies have the subject "Automatische Antwort: …" instead of "Auto: …" ("Automatic reply: …" when the
+  user's webmail is not set to German).
+- Webmail: after "Accept" the invitation moves from the inbox to the deleted items.
+
+### Fixed
+
+- A meeting cancelled by its organizer (iTIP CANCEL) is removed from the calendar on delivery, for a series only the
+  cancelled dates. The organizer must be authenticated and name the recipient; otherwise the mail offers "Remove from
+  calendar". An older invitation to a cancelled meeting can no longer be accepted (for 90 days, not for single dates of a series).
+- Deleting a meeting of someone else in the webmail calendar sends the organizer a decline. If that fails, the webmail
+  says so.
+- A delegate who deletes an invitee's copy of a meeting the delegate organizes no longer cancels it for everyone.
+- The text of an event keeps the formatting of the invitation mail or of the imported file (`X-ALT-DESC`, at most
+  256 KB). It is dropped as soon as the plain text is changed. Only the owner of the calendar gets it.
+
+### Security
+
+- Answers to meetings (iTIP REPLY) are only taken from a mail with exactly one `From` address. An address in the display
+  name or in a comment of another sender of the same domain was accepted before.
+- At most 10 calendar parts and 1 MB of them are read per mail; a crafted `From` or many parts could block the delivery for seconds.
+
+---
+
 ## [12.7.0] — 2026-12-29 — Answer invitations in the webmail
 
 ### Added

@@ -4,9 +4,9 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { PanelLeft, Pencil, Plus, Repeat, Trash2, X } from 'lucide-react';
 import { ContextMenu, type ContextMenuItem } from '../components/ContextMenu.js';
 import { confirmDialog } from '../lib/confirm.js';
-import { deleteAlreadyDone } from '../lib/calendarDelete.js';
+import { deleteAlreadyDone, deleteConfirmKeys, type DeletedEvent } from '../lib/calendarDelete.js';
 import { deletePath, eventMenuEntries, type EventMenuAction } from '../lib/calendarEventMenu.js';
-import { rangeHolds, slotAtPoint } from '../lib/calendarSlot.js';
+import { onFreeSpace, rangeHolds, slotAtPoint } from '../lib/calendarSlot.js';
 import { Modal } from '../components/Modal.js';
 import { useShortcutHandlers } from '../hooks/useShortcuts.js';
 import { useLayoutMode } from '../hooks/useLayoutMode.js';
@@ -202,16 +202,27 @@ export function CalendarPage() {
     markedRange.current = info;
     if (info.jsEvent?.type.startsWith('touch')) createFromRange(info);
   };
+  /** The marked range under the pointer, else the day or time slot there (marked now); null outside the grid. */
+  const rangeAt = (e: MouseEvent): DateSelectArg | null => {
+    const slot = slotAtPoint(e.clientX, e.clientY, calPrefs.slotMinutes);
+    if (!slot) return null;
+    if (!markedRange.current || !rangeHolds(markedRange.current, slot)) calendarRef.current?.getApi().select(slot.start, slot.end);
+    return markedRange.current;
+  };
+  // 12.7.1: a double click creates the event right away; its first click has already marked this one slot or day
+  const lastPointer = useRef('');
+  const createAtDoubleClick = (e: MouseEvent) => {
+    if (lastPointer.current === 'touch' || !onFreeSpace(e.target as Element)) return;
+    const range = rangeAt(e);
+    if (range) createFromRange(range);
+  };
   const openSlotMenu = (e: MouseEvent) => {
     if (e.nativeEvent.defaultPrevented) return; // an entry opened its own menu
     // a long press selects and opens the dialog (handleDateSelect)
     if ((e.nativeEvent as PointerEvent).pointerType === 'touch') { e.preventDefault(); return; }
-    const slot = slotAtPoint(e.clientX, e.clientY, calPrefs.slotMinutes);
-    if (!slot) return;
-    e.preventDefault();
-    if (!markedRange.current || !rangeHolds(markedRange.current, slot)) calendarRef.current?.getApi().select(slot.start, slot.end);
-    const range = markedRange.current; // the click on the menu clears the mark
+    const range = rangeAt(e); // kept here: the click on the menu clears the mark
     if (!range) return;
+    e.preventDefault();
     setEventMenu({ x: e.clientX, y: e.clientY, items: [{ label: t('cal_new_event'), icon: <Plus size={16} aria-hidden="true" />, onClick: () => createFromRange(range) }] });
   };
 
@@ -249,19 +260,20 @@ export function CalendarPage() {
       else navigate(calendarEventPath(ev.id));
       return;
     }
-    const ok = await confirmDialog(action.scope === 'occurrence'
-      ? { title: t('confirm_occurrence_delete_title'), message: t('confirm_occurrence_delete_body'), confirmLabel: t('confirm_delete') }
-      : {
-          title: fmt(t('confirm_event_delete_title'), { name: ev.title }),
-          message: ev.hasAttendees ? t('confirm_event_delete_attendees')
-            : t(action.scope === 'series' ? 'cal_series_delete_body' : 'confirm_event_delete_body'),
-          confirmLabel: t('confirm_delete'),
-        });
+    const path = deletePath(ev.id, action.scope, ev.recurrenceId);
+    // who gets mail depends on whose meeting it is: only the server knows; unreadable → the plain question
+    const informs = ev.hasAttendees ? await api.get<CalendarEvent>(path).then((e) => e.deleteInforms, () => null) : null;
+    const ok = await confirmDialog({
+      title: action.scope === 'occurrence' ? t('confirm_occurrence_delete_title') : fmt(t('confirm_event_delete_title'), { name: ev.title }),
+      message: deleteConfirmKeys(action.scope, informs).map((k) => t(k)).join(' '),
+      confirmLabel: t('confirm_delete'),
+    });
     if (!ok) return;
     try {
-      await api.delete(deletePath(ev.id, action.scope, ev.recurrenceId))
-        .catch((e: unknown) => { if (!deleteAlreadyDone(e)) throw e; });
-      toast.success(t(action.scope === 'occurrence' ? 'dlg_ev_occ_deleted' : 'dlg_ev_deleted'));
+      const deleted = await api.delete<DeletedEvent>(path)
+        .catch((e: unknown) => { if (!deleteAlreadyDone(e)) throw e; return null; });
+      if (deleted?.organizerInformed === false) toast.error(t('dlg_ev_deleted_uninformed'), { duration: 8000 });
+      else toast.success(t(action.scope === 'occurrence' ? 'dlg_ev_occ_deleted' : 'dlg_ev_deleted'));
       queryClient.removeQueries({ queryKey: ['event', ev.id] });
       void queryClient.invalidateQueries({ queryKey: ['calendar-events'] });
     } catch (e) {
@@ -543,6 +555,8 @@ export function CalendarPage() {
           onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
           onDrop={dropIcs}
           onContextMenu={openSlotMenu}
+          onPointerDownCapture={(e) => { lastPointer.current = e.pointerType; }}
+          onDoubleClick={createAtDoubleClick}
         >
         <FullCalendar
           ref={calendarRef}

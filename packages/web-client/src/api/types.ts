@@ -261,6 +261,9 @@ export interface CalendarEvent {
   // Permission info (from GET /events/:id)
   canWrite?: boolean;
   readOnly?: boolean;
+  /** 12.7.1, detail only: formatted text (untrusted HTML, see EventNotes) and who gets mail when the event is deleted. */
+  descriptionHtml?: string | null;
+  deleteInforms?: 'attendees' | 'organizer' | null;
   /** 9.4: "Anzeigen als" */
   showAs?: ShowAs;
   /** 9.4: reminder of the owner (list: `reminder`, detail: the two fields) */

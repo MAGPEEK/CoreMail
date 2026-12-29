@@ -159,6 +159,10 @@ test('sender check: From must equal attendee, envelope attendee or same domain',
   assert.equal(isReplyFromAttendee(m, 'mallory@evil.example', 'bob@partner.example'), false);
   assert.equal(isReplyFromAttendee(mail('mallory@evil.example', b64Part), 'mallory@evil.example', 'bob@partner.example'), false);
   assert.equal(isReplyFromAttendee(m, '', 'bob@partner.example'), false);
+  // 12.7.1: another sender of the same domain cannot name the attendee beside the own address
+  for (const from of ['"Bob <bob@partner.example>" <eve@partner.example>', '(<bob@partner.example>) eve@partner.example', '<bob@partner.example>, <eve@partner.example>', 'bob@partner.example\r\nFrom: eve@partner.example']) {
+    assert.equal(isReplyFromAttendee(mail(from, b64Part), 'eve@partner.example', 'bob@partner.example'), false, from);
+  }
 });
 
 test('processITipInbound scopes the event lookup to the recipient and rejects foreign senders', async () => {

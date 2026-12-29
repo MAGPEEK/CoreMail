@@ -27,6 +27,9 @@
  * Ordering (RFC 5546 §2.1.5): REPLYs with a lower SEQUENCE than the event are
  * ignored; with the same SEQUENCE, a REPLY older (DTSTAMP) than the last one
  * applied for that attendee/instance is ignored. UIDs are compared exactly.
+ *
+ * 12.7.1: `METHOD:CANCEL` of an organizer removes the invitee's copy
+ * (calendar/invitation-cancel.ts), under the same sender rules.
  */
 import {
   findMainVEvent,
@@ -50,6 +53,10 @@ import { isAlignedWithAny } from '@coremail/core/domain-alignment';
 import { createLogger } from '@coremail/core';
 import { prisma } from './prisma/index.js';
 import { saveCalendarEvent } from './calendar/event-store.js';
+import { applyCancellationMail } from './calendar/invitation-cancel.js';
+import { findITipCancel } from './itip-reply.js';
+import { onlyFromAddress } from './mail-flow.js';
+import { normalizeSenderAddress } from './sender-identity.js';
 import { extractCalendarParts, findVCalendar, headerValue, splitHeadBody } from './mime/calendar-parts.js';
 
 export { extractCalendarParts, findVCalendar, MAX_CALENDAR_PART_CHARS } from './mime/calendar-parts.js';
@@ -86,6 +93,8 @@ export interface ITipContext {
   recipientUserId: string | null;
   /** Sender authentication verdict; null/empty = unauthenticated (REPLY ignored). */
   senderAuth: SenderAuth | null;
+  /** The mail goes to Junk, or a rule deletes it: a cancellation is not applied (nobody would see why the event is gone). */
+  junk?: boolean;
 }
 
 /**
@@ -98,7 +107,7 @@ export interface ITipContext {
 export function isAttendeeAuthenticated(attendeeEmail: string, auth: SenderAuth | null | undefined): boolean {
   if (!auth) return false;
   const attendee = attendeeEmail.toLowerCase();
-  if (auth.authenticatedSender && bare(auth.authenticatedSender) === attendee) return true;
+  if (auth.authenticatedSender && normalizeSenderAddress(auth.authenticatedSender) === attendee) return true;
   const domain = attendee.slice(attendee.lastIndexOf('@') + 1);
   if (!attendee.includes('@') || !domain) return false;
   return isAlignedWithAny(domain, auth.verifiedDomains ?? []);
@@ -140,25 +149,22 @@ export function parseITipReply(vcalText: string): ParsedReply | null {
 
 /** Extracts the REPLY from a raw mail buffer (null if none). */
 export function extractITipReply(rawBuffer: Buffer): ParsedReply | null {
-  for (const part of extractCalendarParts(rawBuffer.toString('utf8'))) {
+  return replyIn(extractCalendarParts(rawBuffer.toString('utf8')));
+}
+
+function replyIn(parts: string[]): ParsedReply | null {
+  for (const part of parts) {
     const r = parseITipReply(part);
     if (r) return r;
   }
   return null;
 }
 
-function bare(addr: string): string {
-  const m = /<([^>]*)>/.exec(addr);
-  return (m ? m[1]! : addr).trim().toLowerCase();
-}
-
 /** Pure: does the mail come from the attendee? From header == attendee; envelope = attendee or same domain. */
 export function isReplyFromAttendee(rawBuffer: Buffer, envelopeFrom: string, attendeeEmail: string): boolean {
-  const { head } = splitHeadBody(rawBuffer.subarray(0, Math.min(rawBuffer.length, 128 * 1024)).toString('utf8'));
-  const from = bare(headerValue(head, 'from'));
   const attendee = attendeeEmail.toLowerCase();
-  if (from !== attendee) return false;
-  const env = bare(envelopeFrom);
+  if (onlyFromAddress(rawBuffer) !== attendee) return false;
+  const env = normalizeSenderAddress(envelopeFrom);
   if (!env) return false;
   if (env === attendee) return true;
   const domainOf = (a: string) => a.slice(a.lastIndexOf('@') + 1);
@@ -248,7 +254,7 @@ export function applyReplyToIcal(icalText: string, email: string, partstat: stri
   return serializeComponent(root) + '\r\n';
 }
 
-async function recipientAddresses(userId: string): Promise<Set<string>> {
+export async function recipientAddresses(userId: string): Promise<Set<string>> {
   const [user, aliases] = await Promise.all([
     prisma.user.findUnique({ where: { id: userId }, select: { email: true } }),
     prisma.emailAlias.findMany({ where: { targetUserId: userId, active: true }, select: { address: true } }),
@@ -259,18 +265,23 @@ async function recipientAddresses(userId: string): Promise<Set<string>> {
 /**
  * Processes an incoming iTIP REPLY mail: verify sender, find the event by UID
  * in the recipient's own calendars, check organizer + SEQUENCE/DTSTAMP, update
- * the attendee in the `attendees` column and in `icalData`.
+ * the attendee in the `attendees` column and in `icalData`. A CANCEL removes the event or the date.
  * Returns `true` if an event was actually updated, otherwise `false`.
  */
 export async function processITipInbound(rawBuffer: Buffer, ctx: ITipContext): Promise<boolean> {
   if (!ctx.recipientUserId) return false;
+  let parts: string[];
   let reply: ParsedReply | null;
   try {
-    reply = extractITipReply(rawBuffer);
+    parts = extractCalendarParts(rawBuffer.toString('utf8'));
+    reply = replyIn(parts);
   } catch {
     return false;
   }
-  if (!reply) return false;
+  if (!reply) {
+    const cancel = findITipCancel(parts);
+    return cancel ? applyCancellationMail(rawBuffer, cancel, { ...ctx, recipientUserId: ctx.recipientUserId }) : false;
+  }
   if (!isReplyFromAttendee(rawBuffer, ctx.envelopeFrom, reply.attendeeEmail)) return false;
   // The From header alone is forgeable: the attendee must be authenticated.
   if (!isAttendeeAuthenticated(reply.attendeeEmail, ctx.senderAuth)) return false;

@@ -3,17 +3,20 @@
  *
  *   GET  /api/v1/mail/messages/:id/invitation → { invitation: … | null }
  *   POST /api/v1/mail/messages/:id/invitation { answer: 'ACCEPTED' | 'TENTATIVE' | 'DECLINED' }
+ *   DELETE /api/v1/mail/messages/:id/invitation/event → the event a cancellation mail names is removed (12.7.1)
  *
  * The answer is written into the user's calendar and mailed to the organizer (storage
- * calendar/invitation-response.ts, shared with ActiveSync). The message stays where it is; a
- * decline leaves nothing in the calendar, so it is remembered as a keyword of the message.
+ * calendar/invitation-response.ts, shared with ActiveSync). An accepted invitation moves from the
+ * inbox to Trash (12.7.1), other answers leave the message where it is; a decline leaves nothing in
+ * the calendar, so it is remembered as a keyword of the message.
  * No invitation is offered in Junk or while the calendar module is off.
  */
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
 import {
-  prisma, modifyFlags, loadRawMessage, checkSendQuota, consumeSendRate, isWebmailFeatureEnabled,
+  prisma, modifyFlags, moveMessages, loadRawMessage, checkSendQuota, consumeSendRate, isWebmailFeatureEnabled,
   loadInvitation, storeInvitationAnswer, invitationReply, type Invitation, type InvitationStoreError,
+  loadCancellation, removeCancelled, type Cancellation,
 } from '@coremail/storage';
 import { getOutboundJobOptions } from '@coremail/storage/queue-options';
 import { createLogger } from '@coremail/core';
@@ -31,7 +34,7 @@ const AnswerSchema = z.object({ answer: z.enum(['ACCEPTED', 'TENTATIVE', 'DECLIN
 const REFUSED: Record<InvitationStoreError, string> = {
   'own-meeting': 'Sie sind selbst Organisator dieses Termins',
   'other-organizer': 'Dieser Termin gehört einem anderen Organisator',
-  outdated: 'Diese Einladung ist überholt. Im Kalender steht bereits eine neuere Fassung.',
+  outdated: 'Diese Einladung ist überholt. Es gibt eine neuere Fassung oder eine Absage.',
   'single-occurrence': 'Die Terminserie zu dieser Einladung steht nicht in Ihrem Kalender',
   'unsafe-rule': 'Die Wiederholung dieses Termins wird nicht unterstützt',
   'no-calendar': 'Kein Kalender vorhanden',
@@ -39,10 +42,17 @@ const REFUSED: Record<InvitationStoreError, string> = {
   conflict: 'Der Termin wurde gerade geändert. Bitte noch einmal versuchen.',
 };
 
-type OwnMessage = { id: string; flags: string[]; folder: { mailboxId: string; name: string } };
+type OwnMessage = { id: string; folderId: string; flags: string[]; folder: { mailboxId: string; name: string } };
 
-/** The message and its invitation; answers the request itself (null) when there is none to show. */
-async function invitationOf(req: Request, res: Response): Promise<{ msg: OwnMessage; invitation: Invitation } | null> {
+/** An invitee's answer to the organizer, sent as mail of the account (also: a meeting deleted in the calendar). */
+export async function queueInvitationReply(userId: string, reply: ReturnType<typeof invitationReply>): Promise<void> {
+  await getOutboundQueue().add('send', {
+    messageId: `invitation-${crypto.randomUUID()}`, from: reply.from, to: [reply.to], senderUserId: userId, rawMessage: reply.raw.toString('base64'),
+  }, await getOutboundJobOptions());
+}
+
+/** The message and its invitation or cancellation; answers the request itself (null) when there is none to show. */
+async function invitationOf(req: Request, res: Response): Promise<{ msg: OwnMessage; invitation: Invitation | null; cancellation: Cancellation | null } | null> {
   const { userId } = req.apiUser!;
   const msg = await prisma.message.findFirst({
     where: { id: (req.params as { id: string }).id, deletedAt: null, folder: { mailbox: { userId } } },
@@ -60,13 +70,27 @@ async function invitationOf(req: Request, res: Response): Promise<{ msg: OwnMess
     return null;
   }
   const invitation = await loadInvitation(userId, raw);
-  return invitation && invitation.problem !== 'own-meeting' ? { msg, invitation } : none();
+  if (invitation) return invitation.problem !== 'own-meeting' ? { msg, invitation, cancellation: null } : none();
+  const cancellation = await loadCancellation(userId, raw);
+  return cancellation ? { msg, invitation: null, cancellation } : none();
 }
 
 invitationRouter.get('/messages/:id/invitation', requireAuth, async (req: Request, res: Response) => {
   const found = await invitationOf(req, res);
   if (!found) return;
-  const { msg, invitation: inv } = found;
+  const { msg, invitation: inv, cancellation } = found;
+  if (!inv) {
+    const { cancel, effect } = cancellation!;
+    const at = cancel.event;
+    res.json({
+      invitation: {
+        summary: cancel.summary, location: at?.location ?? '', start: at?.start ?? null, end: at?.end ?? null, allDay: at?.allDay ?? false, recurring: !!at?.rrule,
+        organizer: cancel.organizer, problem: effect === 'outdated' ? 'outdated' : null, answer: null,
+        cancelled: true, inCalendar: effect !== 'none',
+      },
+    });
+    return;
+  }
   const ev = inv.request.event;
   res.json({
     invitation: {
@@ -85,6 +109,7 @@ invitationRouter.post('/messages/:id/invitation', requireAuth, async (req: Reque
   const found = await invitationOf(req, res);
   if (!found) return;
   const { msg, invitation } = found;
+  if (!invitation) { res.status(409).json({ error: 'Dieser Termin wurde abgesagt', code: 'NO_INVITATION' }); return; }
   const refuse = (reason: InvitationStoreError) => { res.status(409).json({ error: REFUSED[reason], code: 'INVITATION_REFUSED', reason }); };
   if (invitation.problem && !(invitation.problem === 'single-occurrence' && answer === 'DECLINED')) { refuse(invitation.problem); return; }
   const { language } = (await loadPreferences(userId)).regional;
@@ -109,14 +134,41 @@ invitationRouter.post('/messages/:id/invitation', requireAuth, async (req: Reque
 
   const reply = invitationReply(invitation, answer, language);
   try {
-    await getOutboundQueue().add('send', {
-      messageId: `invitation-${crypto.randomUUID()}`, from: reply.from, to: [reply.to], senderUserId: userId, rawMessage: reply.raw.toString('base64'),
-    }, await getOutboundJobOptions());
+    await queueInvitationReply(userId, reply);
   } catch (err) {
     log.error({ err, userId, id: msg.id }, 'Invitation answer stored but not queued');
     res.status(503).json({ error: 'Der Kalender ist aktualisiert, aber der Absender wurde nicht informiert. Bitte noch einmal antworten.', code: 'REPLY_NOT_SENT' });
     return;
   }
-  log.info({ userId, id: msg.id, answer }, 'Invitation answered');
-  res.json({ ok: true, answer });
+  // the answers that clear the inbox
+  const moved = answer === 'ACCEPTED' && msg.folder.name === 'INBOX' && await moveToTrash(msg);
+  log.info({ userId, id: msg.id, answer, moved }, 'Invitation answered');
+  res.json({ ok: true, answer, moved });
+});
+
+/** False when it could not be moved: the answer is stored and sent all the same. */
+async function moveToTrash(msg: OwnMessage): Promise<boolean> {
+  const { mailboxId } = msg.folder;
+  try {
+    const trash = await prisma.folder.findFirst({ where: { mailboxId, name: 'Trash' }, select: { id: true } });
+    if (!trash) return false;
+    const moved = await prisma.$transaction((tx) => moveMessages(tx, [msg.id], trash.id, {
+      targetMailboxId: mailboxId, sourceMailboxId: mailboxId, where: { folderId: msg.folderId, deletedAt: null },
+    }));
+    return moved.mapping.length > 0;
+  } catch (err) {
+    log.warn({ err, id: msg.id }, 'Accepted invitation not moved to Trash');
+    return false;
+  }
+}
+
+// the button of a cancellation mail; no reply goes out
+invitationRouter.delete('/messages/:id/invitation/event', requireAuth, async (req: Request, res: Response) => {
+  const found = await invitationOf(req, res);
+  if (!found) return;
+  const { cancellation } = found;
+  if (!cancellation) { res.status(409).json({ error: 'Diese Nachricht ist keine Absage', code: 'NO_CANCELLATION' }); return; }
+  if (cancellation.effect === 'outdated') { res.status(409).json({ error: 'Diese Absage ist überholt. Im Kalender steht bereits eine neuere Fassung.', code: 'INVITATION_REFUSED', reason: 'outdated' }); return; }
+  if (await removeCancelled(cancellation) === 'conflict') { res.status(409).json({ error: REFUSED.conflict, code: 'INVITATION_REFUSED', reason: 'conflict' }); return; }
+  res.json({ ok: true });
 });

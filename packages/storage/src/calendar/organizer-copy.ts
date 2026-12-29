@@ -4,6 +4,7 @@
  * (or deletes) only itself.
  */
 import { prisma } from '../prisma/index.js';
+import { recipientAddresses } from '../itip-inbound.js';
 
 export interface MeetingWriter {
   /** The acting user (id + login address). */
@@ -35,4 +36,16 @@ export async function isOrganizerCopy(organizer: string | null, writer: MeetingW
     select: { id: true },
   });
   return alias !== null;
+}
+
+/**
+ * 12.7.1: does deleting this copy cancel the meeting for everyone? Only in the organizer's own calendar, or for
+ * a meeting the acting user organized in the calendar of somebody it does not invite (there is no other copy).
+ * A delegate deleting an invitee's copy of the own meeting removes only that copy.
+ */
+export async function deleteCancelsMeeting(organizer: string | null, attendees: readonly string[], writer: MeetingWriter): Promise<boolean> {
+  if (!organizer) return true;
+  const owner = await recipientAddresses(writer.calendarOwnerId);
+  if (owner.has(calendarAddress(organizer))) return true;
+  return !attendees.some((a) => owner.has(calendarAddress(a))) && isOrganizerCopy(organizer, writer);
 }
