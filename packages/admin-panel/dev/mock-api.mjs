@@ -345,7 +345,10 @@ function route(method, url, body) {
     return { folderId: id, folderName: f?.name ?? id, entries: folderEntries(id), inherited: [] };
   }
   if (/\/aliases$/.test(path)) return [];
-  if (/\/delegates$/.test(path)) return [];
+  if (/\/delegates$/.test(path)) return [
+    { id: 'd1', granteeId: 'g1', permission: 'FULL_ACCESS', autoMap: true, grantee: { id: 'g1', email: 'info@very-long-domain-name-example.test', displayName: 'Maximiliane Musterfrau' } },
+    { id: 'd2', granteeId: 'g2', permission: 'SEND_ON_BEHALF', autoMap: false, grantee: { id: 'g2', email: 'max@example.test', displayName: 'Max' } },
+  ];
   if (/\/mail-flow$/.test(path)) return method === 'PUT' ? { ...mailFlow(), ...body } : mailFlow();
   if (path === '/admin/protocol-access/overview') return protocolOverview();
   if (path === '/admin/protocol-access' && method === 'PUT') { Object.assign(access, body); return { changedUsers: 42 }; }

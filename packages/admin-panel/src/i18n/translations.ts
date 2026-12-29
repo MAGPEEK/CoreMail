@@ -1098,7 +1098,7 @@ const de = {
   prot_attach_add:           'Hinzufügen',
 
   // ── Mailbox delegation ────────────────────────────────────────────────────
-  delegate_section:          'Zugriffsrechte / Delegate Access',
+  delegate_section:          'Zugriffsrechte',
   delegate_granted_to:       'Zugriff gewährt an',
   delegate_no_delegates:     'Kein Benutzer hat Zugriff auf dieses Postfach',
   delegate_add:              'Zugriff gewähren',
@@ -2411,7 +2411,7 @@ const en: { [K in keyof DE]: string } = {
   prot_attach_add:           'Add',
 
   // ── Mailbox delegation ────────────────────────────────────────────────────
-  delegate_section:          'Delegate Access',
+  delegate_section:          'Access rights',
   delegate_granted_to:       'Access granted to',
   delegate_no_delegates:     'No users have access to this mailbox',
   delegate_add:              'Grant Access',

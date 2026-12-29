@@ -22,6 +22,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - Admin panel: section headings are larger than normal text. Webmail policies: the first switches of the three
   groups stand on one line, and each heading has a line below it.
 
+### Fixed
+
+- Admin panel, mailboxes: the access rights in the side panel were cut off at the right edge, so the permission and the
+  button to revoke it could not be seen. They are a list now that fits every width.
+
 ---
 
 ## [12.6.0] — 2026-12-28 — Backup schedules, server status, sign-in and protection pages

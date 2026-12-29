@@ -924,52 +924,44 @@ function DelegateSection({
 
   return (
     <div className="bg-surface border border-line rounded-lg overflow-hidden">
-      <p className="text-xs font-medium text-fg-subtle px-4 py-2 bg-surface-2 border-b border-line flex items-center gap-1.5">
-        <Users size={12} /> {t('delegate_section')}
-      </p>
+      <h3 className="text-base font-semibold text-fg px-4 py-2 bg-surface-2 border-b border-line flex items-center gap-1.5">
+        <Users size={14} aria-hidden="true" /> {t('delegate_section')}
+      </h3>
 
       {/* Existing delegates */}
       {delegates.length === 0 ? (
         <p className="px-4 py-3 text-xs text-fg-subtle">{t('delegate_no_delegates')}</p>
       ) : (
-        <table className="w-full text-xs">
-          <thead>
-            <tr className="border-b border-line">
-              <th className="text-left px-4 py-1.5 text-fg-subtle font-medium">{t('delegate_user')}</th>
-              <th className="text-left px-4 py-1.5 text-fg-subtle font-medium">{t('delegate_permission')}</th>
-              <th className="px-4 py-1.5" />
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-line">
-            {delegates.map((d) => (
-              <tr key={d.id} className="hover:bg-surface-2">
-                <td className="px-4 py-1.5">
-                  <span className="font-medium text-fg-muted">{d.grantee.displayName}</span>
-                  <span className="text-fg-subtle ml-1">({d.grantee.email})</span>
-                </td>
-                <td className="px-4 py-1.5 text-fg-muted">
+        // a list, not a table: the pane is narrow and a long address must not push "revoke" out of it
+        <ul className="divide-y divide-line text-xs">
+          {delegates.map((d) => (
+            <li key={d.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2">
+              <div className="min-w-32 flex-1">
+                <p className="break-words font-medium text-fg">{d.grantee.displayName || d.grantee.email}</p>
+                {d.grantee.displayName && <p className="break-all text-fg-subtle">{d.grantee.email}</p>}
+                <p className="text-fg-muted">
                   {t((PERM_LABELS[d.permission] ?? d.permission) as Parameters<typeof t>[0])}
-                  {d.autoMap === false && <span className="ml-1 text-fg-subtle">({t('shared_perm_not_automapped')})</span>}
-                </td>
-                <td className="px-4 py-1.5 text-right">
-                  <button
-                    onClick={() => onRevoke(d.granteeId)}
-                    disabled={isPending}
-                    className="text-danger-fg hover:text-danger-fg disabled:opacity-40 text-xs"
-                  >
-                    {t('delegate_revoke')}
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                  {d.autoMap === false && <span className="text-fg-subtle"> ({t('shared_perm_not_automapped')})</span>}
+                </p>
+              </div>
+              <button type="button"
+                onClick={() => onRevoke(d.granteeId)}
+                disabled={isPending}
+                aria-label={`${t('delegate_revoke')}: ${d.grantee.email}`}
+                className="btn-secondary shrink-0 text-xs text-danger-fg disabled:opacity-40"
+              >
+                {t('delegate_revoke')}
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
 
       {/* Grant access form */}
       <div className="px-4 py-3 border-t border-line bg-surface-2/50 flex items-center gap-2 flex-wrap">
         <select
-          className="input text-xs flex-1 min-w-40"
+          className="input text-xs w-full"
+          aria-label={t('delegate_user')}
           value={delegateForm.granteeId}
           onChange={(e) => onFormChange({ ...delegateForm, granteeId: e.target.value })}
         >
@@ -979,7 +971,8 @@ function DelegateSection({
           ))}
         </select>
         <select
-          className="input text-xs w-44"
+          className="input text-xs w-full"
+          aria-label={t('delegate_permission')}
           value={delegateForm.permission}
           onChange={(e) => onFormChange({ ...delegateForm, permission: e.target.value as PermType })}
         >
@@ -994,7 +987,7 @@ function DelegateSection({
         <button
           onClick={onGrant}
           disabled={!delegateForm.granteeId || isPending}
-          className="btn-primary text-xs py-1.5 px-3 disabled:opacity-40 flex items-center gap-1"
+          className="btn-primary ml-auto text-xs py-1.5 px-3 disabled:opacity-40 flex items-center gap-1"
         >
           {isPending && <Loader2 size={11} className="animate-spin" />}
           {t('delegate_add')}
