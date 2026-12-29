@@ -115,7 +115,7 @@ immediately visible in IMAP clients and in the MWA, and vice versa.
 - **WebSocket**: `{"@type":"Request",…}` → `{"@type":"Response",…}`; `WebSocketPushEnable`
   enables `StateChange` messages; errors as `RequestError`.
 - **Web Push**: verified `PushSubscription`s receive `StateChange` encrypted
-  (RFC 8291) with a VAPID signature when `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY` are set.
+  (RFC 8291) with a VAPID signature (`VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY`, else a pair derived from `JWT_SECRET` + `PEPPER`).
   The public key is in the session under `urn:ietf:params:jmap:webpush-vapid`.
 
 The source of changes is the Redis channel `mailbox:changes` (9.4, docs/realtime.md): the

@@ -23,7 +23,6 @@ import { useMailActions } from '../hooks/useMailActions.js';
 import { threadActionBody, threadIdsInFolder } from '../lib/conversationView.js';
 import { threadQuery } from '../hooks/useThread.js';
 import { toastError } from '../lib/errors.js';
-import { EmptyReader } from '../components/Skeleton.js';
 import { useActiveMailbox, ACCESSIBLE_MAILBOXES_KEY } from '../hooks/useActiveMailbox.js';
 import { useMailDeepLink } from '../hooks/useMailDeepLink.js';
 import {
@@ -311,13 +310,16 @@ export function MailPage() {
       {/* 10.10: a conversation (conversation view) or a single message */}
       {selectedThreadId ? <ConversationReader threadId={selectedThreadId} /> : <MessageReader messageId={selectedMessageId} />}
     </section>
-  ) : (
+  ) : selectedIds.size > 0 ? (
     <section aria-label={t('mail_region_content')} className={`flex-1 flex flex-col min-w-0 min-h-0 ${PANE_CARD_CLASS}`}>
       {contentStrip}
-      {selectedIds.size > 0
-        ? <div className="flex-1 flex items-center justify-center text-fg-subtle text-sm">{selectedIds.size} Nachrichten ausgewählt</div>
-        : readingPane !== 'off' ? <EmptyReader /> : null}
+      <div className="flex-1 flex items-center justify-center text-fg-subtle text-sm">{selectedIds.size} Nachrichten ausgewählt</div>
     </section>
+  ) : (
+    // 12.6.2: nothing selected — no card, the background shows; only open drafts keep their tab row
+    <div className="flex-1 min-w-0 min-h-0">
+      {contentStrip && <section aria-label={t('mail_region_content')} className={PANE_CARD_CLASS}>{contentStrip}</section>}
+    </div>
   ));
   /** The list card: header, search, filter / selection bar, rows, status line (MessageList). */
   const listCard = (folderId: string, className: string, style?: React.CSSProperties, leading?: ReactNode) => (

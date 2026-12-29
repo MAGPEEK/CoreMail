@@ -13,6 +13,21 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [12.6.2] — 2026-12-29 — Push notifications without setup
+
+### Changed
+
+- Webmail: with no message selected, the content card is not drawn and the background shows. It comes back with the message.
+- JMAP: the VAPID key of the server (RFC 9749) is announced on every installation.
+
+### Fixed
+
+- Webmail: turning on browser notifications failed with "Der Server ist nicht für Push-Benachrichtigungen eingerichtet"
+  on Kubernetes and on installations from before 10.4. Without `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` the server now
+  derives the key pair from `JWT_SECRET` + `PEPPER`. A configured pair still wins.
+
+---
+
 ## [12.6.1] — 2026-12-29 — Certificate groups start closed, clearer headings
 
 ### Changed

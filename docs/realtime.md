@@ -129,8 +129,9 @@ re-checks it). See [mapi.md](mapi.md).
 Settings → **Benachrichtigungen**: opt-in per browser. The webmail registers
 `/sw.js` (with `/sw-logic.js`, no fetch handler, no offline caching), asks for
 notification permission, subscribes with the server's VAPID key
-(`GET /api/v1/push/vapid-public-key`; 503 without `VAPID_PUBLIC_KEY` /
-`VAPID_PRIVATE_KEY`) and registers the subscription (`POST /api/v1/push/subscribe`,
+(`GET /api/v1/push/vapid-public-key`: `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`,
+else a pair derived from `JWT_SECRET` + `PEPPER` — storage `vapid-keys.ts`; 503 when
+only one of the two variables is set) and registers the subscription (`POST /api/v1/push/subscribe`,
 topic `mail.new`). Turning it off unsubscribes the browser and calls
 `POST /api/v1/push/unsubscribe`.
 

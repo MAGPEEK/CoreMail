@@ -13,6 +13,7 @@ export * from './transport-rules.js';
 export * from './itip-inbound.js';
 export * from './protocol-cert.js';
 export * from './private-key-crypto.js';
+export * from './vapid-keys.js';
 export * from './private-key-migration.js';
 export * from './sender-identity.js';
 export * from './spoof-settings.js';

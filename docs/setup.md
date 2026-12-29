@@ -134,7 +134,7 @@ or `DATABASE_URL` is still missing.
 
 `MFA_ENCRYPTION_KEY`, `BACKUP_ENCRYPTION_KEY`, `AUDIT_EXPORT_SIGNING_KEY` and
 the VAPID pair are generated **only for a fresh installation**. An existing
-installation derives the first two from `JWT_SECRET` + `PEPPER` (and signs audit
+installation derives the first two and the VAPID pair from `JWT_SECRET` + `PEPPER` (and signs audit
 exports with a derived key) — a newly generated MFA key would make every enrolled
 TOTP secret and every stored certificate key unreadable, a new backup key would
 not open older backups. For an existing installation these keys stay unset in

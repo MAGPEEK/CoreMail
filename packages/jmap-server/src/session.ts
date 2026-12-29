@@ -7,7 +7,7 @@ import { LIMITS } from './settings.js';
 import { MAX_DELAYED_SEND_SEC } from './limits.js';
 import {
   CAP_BLOB, CAP_CORE, CAP_MAIL, CAP_PRINCIPALS, CAP_PRINCIPALS_OWNER, CAP_QUOTA,
-  CAP_SUBMISSION, CAP_VACATION, CAP_VAPID, CAP_WEBSOCKET, VAPID_PUBLIC_KEY,
+  CAP_SUBMISSION, CAP_VACATION, CAP_VAPID, CAP_WEBSOCKET, VAPID,
 } from './capabilities.js';
 
 export function sessionStateFor(accounts: Map<string, AccountContext>): string {
@@ -90,8 +90,8 @@ export function buildSession(user: JmapUser, accounts: Map<string, AccountContex
     [CAP_PRINCIPALS]: {},
     [CAP_WEBSOCKET]: { url: `${wsBase}/jmap/ws`, supportsPush: true },
   };
-  if (VAPID_PUBLIC_KEY) {
-    capabilities[CAP_VAPID] = { applicationServerKey: VAPID_PUBLIC_KEY };
+  if (VAPID) {
+    capabilities[CAP_VAPID] = { applicationServerKey: VAPID.publicKey };
   }
 
   return {

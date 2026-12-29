@@ -46,8 +46,6 @@ export const uxMailDe = {
   mlx_open_mailbox_hidden:           'Ausgeblendet',
   mlx_open_mailbox_add:              'Hinzufügen',
   mlx_folders_error:                 'Die Ordner konnten nicht geladen werden.',
-  mlx_reader_empty_title:            'Nachricht auswählen',
-  mlx_reader_empty_sub:              'Wählen Sie eine Nachricht aus der Liste, um sie zu lesen.',
 } as const;
 
 export const uxMailEn: Record<keyof typeof uxMailDe, string> = {
@@ -95,6 +93,4 @@ export const uxMailEn: Record<keyof typeof uxMailDe, string> = {
   mlx_open_mailbox_hidden:           'Hidden',
   mlx_open_mailbox_add:              'Add',
   mlx_folders_error:                 'The folders could not be loaded.',
-  mlx_reader_empty_title:            'Select a message',
-  mlx_reader_empty_sub:              'Select a message in the list to read it.',
 };

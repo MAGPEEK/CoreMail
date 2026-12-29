@@ -331,7 +331,7 @@ RSPAMD_CONTROLLER_PASSWORD=<openssl rand -hex 20>
 # RSPAMD_NET_PREFIX=10.253.253             # app <-> rspamd /29 network
 
 # ─── VAPID Web Push — optional ───────────────────────────────────────────────
-# Generate keys: npx web-push generate-vapid-keys
+# Empty = key pair derived from JWT_SECRET + PEPPER. Own pair: npx web-push generate-vapid-keys
 VAPID_PUBLIC_KEY=
 VAPID_PRIVATE_KEY=
 VAPID_SUBJECT=mailto:admin@example.com
@@ -640,7 +640,6 @@ docker exec coremail ss -tlnp
 - [ ] DKIM key generated in the BCP and DNS record set
 - [ ] Automatic backup configured and restore tested
 - [ ] Log level set to `warn` or `error` for production
-- [ ] VAPID keys generated (for browser push notifications, optional)
 - [ ] GeoIP country filter configured (optional; the image ships the DB-IP Lite database, a MaxMind GeoLite2 file is optional)
 
 ---

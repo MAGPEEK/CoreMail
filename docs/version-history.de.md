@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v12.6.2** — Webmail: Browser-Benachrichtigungen funktionieren ohne Einrichtung; keine leere rechte Spalte, solange keine Nachricht ausgewählt ist ([Release Notes](releases/v12.6.2.md)).
 - **v12.6.1** — Zertifikate: Die Gruppen je Domain sind beim Öffnen eingeklappt; deutlichere Überschriften im Admin-Panel, Webmail-Richtlinien ausgerichtet; Zugriffsrechte eines Postfachs nicht mehr abgeschnitten ([Release Notes](releases/v12.6.1.md)).
 - **v12.6.0** — Backup-Zeitpläne und Aufbewahrung: übersichtlichere Seiten, feste Ortszeit in Sommer und Winter, verpasste Sicherungen werden nachgeholt; Serverzustand, Mehrstufige Anmeldung, LDAP, Angriffsschutz und Globale Einstellungen: übersichtlichere Seiten; Mails zum Zurücksetzen des Passworts kommen auch an fremden Adressen an ([Release Notes](releases/v12.6.0.md)).
 - **v12.5.0** — Protokolle & Clients: übersichtlichere Seite, die auch die Ports prüft; Webmail-Richtlinien: übersichtlichere Seite, Ausnahmen von Domains und Postfächern sichtbar, gesperrte Dateitypen auch in der gespeicherten Mail gesperrt ([Release Notes](releases/v12.5.0.md)).

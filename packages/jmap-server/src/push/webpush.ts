@@ -12,10 +12,9 @@ import https from 'node:https';
 import webPush from 'web-push';
 import { createLogger, assertPublicHttpsUrl, safeLookup } from '@coremail/core';
 import { prisma } from '@coremail/storage';
-import { VAPID_PUBLIC_KEY } from '../capabilities.js';
+import { VAPID } from '../capabilities.js';
 
 const log = createLogger('jmap:webpush');
-const VAPID_PRIVATE_KEY = process.env['VAPID_PRIVATE_KEY'] ?? '';
 const VAPID_SUBJECT = process.env['VAPID_SUBJECT'] ?? 'mailto:admin@coremail.local';
 let vapidReady = false;
 
@@ -23,8 +22,8 @@ const pushAgent = new https.Agent({ lookup: safeLookup as never, keepAlive: true
 
 function ensureVapid(): boolean {
   if (vapidReady) return true;
-  if (!VAPID_PUBLIC_KEY || !VAPID_PRIVATE_KEY) return false;
-  webPush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
+  if (!VAPID) return false;
+  webPush.setVapidDetails(VAPID_SUBJECT, VAPID.publicKey, VAPID.privateKey);
   vapidReady = true;
   return true;
 }

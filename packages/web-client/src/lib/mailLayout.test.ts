@@ -48,6 +48,12 @@ test('10.7: three cards with labelled regions; the folder card is a card like th
   assert.match(page, /className=\{`h-full \$\{FOLDER_PANE_CLASS\}`\}/);
 });
 
+test('12.6.2: nothing selected — no empty content card, open drafts keep their tab row', () => {
+  const page = read('pages/MailPage.tsx');
+  assert.doesNotMatch(page, /EmptyReader/);
+  assert.match(page, /\{contentStrip && <section aria-label=\{t\('mail_region_content'\)\} className=\{PANE_CARD_CLASS\}>\{contentStrip\}<\/section>\}/);
+});
+
 test('shared / delegated mailboxes open in the mail view (no separate page)', () => {
   assert.equal(existsSync(join(src, 'pages/SharedMailboxPage.tsx')), false);
   const app = read('App.tsx');

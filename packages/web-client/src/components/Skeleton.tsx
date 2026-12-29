@@ -1,4 +1,4 @@
-import { Inbox, Mail, Search } from 'lucide-react';
+import { Inbox, Search } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useT } from '../i18n/useT.js';
 
@@ -120,17 +120,6 @@ export function EmptyFilter() {
       icon={<Inbox size={36} strokeWidth={1.5} />}
       title={t('empty_filter')}
       subtitle={t('empty_filter_sub')}
-    />
-  );
-}
-
-export function EmptyReader() {
-  const t = useT();
-  return (
-    <EmptyState
-      icon={<Mail size={36} strokeWidth={1.5} />}
-      title={t('mlx_reader_empty_title')}
-      subtitle={t('mlx_reader_empty_sub')}
     />
   );
 }

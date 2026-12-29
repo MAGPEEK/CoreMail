@@ -4,9 +4,7 @@
  * Sends Web Push notifications (RFC 8030) to subscribed browsers/devices.
  * Uses the VAPID (Voluntary Application Server Identification) protocol.
  *
- * VAPID keys are generated once and stored in ENV:
- *   VAPID_PUBLIC_KEY  — base64url encoded public key (sent to clients)
- *   VAPID_PRIVATE_KEY — base64url encoded private key (server secret)
+ * Key pair: vapidKeys() in storage (VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY, else derived).
  *   VAPID_SUBJECT     — mailto: or https: contact URL for push services
  *
  * Topics:
@@ -17,6 +15,7 @@
 
 import webPush from 'web-push';
 import { prisma } from '@coremail/storage/prisma';
+import { vapidKeys } from '@coremail/storage';
 import https from 'node:https';
 import { createLogger, assertPublicHttpsUrl, safeLookup } from '@coremail/core';
 import { isNotifiable, mailNotification } from './mail-notification.js';
@@ -25,9 +24,8 @@ import { currentBranding } from './branding/state.js';
 const log = createLogger('push');
 
 // Configure VAPID once at module load
-const VAPID_PUBLIC_KEY  = process.env['VAPID_PUBLIC_KEY']  ?? '';
-const VAPID_PRIVATE_KEY = process.env['VAPID_PRIVATE_KEY'] ?? '';
-const VAPID_SUBJECT     = process.env['VAPID_SUBJECT']     ?? 'mailto:admin@coremail.local';
+const VAPID = vapidKeys();
+const VAPID_SUBJECT = process.env['VAPID_SUBJECT']     ?? 'mailto:admin@coremail.local';
 
 let vapidConfigured = false;
 
@@ -41,11 +39,11 @@ const pushAgent = new https.Agent({ lookup: safeLookup as never, keepAlive: true
 
 function ensureVapidConfigured(): void {
   if (vapidConfigured) return;
-  if (!VAPID_PUBLIC_KEY || !VAPID_PRIVATE_KEY) {
-    log.warn('VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY not set — push notifications disabled');
+  if (!VAPID) {
+    log.warn('Only one of VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY is set — push notifications disabled');
     return;
   }
-  webPush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
+  webPush.setVapidDetails(VAPID_SUBJECT, VAPID.publicKey, VAPID.privateKey);
   vapidConfigured = true;
 }
 
@@ -153,5 +151,5 @@ export async function broadcastPush(topic: string, payload: PushPayload): Promis
 
 /** Return the VAPID public key for the client to use in push subscription. */
 export function getVapidPublicKey(): string {
-  return VAPID_PUBLIC_KEY;
+  return VAPID?.publicKey ?? '';
 }
