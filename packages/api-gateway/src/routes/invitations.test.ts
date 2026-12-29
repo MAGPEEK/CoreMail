@@ -66,7 +66,8 @@ installFakePrisma({
 
 const express = (await import('express')).default;
 const core = await import('@coremail/core');
-const { processITipInbound } = await import('@coremail/storage');
+const { processITipInbound, insertCalendarEvent } = await import('@coremail/storage');
+const { splitIcsObjects } = await import('../lib/ics-import.js');
 const { invitationRouter } = await import('./invitations.js');
 
 let server: Server;
@@ -184,6 +185,25 @@ test('answering an older mail keeps the attendees of the newer version', async (
   Object.assign(events[0]!, { icalData: String(events[0]!['icalData']).replace('SEQUENCE:0', 'SEQUENCE:1').replace('END:VEVENT', 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:carl@ex.com\r\nEND:VEVENT') });
   assert.equal((await call('POST', 'TENTATIVE')).status, 200);
   assert.deepEqual((events[0]!['attendees'] as Row[]).map((a) => [a['email'], a['partstat']]), [['bob@ex.com', 'TENTATIVE'], ['carl@ex.com', 'ACCEPTED']]);
+});
+
+test('an invitation imported into the calendar before (without an answer) can be answered', async () => {
+  const [obj] = splitIcsObjects(ICS, () => 'x', 1e6) as Array<{ uid: string; icalData: string }>;
+  for (const column of ['olga@ex.com', null]) {
+    events = [];
+    queued = [];
+    assert.equal((await insertCalendarEvent({ calendarId: 'c1', uid: obj!.uid, icalData: obj!.icalData })).ok, true);
+    assert.equal(events[0]!['organizer'], 'olga@ex.com');
+    events[0]!['organizer'] = column;
+    const inv = (await shown())!;
+    assert.deepEqual([inv['problem'], inv['answer']], [null, null]);
+    assert.equal((await call('POST', 'ACCEPTED')).status, 200);
+    assert.deepEqual([events.length, queued.length], [1, 1]);
+    assert.equal((await shown())!['answer'], 'ACCEPTED');
+  }
+  // nobody named anywhere: not the organizer's event
+  Object.assign(events[0]!, { organizer: null, icalData: String(events[0]!['icalData']).replace(/ORGANIZER.*\r\n/, '') });
+  assert.equal((await shown())!['problem'], 'other-organizer');
 });
 
 test('queue down: the calendar is written, the user hears that nobody was informed and may answer again', async () => {

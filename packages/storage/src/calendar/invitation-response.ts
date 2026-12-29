@@ -140,7 +140,8 @@ export async function loadInvitation(userId: string, raw: Buffer): Promise<Invit
   if (!existing) return { ...base, problem: null };
   // Only the same organizer may change an event. Otherwise anybody who learnt a UID (e.g. from an
   // invite the user sent) could overwrite or — via decline — delete the user's own event.
-  if (normalizeAddress(existing.organizer) !== organizer) return { ...base, problem: 'other-organizer' };
+  // (a row of an older release may name the organizer only in its object)
+  if (normalizeAddress(existing.organizer ?? parseCalendarObject(existing.icalData)?.main.organizer) !== organizer) return { ...base, problem: 'other-organizer' };
   return { ...base, existing, ...compareInvitation(request, existing.icalData, email) };
 }
 
