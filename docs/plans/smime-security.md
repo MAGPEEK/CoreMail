@@ -618,7 +618,7 @@ export function addressesCovered(addresses: string[], caDomains: string[]): { co
 
 // p12.ts
 export class P12Error extends Error { readonly code: 'wrong-password' | 'unreadable' | 'no-key' | 'too-large' }
-export function readP12(file: Buffer, password: string): { privateKey: KeyObject; certDer: Buffer; chainDer: Buffer[] }; // ≤ 64 KB, ≤ 10 M KDF rounds
+export function readP12(file: Buffer, password: string): { privateKey: KeyObject; certDer: Buffer; chainDer: Buffer[] }; // ≤ 64 KB, ≤ 3 M KDF rounds
 export function writeP12(key: OwnKey, caCerts: Buffer[], password: string): Buffer;
 
 // cms-build.ts
