@@ -56,7 +56,7 @@ test('12.6.2: nothing selected — no empty content card, open drafts keep their
 
 test('12.6.4: signature settings — the save button stands below the default signatures', () => {
   assert.match(read('components/SignatureSection.tsx'), /\{children\}\s*\{\/\* Save \*\/\}\s*<button/);
-  assert.match(read('components/settings/SignatureSettings.tsx'), /\{defaults\}\s*<\/SignatureEditor>/);
+  assert.match(read('components/settings/SignatureSettings.tsx'), /\{defaults\}\s*<\/SignatureEditor>\s*: <>.*\{defaults\}<\/>\}/, 'the table also stays while a new signature is loading');
 });
 
 test('shared / delegated mailboxes open in the mail view (no separate page)', () => {

@@ -122,7 +122,7 @@ export function SignatureSettings() {
             onSaved={(id) => { setEditing(id); void qc.invalidateQueries({ queryKey: SIGNATURES_KEY }); }}>
             {defaults}
           </SignatureEditor>
-        : <p className="text-sm text-fg-subtle">{t('stg_sig_none_yet')}</p>}
+        : <>{signatures.length === 0 && <p className="text-sm text-fg-subtle">{t('stg_sig_none_yet')}</p>}{defaults}</>}
     </section>
   );
 }
