@@ -676,6 +676,7 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
     setFolderPointers: (mailboxId, values) => (deps.pointers ?? defaultStoreDeps.pointers!).set(mailboxId, values),
     async hideClientFolders(mailboxId, folderIds) {
       await prisma.folder.updateMany({ where: { mailboxId, id: { in: [...folderIds] }, clientHidden: false }, data: { clientHidden: true } });
+      announceFolderListChange(mailboxId); // an open webmail drops the folder at once
     },
     addReplacedLocalIds: (mailboxId, ids) => deps.localIds.addReplaced(mailboxId, ids),
     isDeletedFolder: (mailboxId, id) => deps.localIds.isDeletedFolder(mailboxId, id),

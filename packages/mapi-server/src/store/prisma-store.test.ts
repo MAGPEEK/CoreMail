@@ -387,6 +387,15 @@ test('importMessage: raw MIME through the message store, a regular row (no \\Dra
   await assert.rejects(store.importMessage(OWN, 'archive', composed(), { read: false, date: null }), MailboxFullError);
 });
 
+test('12.6.3 hideClientFolders: only the named folders of this mailbox are marked, and the folder list change is announced', async () => {
+  const at = { displayName: 'Settings', parentId: null, clientHidden: false };
+  db.folders.push({ id: 'quick', mailboxId: 'mb1', name: 'Settings', ...at }, { id: 'other', mailboxId: 'mb1', name: 'Projects', ...at }, { id: 'foreign', mailboxId: 'mb2', name: 'Settings', ...at });
+  await store.hideClientFolders('mb1', ['quick', 'foreign']);
+  await settle();
+  assert.deepEqual(['quick', 'other', 'foreign'].map((id) => db.folders.find((f) => f['id'] === id)!['clientHidden']), [true, false, false]);
+  assert.ok(events.some((e) => e['mailboxId'] === 'mb1' && (e['kinds'] as string[]).includes('folders')), 'an open webmail reloads its folders');
+});
+
 test('renameFolder: the folder and its subfolders follow; collisions, default names and moves into itself are refused', async () => {
   const inbox = (await store.listFolders('mb1')).find((f) => f.name === 'INBOX')!;
   const projects = await store.createFolder(OWN, inbox, 'Projects');

@@ -18,8 +18,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ### Fixed
 
 - Webmail and IMAP listed two folders a desktop MAPI client keeps its settings in (Quick Steps, conversation actions). They
-  are now hidden like its sync folders, from the next time that client connects. Nothing is deleted.
-- Webmail: the hint about mail in a hidden folder of the desktop client no longer always speaks of sync issues.
+  are now hidden like its sync folders, from the next time that client connects; an open webmail drops them at once. Nothing is deleted.
+- Webmail: the hint about mail in a hidden folder of the desktop client names sync issues as an example, as the folder may be another one.
 
 ---
 
