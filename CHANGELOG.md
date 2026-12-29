@@ -27,6 +27,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 - Webmail calendar: a click with the mouse on free space only marks the day or time, it no longer opens the event form.
   On touch screens it opens the form as before.
+- Webmail: the junk folder has its own icon, a folder with a "no entry" sign, instead of a warning triangle.
 - An invitation no longer offers "In Kalender übernehmen": that import never informed the organizer.
 
 ### Fixed

@@ -6,13 +6,13 @@
  *  - `invitationReply()`       — the iTIP REPLY mail to the organizer (the caller queues it and counts the send rate)
  */
 import { createLogger } from '@coremail/core';
-import { getProperty, findMainVEvent, parseCalendarObject, parseDateProperty, parseIcal, type ParsedVEvent } from '@coremail/core/calendar';
+import { getProperty, parseCalendarObject, parseDateProperty, parseIcal, type ParsedVEvent } from '@coremail/core/calendar';
 import { excludeOccurrence, isSeriesOccurrence, restoreOccurrence, upsertOccurrence } from '@coremail/core/calendar-exceptions';
 import { recurrenceRuleProblem } from '@coremail/core/recurrence';
 import { prisma } from '../prisma/index.js';
 import { applyReplyToIcal } from '../itip-inbound.js';
 import {
-  attendeesWithResponse, buildITipReplyIcs, buildITipReplyMime, calendarObjectForInvitee, findITipRequest, findOwnAttendee, REQUEST_STAMP,
+  attendeesWithResponse, buildITipReplyIcs, buildITipReplyMime, calendarObjectForInvitee, findITipRequest, findOwnAttendee, findVEvent, REQUEST_STAMP, withRequestStamp,
   type ITipPartstat, type ITipRequest,
 } from '../itip-reply.js';
 import { insertCalendarEvent, removeCalendarEvent, saveCalendarEvent } from './event-store.js';
@@ -62,10 +62,10 @@ export function normalizeAddress(addr: string | null | undefined): string {
 const sameTimes = (a: ParsedVEvent, b: ParsedVEvent): boolean =>
   a.start.getTime() === b.start.getTime() && a.end.getTime() === b.end.getTime() && a.allDay === b.allDay && a.rrule === b.rrule;
 
-function stampOf(vcal: string, name = 'DTSTAMP'): number | undefined {
+function stampOf(vcal: string, name = 'DTSTAMP', occurrence?: Date): number | undefined {
   const root = parseIcal(vcal);
-  const main = root ? findMainVEvent(root) : null;
-  const stamp = main ? getProperty(main, name) : undefined;
+  const event = root ? findVEvent(root, occurrence) : undefined;
+  const stamp = event ? getProperty(event, name) : undefined;
   return stamp ? parseDateProperty(stamp, root)?.date.getTime() : undefined;
 }
 
@@ -81,13 +81,15 @@ export function compareInvitation(request: ITipRequest, storedIcal: string, resp
   if (!stored) return { problem: null, answer: null, change: 'replace' };
   const storedId = stored.main.recurrenceId?.date.getTime();
   const askedId = ev.recurrenceId?.date;
+  const asked = stampOf(request.vcal) ?? 0;
 
   if (askedId && storedId !== askedId.getTime()) {
     const restored = restoreOccurrence(storedIcal, askedId);
     if (!restored || !isSeriesOccurrence(restored, askedId)) return { problem: 'single-occurrence', answer: null, change: 'occurrence' };
     const current = stored.overrides.find((o) => o.recurrenceId!.date.getTime() === askedId.getTime());
     const same = !!current && sameTimes(ev, current);
-    const older = (ev.sequence ?? 0) < (current?.sequence ?? stored.main.sequence ?? 0);
+    const order = (ev.sequence ?? 0) - (current?.sequence ?? stored.main.sequence ?? 0);
+    const older = order < 0 || (order === 0 && asked < (stampOf(storedIcal, REQUEST_STAMP, askedId) ?? 0));
     return { problem: older && !same ? 'outdated' : null, answer: same ? ownPartstat(current, responder) : null, change: 'occurrence' };
   }
   // the whole series now, only one occurrence of it so far
@@ -95,7 +97,6 @@ export function compareInvitation(request: ITipRequest, storedIcal: string, resp
 
   const order = (ev.sequence ?? 0) - (stored.main.sequence ?? 0);
   const same = sameTimes(ev, stored.main);
-  const asked = stampOf(request.vcal) ?? 0;
   // the request the copy was made from; copies of older releases only have the time of the answer
   const known = stampOf(storedIcal, REQUEST_STAMP);
   const older = order < 0 || (order === 0 && known !== undefined && asked < known);
@@ -168,7 +169,7 @@ export async function storeInvitationAnswer(inv: Invitation, partstat: ITipParts
         sequence: ev.sequence ?? 0, attendees, showAs: partstat === 'TENTATIVE' ? 'TENTATIVE' : ev.showAs,
       });
     if (!icalData) return { ok: false, reason: 'single-occurrence' };
-    return written(await saveCalendarEvent({ event: existing, icalData, keepColumns: true, overrides: { changeKey }, ...at }));
+    return written(await saveCalendarEvent({ event: existing, icalData: withRequestStamp(icalData, request.vcal, id), keepColumns: true, overrides: { changeKey }, ...at }));
   }
   if (partstat === 'DECLINED') {
     if (existing && !(await removeCalendarEvent(existing, at))) return { ok: false, reason: 'conflict' };

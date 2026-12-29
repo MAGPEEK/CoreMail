@@ -131,7 +131,7 @@ The rules live in storage `calendar/invitation-response.ts` and are shared with 
   other times.
 - "Newer" is SEQUENCE, then the DTSTAMP of the request, kept in the stored copy as `X-COREMAIL-REQUEST-DTSTAMP`.
 - An invitation to one occurrence changes only that occurrence; without its series in the calendar it can only be declined.
-- A calendar part with more than 1000 date values and components is not read (protection against crafted mails).
+- A calendar part whose time zone rules and dates would take long to work out is not read (protection against crafted mails).
 - The version already answered keeps reminders, notes and exceptions; only the answer changes.
 - A decline is remembered as the message keyword `$MeetingDeclined`.
 

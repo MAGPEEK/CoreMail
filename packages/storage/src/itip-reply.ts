@@ -10,7 +10,8 @@
  *  - `buildITipReplyMime()`     — RFC 5322 mail carrying the REPLY (inline + .ics)
  */
 import { randomUUID } from 'node:crypto';
-import { buildVCalendar, findMainVEvent, getProperty, parseCalendarObject, parseIcal, patchVEvent, serializeComponent, type ParsedVEvent } from '@coremail/core/calendar';
+import { buildVCalendar, findMainVEvent, getProperty, parseCalendarObject, parseDateProperty, parseIcal, patchVEvent, serializeComponent,
+  type IcalComponent, type ParsedVEvent } from '@coremail/core/calendar';
 import { extractCalendarParts, findVCalendar } from './itip-inbound.js';
 
 export type ITipPartstat = 'ACCEPTED' | 'TENTATIVE' | 'DECLINED';
@@ -24,6 +25,32 @@ export interface ITipRequest {
 
 const METHOD_LINE = /^METHOD:[^\r\n]*\r?\n/im;
 
+/** Characters of time zone rules times date values: about a quarter of a second to read. */
+const MAX_DATE_WORK = 2_000_000;
+
+/**
+ * Every date in an own VTIMEZONE is worked out from all of the zone's rules, so a crafted part of a
+ * few hundred KB would block the process for many seconds. Such a part is not read as an invitation.
+ */
+function tooCostly(vcal: string): boolean {
+  const root = parseIcal(vcal);
+  if (!root) return false;
+  let dates = 0;
+  let rules = root.components.length;
+  let tzid = 0;
+  const visit = (c: IcalComponent, zone: boolean): void => {
+    if (!zone) dates += 3; // DTSTART, DTEND, RECURRENCE-ID
+    for (const p of c.properties) {
+      if (zone) rules += p.name.length + p.value.length;
+      else if (p.name === 'EXDATE' || p.name === 'RDATE') dates += p.value.split(',').length;
+      tzid = Math.max(tzid, p.params['TZID']?.length ?? 0);
+    }
+    for (const sub of c.components) visit(sub, zone || sub.name === 'VTIMEZONE');
+  };
+  visit(root, false);
+  return dates * (rules + tzid) > MAX_DATE_WORK;
+}
+
 /** Pure: the first METHOD:REQUEST calendar part of a raw message (null when none). */
 export function findITipRequest(raw: Buffer | string): ITipRequest | null {
   const text = typeof raw === 'string' ? raw : raw.toString('utf8');
@@ -32,7 +59,7 @@ export function findITipRequest(raw: Buffer | string): ITipRequest | null {
     const method = /^METHOD:(\S+)/im.exec(unfolded)?.[1]?.toUpperCase();
     if (method !== 'REQUEST') continue;
     const vcal = findVCalendar(part);
-    if (!vcal) continue;
+    if (!vcal || tooCostly(vcal)) continue;
     const parsed = parseCalendarObject(vcal);
     // RFC 5546 §3.2.2: a REQUEST names its ORGANIZER — the REPLY is addressed to it
     if (!parsed?.main.uid || !parsed.main.organizer) continue;
@@ -83,14 +110,25 @@ export function calendarObjectForInvitee(req: ITipRequest, responder: string, pa
 /** DTSTAMP of the organizer's request in the stored copy, whose own DTSTAMP changes with every answer and edit. */
 export const REQUEST_STAMP = 'X-COREMAIL-REQUEST-DTSTAMP';
 
-function withRequestStamp(icalData: string, requestVcal: string): string {
+/** The main VEVENT, or the changed occurrence `id`. */
+export function findVEvent(root: IcalComponent, id?: Date): IcalComponent | undefined {
+  if (!id) return findMainVEvent(root) ?? undefined;
+  return root.components.find((c) => {
+    const rid = c.name === 'VEVENT' ? getProperty(c, 'RECURRENCE-ID') : undefined;
+    return !!rid && parseDateProperty(rid, root)?.date.getTime() === id.getTime();
+  });
+}
+
+/** Note the time of the request in the event (`id`: in that occurrence) made from it. */
+export function withRequestStamp(icalData: string, requestVcal: string, id?: Date): string {
   const from = parseIcal(requestVcal);
   const stamp = from && getProperty(findMainVEvent(from)!, 'DTSTAMP');
   const root = parseIcal(icalData)!;
-  const main = findMainVEvent(root)!;
+  const event = findVEvent(root, id);
+  if (!event) return icalData;
   // a value the sender put there is dropped
-  main.properties = main.properties.filter((p) => p.name !== REQUEST_STAMP);
-  if (stamp) main.properties.push({ ...stamp, name: REQUEST_STAMP });
+  event.properties = event.properties.filter((p) => p.name !== REQUEST_STAMP);
+  if (stamp) event.properties.push({ ...stamp, name: REQUEST_STAMP });
   return serializeComponent(root) + '\r\n';
 }
 

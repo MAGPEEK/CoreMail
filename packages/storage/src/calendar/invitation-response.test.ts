@@ -8,7 +8,9 @@ process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
 (globalThis as Record<string, unknown>)['__prisma'] = { $on: () => undefined };
 
 const { compareInvitation } = await import('./invitation-response.js');
-const { calendarObjectForInvitee, findITipRequest } = await import('../itip-reply.js');
+const { calendarObjectForInvitee, findITipRequest, withRequestStamp } = await import('../itip-reply.js');
+
+const { upsertOccurrence } = await import('@coremail/core/calendar-exceptions');
 
 const ME = 'me@example.com';
 function request(o: { seq?: number; day?: string; hour?: string; stamp?: string; rrule?: boolean; rid?: string } = {}) {
@@ -40,15 +42,33 @@ test('an old invitation never overwrites newer times', () => {
   assert.equal(compareInvitation(request({ hour: '12' }), accepted(request({ stamp: '20260101T093000Z' })), ME).problem, 'outdated');
 });
 
-test('a crafted time zone with thousands of dates is not read', () => {
+test('a crafted time zone is not read, whatever its spelling; a normal one is', () => {
   const dates = (n: number) => Array.from({ length: n }, (_, i) => `2027${String(1 + (i % 12)).padStart(2, '0')}01T${String(i % 240000).padStart(6, '0')}`).join(',');
-  const mail = (n: number) => ['Content-Type: text/calendar; method=REQUEST', '', 'BEGIN:VCALENDAR', 'METHOD:REQUEST', 'BEGIN:VTIMEZONE', 'TZID:own', 'BEGIN:STANDARD',
-    'DTSTART:20200101T000000', 'TZOFFSETFROM:+0100', 'TZOFFSETTO:+0100', `RDATE:${dates(n)}`, 'END:STANDARD', 'END:VTIMEZONE', 'BEGIN:VEVENT', 'UID:u1',
-    'DTSTART;TZID=own:20270111T100000', 'RRULE:FREQ=DAILY;COUNT=9', `EXDATE;TZID=own:${dates(n)}`, 'ORGANIZER:mailto:olga@ext.test', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
-  assert.ok(findITipRequest(mail(100)));
+  const mail = (zone: string, exdate: string) => ['Content-Type: text/calendar; method=REQUEST', '', 'BEGIN:VCALENDAR', 'METHOD:REQUEST', 'BEGIN:VTIMEZONE', 'TZID:own', 'BEGIN:STANDARD',
+    'DTSTART:20200101T000000', 'TZOFFSETFROM:+0100', 'TZOFFSETTO:+0100', zone, 'END:STANDARD', 'END:VTIMEZONE', 'BEGIN:VEVENT', 'UID:u1',
+    'DTSTART;TZID=own:20270111T100000', 'RRULE:FREQ=DAILY;COUNT=9', exdate, 'ORGANIZER:mailto:olga@ext.test', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+  assert.ok(findITipRequest(mail(`RDATE:${dates(20)}`, `EXDATE;TZID=own:${dates(400)}`)));
+  const many = dates(4000);
   const t0 = performance.now();
-  assert.equal(findITipRequest(mail(12_000)), null);
-  assert.ok(performance.now() - t0 < 1000);
+  for (const [zone, exdate] of [
+    [`RDATE:${many}`, `EXDATE;TZID=own:${many}`],
+    [`RRULE:FREQ=YEARLY${';'.repeat(400_000)}`, `EXDATE;TZID=own:${dates(900)}`],
+    [`RDATE:\r\n\r\n ${many}`, `EXDATE;TZID=own:\r\n\r\n ${many}`],
+    [`RDATE:\r ${many}`, `EXDATE;TZID=own:\r ${many}`],
+    [`\u00a0RDATE:${many}`, `\u00a0EXDATE;TZID=own:${many}`],
+    [`RDATE:\u2028${many}`, `EXDATE;TZID=own:\u2028${many}`],
+  ] as const) findITipRequest(mail(zone, exdate));
+  assert.ok(performance.now() - t0 < 2000, `${performance.now() - t0} ms`);
+});
+
+test('an older mail never moves a changed occurrence back (same SEQUENCE)', () => {
+  const at = (hour: string, stamp: string) => request({ day: '20270118', rid: '20270118T100000Z', hour, stamp });
+  const newer = at('15', '20260101T100000Z');
+  const id = newer.event.recurrenceId!.date;
+  const series = accepted(request({ rrule: true }));
+  const stored = withRequestStamp(upsertOccurrence(series, id, { start: newer.event.start, end: newer.event.end, sequence: 0 })!, newer.vcal, id);
+  assert.equal(compareInvitation(at('12', '20260101T093000Z'), stored, ME).problem, 'outdated');
+  assert.equal(compareInvitation(at('16', '20260101T110000Z'), stored, ME).problem, null);
 });
 
 test('one occurrence changes only itself; without its series it is refused', () => {

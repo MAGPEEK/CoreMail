@@ -6,10 +6,11 @@
 import type { ReactNode } from 'react';
 import { useDroppable, useDraggable } from '@dnd-kit/core';
 import {
-  Inbox, FileText, Send, Trash2, AlertTriangle, Archive, Folder, ChevronRight, ChevronDown, Clock, MoreHorizontal,
+  Inbox, FileText, Send, Trash2, Archive, Folder, ChevronRight, ChevronDown, Clock, MoreHorizontal,
 } from 'lucide-react';
 import type { Folder as FolderType } from '../api/types.js';
 import { AnimatedCounter } from './AnimatedCounter.js';
+import { JunkFolderIcon } from './JunkFolderIcon.js';
 import { ROOT_KEY } from '../lib/folderTree.js';
 import { fmt, translate } from '../i18n/useT.js';
 
@@ -31,7 +32,7 @@ export const ICON_MAP: Record<string, React.ElementType> = {
   Drafts:  FileText,
   Sent:    Send,
   Trash:   Trash2,
-  Junk:    AlertTriangle,
+  Junk:    JunkFolderIcon,
   Archive: Archive,
 };
 

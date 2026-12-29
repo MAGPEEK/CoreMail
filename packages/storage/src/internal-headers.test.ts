@@ -61,7 +61,7 @@ test('repository guard: every X-CoreMail-* message header read by mail code is i
   // -Export-*, -Proto-Verified, -Ip-Verified, -User, 10.6 -Mfa-Grace-Until) are no message headers and filtered by the proxy.
   const packages = fileURLToPath(new URL('../../', import.meta.url));
   const mailPackages = ['smtp-server', 'storage', 'imap-server', 'pop3-server', 'jmap-server', 'activesync', 'security-filter', 'api-gateway', 'mapi-server', 'backup-service', 'caldav-server'];
-  const informational = new Set(['x-coremail-calendar-method']);
+  const informational = new Set(['x-coremail-calendar-method', 'x-coremail-request-dtstamp']); // the second: an iCalendar property, no header
   const http = /^x-coremail-(app|client|signature|export-|proto-verified|ip-verified|user|mfa-grace-until)/;
   const listed = new Set(INTERNAL_MAIL_HEADERS.map((h) => h.toLowerCase()));
   const missing = new Set<string>();

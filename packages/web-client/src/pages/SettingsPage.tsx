@@ -10,6 +10,7 @@ import {
   Cable, Mail as MailIcon, BookUser, Info, RotateCcw, Bell, FileText,
   KeyRound, Timer, BookOpen, Archive,
 } from 'lucide-react';
+import { JunkFolderIcon } from '../components/JunkFolderIcon.js';
 import { RulesSection } from '../components/RulesSection.js';
 import { RecoverDeletedItemsPanel } from '../components/RecoverDeletedItems.js';
 import { MailboxAccessLog } from '../components/MailboxAccessLog.js';
@@ -688,7 +689,7 @@ const FOLDER_ICON_MAP: Record<string, React.ElementType> = {
   // 10.10.1: the same icons as the folder pane (emoji rendered as pictures on Windows)
   INBOX: Inbox,
   Trash: Trash2,
-  Junk:  AlertTriangle,
+  Junk:  JunkFolderIcon,
 };
 
 // v8.1: Recover deleted items
