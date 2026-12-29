@@ -174,7 +174,7 @@ export function McpTokenDialog({ settings, onCreated, onClose }: Props) {
           </div>
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-fg">{t('mcp_config_title')}</h3>
+              <h3 className="text-base font-semibold text-fg">{t('mcp_config_title')}</h3>
               <CopyButton text={config} label={t('mcp_copy_config')} />
             </div>
             <pre tabIndex={0} className="font-mono text-xs text-fg bg-surface-2 border border-line rounded p-2 overflow-x-auto">{config}</pre>

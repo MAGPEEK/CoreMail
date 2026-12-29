@@ -814,7 +814,7 @@ function PreviewPanel({ draft, assets, app, theme, onApp, onTheme }: {
     <aside className="sticky top-4 min-w-0 max-w-[26rem] flex-[1_1_20rem] space-y-3 self-start rounded-lg border border-line bg-surface p-4"
       aria-labelledby="branding-preview">
       <div className="flex flex-wrap items-baseline gap-2">
-        <h2 id="branding-preview" className="mr-auto text-sm font-semibold text-fg">{t('arx_br_preview')}</h2>
+        <h2 id="branding-preview" className="mr-auto text-base font-semibold text-fg">{t('arx_br_preview')}</h2>
         <span className="text-xs text-fg-subtle">{t('arx_br_preview_follows')}</span>
       </div>
       <div className="flex flex-wrap items-center gap-2">

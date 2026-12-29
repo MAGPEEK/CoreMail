@@ -531,6 +531,17 @@ export function CertServiceLine({ cert, allCerts, onDetails }: {
   );
 }
 
+/** Warning sign of a certificate for the closed line of its group: the explanation as title and accessible text. */
+export function CertWarningSign({ cert, allCerts }: { cert: RowCert; allCerts: readonly RowCert[] }) {
+  const text = useCertBadges(cert, allCerts).badges.filter((b) => b.look === 'warning').flatMap((b) => b.lines);
+  if (text.length === 0) return null;
+  return (
+    <span title={text.join('\n')} className="text-warning-fg">
+      <AlertTriangle size={14} aria-hidden="true" /><span className="sr-only">{text.join('. ')}</span>
+    </span>
+  );
+}
+
 const SERVICE_STATE = { ok: 'certg_svc_default', sni: 'certg_svc_sni', off: 'certg_svc_off', pending: 'certg_svc_pending' } as const;
 
 /** Opened row: one line per protocol; only a warning explains itself. */

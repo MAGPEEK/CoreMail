@@ -45,7 +45,7 @@ export function ImportSection() {
   return (
     <section id={IMPORT_SECTION_ID} aria-labelledby="bk-import-title" className="space-y-3 border-t border-line pt-4">
       <div>
-        <h3 id="bk-import-title" className="text-sm font-semibold text-fg">{t('bki_title')}</h3>
+        <h3 id="bk-import-title" className="text-base font-semibold text-fg">{t('bki_title')}</h3>
         <p className="mt-0.5 text-sm text-fg-muted">{t('bki_desc')}</p>
       </div>
       <div aria-live="polite" className="space-y-2 text-sm text-fg">

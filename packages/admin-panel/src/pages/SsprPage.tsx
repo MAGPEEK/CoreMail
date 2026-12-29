@@ -95,7 +95,7 @@ export function SsprPage() {
       <section className="bg-surface border border-line rounded p-5 space-y-3" aria-labelledby="sspr-switch">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <h2 id="sspr-switch" className="text-sm font-semibold text-fg">{t('sspr_switch_title')}</h2>
+            <h2 id="sspr-switch" className="text-base font-semibold text-fg">{t('sspr_switch_title')}</h2>
             <p className="text-xs text-fg-subtle mt-0.5">{t('sspr_switch_hint')}</p>
           </div>
           <div className="flex items-center gap-3 shrink-0">
@@ -115,7 +115,7 @@ export function SsprPage() {
 
       {/* Methods */}
       <section className="bg-surface border border-line rounded p-5 space-y-4" aria-labelledby="sspr-methods">
-        <h2 id="sspr-methods" className="text-sm font-semibold text-fg">{t('sspr_methods_title')}</h2>
+        <h2 id="sspr-methods" className="text-base font-semibold text-fg">{t('sspr_methods_title')}</h2>
         <SwitchRow
           id="sspr-recovery" title={t('sspr_method_recovery')} hint={t('sspr_method_recovery_hint')}
           active={draft.recoveryEmail} disabled={busy} onToggle={() => toggle('recoveryEmail')}
@@ -128,7 +128,7 @@ export function SsprPage() {
 
       {/* Admin accounts */}
       <section className="bg-surface border border-line rounded p-5 space-y-3" aria-labelledby="sspr-admins">
-        <h2 id="sspr-admins" className="text-sm font-semibold text-fg">{t('sspr_admins_title')}</h2>
+        <h2 id="sspr-admins" className="text-base font-semibold text-fg">{t('sspr_admins_title')}</h2>
         <SwitchRow
           id="sspr-admins-switch" title={t('sspr_admins_switch')} hint={t('sspr_admins_hint')}
           active={draft.allowAdmins} disabled={busy} onToggle={() => toggle('allowAdmins')}
@@ -143,7 +143,7 @@ export function SsprPage() {
 
       {/* Figures */}
       <section className="bg-surface border border-line rounded p-5" aria-labelledby="sspr-stats">
-        <h2 id="sspr-stats" className="text-sm font-semibold text-fg mb-3">{t('sspr_stats_title')}</h2>
+        <h2 id="sspr-stats" className="text-base font-semibold text-fg mb-3">{t('sspr_stats_title')}</h2>
         <dl className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
           <div className="bg-surface-2 rounded px-3 py-2">
             <dt className="text-xs text-fg-subtle">{t('sspr_stats_recovery')}</dt>
@@ -162,7 +162,7 @@ export function SsprPage() {
 
       {/* Notes */}
       <section className="bg-surface border border-line rounded p-5" aria-labelledby="sspr-notes">
-        <h2 id="sspr-notes" className="flex items-center gap-2 text-sm font-semibold text-fg mb-2">
+        <h2 id="sspr-notes" className="flex items-center gap-2 text-base font-semibold text-fg mb-2">
           <Info size={14} aria-hidden="true" /> {t('sspr_notes_title')}
         </h2>
         <ul className="list-disc pl-5 space-y-1 text-xs text-fg-muted">

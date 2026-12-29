@@ -180,7 +180,7 @@ export function McpPage() {
 
       <section className="space-y-3" aria-labelledby="mcp-tokens">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 id="mcp-tokens" className="text-sm font-semibold text-fg">{showAll ? t('mcp_tokens_all') : t('mcp_tokens_mine')}</h2>
+          <h2 id="mcp-tokens" className="text-base font-semibold text-fg">{showAll ? t('mcp_tokens_all') : t('mcp_tokens_mine')}</h2>
           <button type="button" className="btn-primary" disabled={!s} onClick={() => setCreating(true)}>
             <Plus size={14} aria-hidden="true" />{t('mcp_token_create')}
           </button>

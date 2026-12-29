@@ -13,11 +13,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
-## [12.6.1] — 2026-12-29 — Certificate groups start closed
+## [12.6.1] — 2026-12-29 — Certificate groups start closed, clearer headings
 
 ### Changed
 
-- Admin panel, certificates: the domain groups start closed. A click opens one; a search opens every match.
+- Admin panel, certificates: the domain groups start closed. A click opens one; a search opens every match. A closed group
+  shows a warning sign when a certificate in it has a warning.
+- Admin panel: section headings are larger than normal text on every page. Webmail policies: the first switches of the three
+  groups stand on one line, and each heading has a line below it.
 
 ---
 

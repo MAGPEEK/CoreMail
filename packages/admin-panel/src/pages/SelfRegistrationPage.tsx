@@ -138,7 +138,7 @@ export function SelfRegistrationPage() {
       {scoped && pendingQuery.data && pending.length === 0 && <p className="text-sm text-fg-subtle">{t('sr_pending_none')}</p>}
       {pending.length > 0 && (
         <section aria-labelledby="sr-pending" className="space-y-2">
-          <h2 id="sr-pending" className="text-sm font-semibold text-fg">{t('sr_pending_title')}</h2>
+          <h2 id="sr-pending" className="text-base font-semibold text-fg">{t('sr_pending_title')}</h2>
           <ul className="bg-surface border border-line rounded divide-y divide-line">
             {pending.map((p) => (
               <li key={p.id} className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4 px-4 py-3">

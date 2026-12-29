@@ -126,7 +126,7 @@ function ArchiveRestoreCard(props: { users: UserItem[]; sources: RestoreSource[]
       <div className="flex items-start gap-3 mb-4">
         <Archive size={20} className="text-accent-fg mt-0.5" />
         <div>
-          <h3 className="text-sm font-semibold text-fg">{t('arx_bk_from_archive_title')}</h3>
+          <h3 className="text-base font-semibold text-fg">{t('arx_bk_from_archive_title')}</h3>
           <p className="text-xs text-fg-subtle mt-1">
             {t('arx_bk_from_archive_desc')}
           </p>
@@ -218,7 +218,7 @@ function UploadRestoreCard(props: { users: UserItem[]; onStarted: () => void }) 
       <div className="flex items-start gap-3 mb-4">
         <Upload size={20} className="text-accent-fg mt-0.5" />
         <div>
-          <h3 className="text-sm font-semibold text-fg">{t('arx_bk_upload_title')}</h3>
+          <h3 className="text-base font-semibold text-fg">{t('arx_bk_upload_title')}</h3>
           <p className="text-xs text-fg-subtle mt-1">
             {t('arx_bk_upload_desc')}
           </p>

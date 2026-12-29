@@ -238,16 +238,19 @@ export function WebmailPolicyEditor({ path, area }: {
       <WriteGuard area={area}>
         <div className={`grid gap-x-12 gap-y-6 ${global ? `${card} md:grid-cols-2 xl:grid-cols-3` : ''}`}>
           {FEATURE_GROUPS.map((g) => (
-            <section key={g.id} aria-labelledby={`${id}-${g.id}`}>
-              <h2 id={`${id}-${g.id}`} className="text-sm font-semibold text-fg">{t(GROUP_KEYS[g.id])}</h2>
-              {g.id === 'areas' && <p className="text-xs text-fg-subtle">{t('wp_group_areas_hint')}</p>}
-              <div className="mt-1">{g.features.filter((f) => view.features.includes(f)).map(feature)}</div>
+            // subgrid: the headings share one height, so the first switches stand on one line
+            <section key={g.id} aria-labelledby={`${id}-${g.id}`} className="row-span-2 grid grid-rows-subgrid gap-y-0">
+              <div className="border-b border-line pb-2">
+                <h2 id={`${id}-${g.id}`} className="text-base font-semibold text-fg">{t(GROUP_KEYS[g.id])}</h2>
+                {g.id === 'areas' && <p className="text-xs text-fg-subtle">{t('wp_group_areas_hint')}</p>}
+              </div>
+              <div className="pt-1">{g.features.filter((f) => view.features.includes(f)).map(feature)}</div>
             </section>
           ))}
         </div>
 
         <section aria-labelledby={`${id}-content`} className={`${global ? 'mt-4' : 'mt-6'} ${card}`}>
-          <h2 id={`${id}-content`} className="mb-1 text-sm font-semibold text-fg">{t('wp_content_title')}</h2>
+          <h2 id={`${id}-content`} className="mb-1 border-b border-line pb-2 text-base font-semibold text-fg">{t('wp_content_title')}</h2>
           {listRow('blockedExtensions', 'wp_blocked_hint')}
           {listRow('downloadOnlyExtensions', 'wp_save_only_hint')}
           {valueRow('maxUploadMb', global ? t('wp_upload_hint_global') : null, inherited.maxUploadMb === null ? t('wp_upload_unlimited') : `${inherited.maxUploadMb} MB`, (

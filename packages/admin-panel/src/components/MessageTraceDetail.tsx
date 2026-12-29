@@ -130,7 +130,7 @@ function OverviewTab({ d, t, lang, onOpen, renderStatus }: { d: TraceDetail; t: 
         {o.reason && <Field label={t('mt_reason')}><span className="text-danger-fg">{o.reason}</span></Field>}
       </dl>
       <section aria-labelledby="mt-related">
-        <h3 id="mt-related" className="text-sm font-semibold text-fg">{t('mt_related')}</h3>
+        <h3 id="mt-related" className="text-base font-semibold text-fg">{t('mt_related')}</h3>
         <p className="text-xs text-fg-subtle mb-2">{t('mt_related_hint')}</p>
         {d.related.length === 0
           ? <p className="text-sm text-fg-subtle">{t('mt_related_none')}</p>
@@ -301,7 +301,7 @@ function AuthSummaryView({ auth, t }: { auth: AuthSummary; t: T }) {
   if (auth.authResults.length === 0 && auth.arcSeals.length === 0) return null;
   return (
     <section aria-labelledby="mt-auth" className="space-y-2">
-      <h3 id="mt-auth" className="text-sm font-semibold text-fg">{t('mt_auth_title')}</h3>
+      <h3 id="mt-auth" className="text-base font-semibold text-fg">{t('mt_auth_title')}</h3>
       <ul className="space-y-2">
         {auth.authResults.map((a, i) => (
           <li key={i} className="border border-line rounded px-3 py-2 text-xs">

@@ -40,6 +40,7 @@ import type { TranslationKey } from '../i18n/translations.js';
 import {
   CertServiceFacts, CertServiceLine, HttpsBannerItems, HttpsQuietLine, PartialCoverageInfo, ServedCertWarning, useCertProtocolMutation,
   useCertSniMutation, useRecheckServedSoon, useServedCertWarns,
+  CertWarningSign,
 } from '../components/ServedCert.js';
 import { certState, groupCerts, type CertGroup, type CertState } from '../lib/certGroups.js';
 import type { AcmePrefill } from '../lib/servedCert.js';
@@ -390,6 +391,12 @@ export function CertificatesPage() {
                   <ChevronRight size={16} aria-hidden="true" className={`text-fg-subtle ${open ? 'rotate-90' : ''}`} />
                   <span className="min-w-0 break-all font-semibold text-fg">{group.domain}</span>
                   <GroupSummary group={group} />
+                  {/* what only the rows tell; one sign is enough */}
+                  {!open && (
+                    <span className="[&>*+*]:hidden">
+                      {group.certs.map((cert) => <CertWarningSign key={cert.id} cert={cert} allCerts={certs} />)}
+                    </span>
+                  )}
                 </button>
               </h2>
               {open && (

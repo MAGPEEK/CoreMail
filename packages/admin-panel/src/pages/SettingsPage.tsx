@@ -68,7 +68,7 @@ function Group({ title, children }: { title: TranslationKey; children: ReactNode
   const t = useT();
   return (
     <section>
-      <h2 className="mb-2 text-sm font-semibold text-fg">{t(title)}</h2>
+      <h2 className="mb-2 text-base font-semibold text-fg">{t(title)}</h2>
       <div className="divide-y divide-line rounded-lg border border-line bg-surface text-sm">{children}</div>
     </section>
   );

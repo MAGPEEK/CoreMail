@@ -83,7 +83,7 @@ export function MailboxPasskeysSection({ userId }: { userId: string }) {
     <WriteGuard area="recipients">
       <div className="space-y-5">
         <section aria-labelledby="mpk-list" className="space-y-2">
-          <h3 id="mpk-list" className="text-sm font-semibold text-fg">{t('mpk_title')}</h3>
+          <h3 id="mpk-list" className="text-base font-semibold text-fg">{t('mpk_title')}</h3>
           {data.passkeys.length === 0 ? (
             <p className="text-sm text-fg-subtle">{t('mpk_empty')}</p>
           ) : (
@@ -184,7 +184,7 @@ export function MailboxPasskeysSection({ userId }: { userId: string }) {
         </section>
 
         <section aria-labelledby="mpk-recovery" className="space-y-2 border-t border-line pt-4">
-          <h3 id="mpk-recovery" className="text-sm font-semibold text-fg">{t('mpk_recovery')}</h3>
+          <h3 id="mpk-recovery" className="text-base font-semibold text-fg">{t('mpk_recovery')}</h3>
           <p className="text-xs text-fg-subtle">{t('mpk_recovery_hint')}</p>
           {recovery ? (
             <div className="space-y-1" role="status">

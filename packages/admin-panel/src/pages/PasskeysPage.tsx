@@ -112,7 +112,7 @@ export function PasskeysPage() {
       </WriteGuard>
 
       <section className="bg-surface border border-line rounded p-5 space-y-3" aria-labelledby="pkp-rp">
-        <h2 id="pkp-rp" className="text-sm font-semibold text-fg">{t('pkp_rp_title')}</h2>
+        <h2 id="pkp-rp" className="text-base font-semibold text-fg">{t('pkp_rp_title')}</h2>
         <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
           <dt className="text-fg-subtle">{t('pkp_rp_id')}</dt>
           <dd className="text-fg">
@@ -147,7 +147,7 @@ export function PasskeysPage() {
       <WriteGuard area="organisation">
         <section className="bg-surface border border-line rounded p-5 space-y-3" aria-labelledby="pkp-related">
           <div>
-            <h2 id="pkp-related" className="text-sm font-semibold text-fg">{t('pkp_related')}</h2>
+            <h2 id="pkp-related" className="text-base font-semibold text-fg">{t('pkp_related')}</h2>
             <p className="text-xs text-fg-subtle mt-0.5">{t('pkp_related_hint')}</p>
           </div>
           <textarea
@@ -163,7 +163,7 @@ export function PasskeysPage() {
       </WriteGuard>
 
       <section className="bg-surface border border-line rounded p-5 space-y-3" aria-labelledby="pkp-adoption">
-        <h2 id="pkp-adoption" className="text-sm font-semibold text-fg">{t('pkp_adoption')}</h2>
+        <h2 id="pkp-adoption" className="text-base font-semibold text-fg">{t('pkp_adoption')}</h2>
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
           <Stat label={t('pkp_adoption_users')} value={v.adoption.usersWithPasskeys} />
           <Stat label={t('pkp_adoption_passkeys')} value={v.adoption.passkeys} />

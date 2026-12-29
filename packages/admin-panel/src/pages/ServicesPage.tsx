@@ -89,7 +89,7 @@ function Row({ id, name, info, problem, toggle, children }: {
 function Group({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
   return (
     <section className="mt-6">
-      <h2 className="mb-2 text-sm font-semibold text-fg">{title}{note && <span className="ml-2 font-normal text-fg-muted">{note}</span>}</h2>
+      <h2 className="mb-2 text-base font-semibold text-fg">{title}{note && <span className="ml-2 font-normal text-fg-muted">{note}</span>}</h2>
       <ul className="divide-y divide-line rounded border border-line bg-surface">{children}</ul>
     </section>
   );

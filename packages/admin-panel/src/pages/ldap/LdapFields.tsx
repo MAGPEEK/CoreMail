@@ -19,7 +19,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   const id = useId();
   return (
     <section aria-labelledby={id} className="grid gap-x-6 gap-y-3 border-t border-line px-4 py-5 first:border-t-0 md:grid-cols-[11rem_1fr]">
-      <h3 id={id} className="text-sm font-semibold text-fg">{title}</h3>
+      <h3 id={id} className="text-base font-semibold text-fg">{title}</h3>
       <div className="min-w-0 max-w-2xl space-y-3">{children}</div>
     </section>
   );

@@ -283,7 +283,7 @@ function WidgetSettingsPopover({ onClose }: { onClose: () => void }) {
     >
       <div className="px-4 py-3 border-b border-line flex items-center justify-between">
         <div>
-          <h3 className="text-sm font-semibold text-fg">{t('dash_widget_settings')}</h3>
+          <h3 className="text-base font-semibold text-fg">{t('dash_widget_settings')}</h3>
           <p className="text-xs text-fg-subtle mt-0.5">{t('dash_widget_drag_hint')}</p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
