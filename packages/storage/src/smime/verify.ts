@@ -5,8 +5,8 @@
  *
  * Only the root of the message counts. What is verified is what the reader shows:
  * the signature is taken from the display parser, and after a correct signature
- * the signed part alone must give the text, HTML and attachments of the whole
- * message; the signer's address is compared with the sender the API answers.
+ * the signed part alone must give the text, HTML, attachments and calendar parts
+ * of the whole message; the signer's address is compared with the sender the API answers.
  *
  *   status  'trusted'          signature correct, certificate from an e-mail trust
  *                              anchor and made out to the From address
@@ -22,8 +22,10 @@ import { createLogger } from '@coremail/core/logger';
 import { randomUUID, type X509Certificate } from 'node:crypto';
 import { canonicalAddress } from '../idn.js';
 import { parseAddressList } from '../mime/address.js';
-import { capHeaderSection, parseRawMessage, type ParsedMessage } from '../mime/index.js';
+import { extractCalendarParts } from '../mime/calendar-parts.js';
+import { capHeaderSection, parseRawMessage, type ParsedAttachment, type ParsedMessage } from '../mime/index.js';
 import { findBodyStart, parseHeaderFields, parseStructuredValue, paramValue, splitMultipart } from '../mime/tree.js';
+import { truncateBodyColumn } from '../raw-message.js';
 import { cmsKind, isSmimeSignaturePart } from '../smime-content.js';
 import { parseCert, verifyDetachedCms, type SignerReason } from './cms-verify.js';
 import { emailTrustAnchors } from './trust-anchors.js';
@@ -31,7 +33,7 @@ import { emailTrustAnchors } from './trust-anchors.js';
 const log = createLogger('storage:smime');
 
 /** Version of the rules and trust anchors a verdict was made with. Raise it when either changes: older verdicts are made again. */
-export const SMIME_VERDICT_VERSION = 2;
+export const SMIME_VERDICT_VERSION = 3;
 
 export type SmimeStatus = 'trusted' | 'valid-untrusted' | 'invalid';
 export type SmimeReason = SignerReason | 'address-mismatch' | 'altered' | 'unsupported';
@@ -52,12 +54,22 @@ export interface SmimeVerdict {
   fromMatches?: boolean;
   /** Arrival time the verdict refers to. */
   checkedAt?: string;
+  /** Not checked because the owner had switched the check off: the arrival time, for a check once it is on. */
+  skippedAt?: string;
   /** Diagnosis, not answered by the API. */
   detail?: string;
   notBefore?: string;
   notAfter?: string;
   signingTime?: string;
   digestAlgorithm?: string;
+}
+
+/** What the reader shows: the columns and attachment rows of a message. */
+export interface ShownMessage {
+  fromAddr: string;
+  bodyText: string;
+  bodyHtml: string;
+  attachments: ReadonlyArray<Pick<ParsedAttachment, 'filename' | 'mimeType' | 'contentId' | 'sha256'>>;
 }
 
 export interface SmimeCheckOptions {
@@ -67,6 +79,8 @@ export interface SmimeCheckOptions {
   roots?: readonly X509Certificate[];
   /** `raw` as parsed for the display, when the caller has it. */
   parsed?: ParsedMessage;
+  /** The stored message, when it was not just made from `parsed`: it must show the same. */
+  stored?: ShownMessage;
   /** false: recognise signed and encrypted mail, do not check the signature. */
   verify?: boolean;
 }
@@ -82,16 +96,20 @@ function singleFrom(fields: ReturnType<typeof parseHeaderFields>, shown: string)
   return canonicalAddress(only.address) === address ? address : null;
 }
 
-/** What the reader shows of a message, without the signature part. */
-function shownContent(p: ParsedMessage, attachments = p.attachments): string {
-  return JSON.stringify([p.bodyText.trimEnd(), p.bodyHtml.trimEnd(), attachments.map((a) => [a.filename, a.mimeType, a.contentId, a.sha256])]);
+/** Text, HTML and attachments (rows have no order) as the reader shows them. */
+function shownContent(p: Omit<ShownMessage, 'fromAddr'>, attachments = p.attachments): string {
+  return JSON.stringify([p.bodyText.trimEnd(), p.bodyHtml.trimEnd(), ...attachments.map((a) => JSON.stringify([a.filename, a.mimeType, a.contentId, a.sha256])).sort()]);
 }
+
+/** The calendar parts the invitation routes find in a message. */
+const calendarOf = (raw: Buffer): string => JSON.stringify(extractCalendarParts(raw.toString('utf8')));
 
 /** The S/MIME state of a raw message. Never throws. */
 export async function verifyIncomingSmime(rawMessage: Buffer, opts: SmimeCheckOptions = {}): Promise<SmimeVerdict> {
   const at = opts.now ?? new Date();
   const verdict = (v: Partial<SmimeVerdict>): SmimeVerdict => ({ v: SMIME_VERDICT_VERSION, encrypted: false, signed: false, status: null, reason: null, ...v });
   const checked = (v: Partial<SmimeVerdict>): SmimeVerdict => verdict({ signed: true, checkedAt: at.toISOString(), ...v });
+  const skipped = (): SmimeVerdict => verdict({ signed: true, skippedAt: at.toISOString() });
   const unsupported = (detail: string): SmimeVerdict => checked({ status: 'invalid', reason: 'unsupported', detail });
   let signedRoot = false;
   try {
@@ -113,7 +131,7 @@ export async function verifyIncomingSmime(rawMessage: Buffer, opts: SmimeCheckOp
       if (kind === 'enveloped' || (!kind && /^(auth-?)?enveloped-data$/.test(declared))) return verdict({ encrypted: true });
       if (kind !== 'signed' || declared === 'certs-only') return verdict({});
       // its content is not what the reader shows (only a smime.p7m), so there is no verdict about it
-      return opts.verify === false ? verdict({ signed: true }) : checked({ reason: 'unsupported' });
+      return opts.verify === false ? skipped() : checked({ reason: 'unsupported' });
     }
 
     const protocol = paramValue(type.params, 'protocol')?.toLowerCase();
@@ -123,7 +141,7 @@ export async function verifyIncomingSmime(rawMessage: Buffer, opts: SmimeCheckOp
     const signaturePart = parsed.attachments.at(-1);
     if (!protocol && !(signaturePart && isSmimeSignaturePart(signaturePart))) return verdict({});
     signedRoot = true;
-    if (opts.verify === false) return verdict({ signed: true });
+    if (opts.verify === false) return skipped();
 
     if (contentTypes.length > 1) return unsupported('several Content-Type fields');
     const boundaries = type.params.filter(([name]) => name === 'boundary' || name.startsWith('boundary*'));
@@ -144,11 +162,14 @@ export async function verifyIncomingSmime(rawMessage: Buffer, opts: SmimeCheckOp
     // alone, but as a part like in the message: the parser treats a root and a part differently
     const own = randomUUID();
     const alone = Buffer.concat([Buffer.from(`Content-Type: multipart/mixed; boundary="${own}"\r\n\r\n--${own}\r\n`), signedPart, Buffer.from(`\r\n--${own}--\r\n`)]);
-    if (shownContent(await parseRawMessage(alone)) !== shownContent(parsed, parsed.attachments.slice(0, -1))) {
+    if (shownContent(await parseRawMessage(alone)) !== shownContent(parsed, parsed.attachments.slice(0, -1)) || calendarOf(alone) !== calendarOf(rawMessage)) {
       return unsupported('the message shows more or other content than the signed part');
     }
+    const { stored } = opts;
+    const columns = { bodyText: truncateBodyColumn(parsed.bodyText), bodyHtml: truncateBodyColumn(parsed.bodyHtml), attachments: parsed.attachments };
+    if (stored && shownContent(stored) !== shownContent(columns)) return unsupported('the stored columns or attachments differ from the original');
 
-    const from = singleFrom(fields, parsed.fromAddr);
+    const from = singleFrom(fields, stored?.fromAddr ?? parsed.fromAddr);
     const match = from ? r.emails.find((e) => canonicalAddress(e) === from) : undefined;
     const signerEmail = match ?? r.emails[0];
     const reason = r.reason ?? (match ? null : 'address-mismatch');
@@ -166,6 +187,6 @@ export async function verifyIncomingSmime(rawMessage: Buffer, opts: SmimeCheckOp
   } catch (err) {
     log.warn({ err }, 'S/MIME check failed');
     if (!signedRoot) return verdict({});
-    return opts.verify === false ? verdict({ signed: true }) : unsupported('check failed');
+    return opts.verify === false ? skipped() : unsupported('check failed');
   }
 }

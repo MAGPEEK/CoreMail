@@ -131,3 +131,21 @@ test('F2: findVCalendar returns the first complete span (case-insensitive); over
   assert.deepEqual(extractCalendarParts(`From: olga@ext.test\r\nContent-Type: text/calendar; method=REQUEST\r\n\r\n${padded}`), []);
   assert.deepEqual(extractCalendarParts(`From: olga@ext.test\r\n\r\n${padded}`), []);
 });
+
+test('12.8: only the parts between the delimiters count: nothing before the first, behind the closing one or behind a look-alike', () => {
+  const cal = `Content-Type: text/calendar; method=REQUEST\r\n\r\n${ICS}`;
+  const other = cal.replace('SUMMARY:', 'SUMMARY:EVIL ');
+  const mail = (lines: string[], type = 'multipart/mixed; boundary="B1"') => [`From: olga@ext.test`, `Content-Type: ${type}`, '', ...lines, ''].join('\r\n');
+  const one = extractCalendarParts(mail(['--B1', cal, '--B1--']));
+  assert.equal(one.length, 1);
+  for (const [name, raw] of Object.entries({
+    epilogue: mail(['--B1', cal, '--B1--', other]),
+    'delimiter in the epilogue': mail(['--B1', cal, '--B1--', '--B1', other]),
+    preamble: mail([other, '--B1', cal, '--B1--']),
+    'text before the delimiter': mail([`x --B1\r\n${other}`, '--B1', cal, '--B1--']),
+    'another parameter that ends like boundary': mail(['--A1', other, '--B1', cal, '--B1--'], 'multipart/mixed; xboundary="A1"; boundary="B1"'),
+    'boundary without quotes, LF line ends': mail(['--B1', cal, '--B1--', other], 'multipart/mixed; boundary=B1').replace(/\r\n/g, '\n'),
+  })) {
+    assert.deepEqual(extractCalendarParts(raw).map((p) => p.replace(/\r/g, '')), one.map((p) => p.replace(/\r/g, '')), name);
+  }
+});

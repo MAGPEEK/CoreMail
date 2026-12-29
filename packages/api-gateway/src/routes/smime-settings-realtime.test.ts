@@ -27,10 +27,10 @@ installFakePrisma({
     findFirst: (a) => { userWhere = (a as { where: Row }).where; return directory.find((u) => u['email'] === userWhere['email'] && u['domainId'] === userWhere['domainId']) ?? null; },
   },
   userCertificate: {
-    findFirst: (a) => ({ subject: `cert of ${String((a as { where: Row }).where['userId'])}` }),
-    findUnique: (a) => {
-      const key = (a as { where: { userId_fingerprint: Row } }).where.userId_fingerprint;
-      return certs.find((c) => c['userId'] === key['userId'] && c['fingerprint'] === key['fingerprint']) ?? null;
+    findFirst: (a) => {
+      const { where } = a as { where: { userId: string; fingerprint?: { equals: string; mode: 'insensitive' } } };
+      if (!where.fingerprint) return { subject: `cert of ${where.userId}` };
+      return certs.find((c) => c['userId'] === where.userId && String(c['fingerprint']).toLowerCase() === where.fingerprint!.equals) ?? null;
     },
     create: (a) => { const { data } = a as { data: Row }; certs.push(data); return { id: 'c1', fingerprint: data['fingerprint'] }; },
   },
@@ -101,12 +101,15 @@ test('10.10.6: a certificate fingerprint that is not hex is refused (it becomes 
 test('12.8: a fingerprint of another user is not taken; the own one is', async () => {
   const fingerprint = 'ab'.repeat(32);
   certs.push({ userId: 'bob', fingerprint });
-  const post = () => fetch(`${base}/api/v1/smime/certificates`, {
+  const post = (fp = fingerprint) => fetch(`${base}/api/v1/smime/certificates`, {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-    body: JSON.stringify({ fingerprint, subject: 's', issuer: 'i', notBefore: '2026-01-01', notAfter: '2027-01-01' }),
+    body: JSON.stringify({ fingerprint: fp, subject: 's', issuer: 'i', notBefore: '2026-01-01', notAfter: '2027-01-01' }),
   });
-  assert.equal((await post()).status, 201);
+  assert.equal((await post('AB:'.repeat(32).slice(0, -1))).status, 201);
+  assert.equal(certs.at(-1)!['fingerprint'], fingerprint, 'stored in one spelling');
   assert.equal((await post()).status, 409);
+  certs.push({ userId: 'alice', fingerprint: 'CD'.repeat(32) }); // stored before 12.8
+  assert.equal((await post('cd'.repeat(32))).status, 409);
 });
 
 test('12.8: the certificate lookup answers only for the caller\'s domain, like the address list', async () => {

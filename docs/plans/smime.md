@@ -56,7 +56,13 @@ interface SmimeInfo {
   runtime. The list is empty until its content is decided: until then nothing is `trusted`.
 - The verdict is stored with a version (`SMIME_VERDICT_VERSION`). Rows without the current version, also
   from before 12.8.0, are checked again from the stored original on the first read; when that is not
-  possible, `status` and `reason` are null.
+  possible, `status` and `reason` are null. The stored columns and attachment rows must then show what the
+  original says, otherwise `unsupported`.
+- Mail that arrives while the check is switched off is marked (`skippedAt`) and checked on the first read
+  after it is on again.
+- Invitations are read from the original, only between the delimiters of a multipart
+  (`storage/src/mime/calendar-parts.ts`). A signature is `unsupported` when the whole message gives other
+  calendar parts than its signed part. A new reader of originals needs the same comparison.
 
 Reasons and test plan: [smime-security.md](smime-security.md), sections 7 and 8.
 

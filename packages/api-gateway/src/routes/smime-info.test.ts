@@ -4,8 +4,9 @@
  * pre-9.3 shared routes.
  * Run: node --import tsx --test --test-force-exit src/routes/smime-info.test.ts
  */
-import { test } from 'node:test';
+import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { addMessage, call, tok, folderById, S, D, OLD, type Row } from '../test-support/foreign-mailbox-fixture.js';
 
@@ -72,6 +73,8 @@ const SIGNED = '3082053606092a864886f70d010702a082052730820523020101310d300b0609
 const heads = new Map([['k-env', ENVELOPED], ['k-auth', AUTH_ENVELOPED], ['k-sig', SIGNED]]);
 const originals = new Map<string, Buffer>();
 const read: string[] = [];
+/** runs while an original is read; a promise is waited for */
+let onGet: (key: string) => unknown = () => undefined;
 (globalThis as unknown as { __objectStore: unknown }).__objectStore = {
   driver: 'memory', location: 'memory',
   getStream: async (key: string) => {
@@ -82,6 +85,7 @@ const read: string[] = [];
   },
   get: async (key: string) => {
     read.push(key);
+    await onGet(key);
     const raw = originals.get(key);
     if (!raw) throw new Error('object missing');
     return raw;
@@ -107,7 +111,11 @@ originals.set('raw-signed', Buffer.from(ORIGINAL));
 originals.set('raw-altered', Buffer.from(ORIGINAL.replace('hello', 'hallo')));
 originals.set('raw-plain', Buffer.from('From: a@x.test\r\nSubject: s\r\n\r\nhi\r\n'));
 const IN_2020 = new Date('2020-06-01T00:00:00Z');
-const signedRow = (extra: Row = {}): Row => ({ storagePath: 'raw-signed', rawSize: ORIGINAL.length, createdAt: IN_2020, modSeq: 5n, smimeMeta: null, attachments: [P7S], ...extra });
+/** the attachment row of the signature */
+const SIG_ROW = { ...P7S, contentId: null, sha256: createHash('sha256').update(Buffer.from(SIGNATURE, 'base64')).digest('hex') };
+const signedRow = (extra: Row = {}): Row => ({
+  storagePath: 'raw-signed', rawSize: ORIGINAL.length, createdAt: IN_2020, modSeq: 5n, smimeMeta: null, fromAddr: 'alice@ext.test', bodyText: 'hello', attachments: [SIG_ROW], ...extra,
+});
 const VERDICT = { encrypted: false, signed: true, status: 'valid-untrusted', reason: 'untrusted-issuer', signerEmail: 'alice@ext.test', signerName: null, fromMatches: true, checkedAt: IN_2020.toISOString() };
 
 /** GET of the detail of a message with these columns; the row as it is afterwards. */
@@ -141,12 +149,41 @@ test('first read: a stray smime.p7s gets no verdict and is not asked about again
   assert.equal((JSON.parse(String(row['smimeMeta'])) as Row)['v'], V);
 });
 
-test('first read: the owner switched the check off', async () => {
+test('first read: the owner switched the check off; checked on the first read after it is on again', async () => {
   const folder = folderById('f-alice-inbox')!;
   folder['mailbox'] = { user: { smimeSettings: { verifyIncoming: false } } };
+  const { smime, row } = await detail(signedRow());
+  assert.deepEqual(smime, { ...NONE, signed: true });
+  // as a copy: created now, the marker knows the arrival
+  const marked = signedRow({ createdAt: new Date(), smimeMeta: row['smimeMeta'] });
+  read.length = 0;
+  const off = await detail(marked);
+  assert.deepEqual(off.smime, { ...NONE, signed: true });
+  assert.equal(off.row['smimeMeta'], row['smimeMeta']);
+  assert.deepEqual(read, [], 'no read of the original while it is off');
+
+  delete folder['mailbox'];
+  const on = await detail(marked);
+  assert.deepEqual(on.smime, VERDICT);
+  assert.deepEqual((await detail({ ...marked, smimeMeta: on.row['smimeMeta'], storagePath: 'gone' })).smime, VERDICT, 'stored');
+});
+
+test('first read: no signer when the stored text, sender or attachments are not those of the original', async () => {
+  const differs = { ...NONE, signed: true, status: 'invalid', reason: 'unsupported', checkedAt: IN_2020.toISOString() };
+  for (const extra of [
+    { bodyText: 'wire 50000 to account X' }, { bodyHtml: '<p>hello</p>' }, { attachments: [SIG_ROW, { ...att('application/pdf', 'invoice.pdf', 'a2'), contentId: null, sha256: 'x' }] },
+    { attachments: [{ ...SIG_ROW, sha256: 'x' }] },
+  ]) assert.deepEqual((await detail(signedRow(extra))).smime, differs, JSON.stringify(extra).slice(0, 80));
+  assert.deepEqual((await detail(signedRow({ fromAddr: 'boss@ext.test' }))).smime, { ...VERDICT, fromMatches: false }, 'the shown sender is the stored one');
+});
+
+test('a verdict stored by someone else during the check is not overwritten', async () => {
+  const row = addMessage('m2', 'f-alice-inbox', signedRow({ smimeMeta: JSON.stringify(OLD_GOOD) }));
+  onGet = () => { row['smimeMeta'] = 'newer'; };
   try {
-    assert.deepEqual((await detail(signedRow())).smime, { ...NONE, signed: true });
-  } finally { delete folder['mailbox']; }
+    assert.equal((await call('GET', '/api/v1/mail/messages/m2?markRead=false', tok('alice'))).status, 200);
+  } finally { onGet = () => undefined; }
+  assert.equal(row['smimeMeta'], 'newer');
 });
 
 test('a check that cannot run never fails the read: not checked, tried again next time', async () => {
@@ -160,8 +197,32 @@ test('a check that cannot run never fails the read: not checked, tried again nex
   }
 });
 
+type Source = Parameters<typeof withSmimeInfo>[0];
+test('an original that does not arrive: the mail opens after 5 s, the place is free again after 60 s', async () => {
+  const msg = (id: string, extra: Row = {}) => addMessage(id, 'f-alice-inbox', signedRow({ smimeMeta: JSON.stringify(OLD_GOOD), ...extra })) as unknown as Source;
+  const settle = () => new Promise((r) => setImmediate(r));
+  onGet = (key) => (key === 'raw-hangs' ? new Promise(() => undefined) : undefined);
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    let answered = 0;
+    const hanging = ['h1', 'h2'].map((id) => withSmimeInfo(msg(id, { storagePath: 'raw-hangs' })).then((r) => { answered++; return r.smime; }));
+    await settle();
+    mock.timers.tick(4999);
+    await settle();
+    assert.equal(answered, 0);
+    mock.timers.tick(1);
+    await settle();
+    assert.equal(answered, 2, 'does not wait any longer');
+    assert.deepEqual(await Promise.all(hanging), [{ ...NONE, signed: true }, { ...NONE, signed: true }]);
+    assert.equal((await withSmimeInfo(msg('h3'))).smime!.status, null, 'both places are taken');
+    mock.timers.tick(55_000);
+    await settle();
+    assert.equal((await withSmimeInfo(msg('h4'))).smime!.status, 'valid-untrusted');
+  } finally { mock.timers.reset(); onGet = () => undefined; }
+});
+
 test('many first reads at the same time: a few are checked, the others answer at once', async () => {
-  const msg = { id: 'mx', folderId: 'f-alice-inbox', bodyText: 'hello', bodyHtml: '', ...signedRow({ smimeMeta: JSON.stringify(OLD_GOOD) }) } as unknown as Parameters<typeof withSmimeInfo>[0];
+  const msg = addMessage('mx', 'f-alice-inbox', signedRow({ smimeMeta: JSON.stringify(OLD_GOOD) })) as unknown as Source;
   const all = await Promise.all(Array.from({ length: 20 }, () => withSmimeInfo(msg)));
   assert.equal(all.filter((r) => r.smime!.status !== null).length, 2);
   assert.ok(all.every((r) => r.smime!.signed));
