@@ -1,14 +1,12 @@
-import { prisma, recordMailFlow, parseRawMessage, uploadBuffer, storeRawMessage, truncateBodyColumn, attachmentKey, applyMailRules, applyTransportRules, applyOutcomeToBuffer, processITipInbound, deliveredImportance, createMessage, createMessageInThread, threadForNewMessage, deferMailboxChanges, createRulePatternBudget, ruleMessageStepBudget, checkReceiveQuota, recordDelivery, loadMailFlowPolicy, deliveryRefusal, headerFromAddress, addressVariants, createTraceRecorder, type SenderAuth, type QuotaOwner, type MailFlowOwner, type TransportOutcome, type TraceStage } from '@coremail/storage';
+import { prisma, recordMailFlow, parseRawMessage, uploadBuffer, storeRawMessage, truncateBodyColumn, attachmentKey, applyMailRules, applyTransportRules, applyOutcomeToBuffer, processITipInbound, deliveredImportance, createMessage, createMessageInThread, threadForNewMessage, deferMailboxChanges, createRulePatternBudget, ruleMessageStepBudget, checkReceiveQuota, recordDelivery, loadMailFlowPolicy, deliveryRefusal, headerFromAddress, addressVariants, createTraceRecorder, type SenderAuth, type QuotaOwner, type MailFlowOwner, type TraceStage } from '@coremail/storage';
 import type { LocalOutcome } from './delivery.js';
 import { getRedisClient, CHANNEL_MAIL_NEW, createLogger } from '@coremail/core';
-import { verifyIncomingSmime, decryptIncomingSmime } from '../smime/index.js';
-import { enqueueRuleForward, isRuleForwardedAlready, planAdminForward, forwardSource, inboxRuleForwardOpts, loopSafeRuleForwards, forwardLoopsThroughUs } from './rule-forward.js';
+import { verifyIncomingSmime } from '../smime/verify.js';
+import { enqueueRuleForward, isRuleForwardedAlready, planAdminForward, inboxRuleForwardOpts, loopSafeRuleForwards, forwardLoopsThroughUs } from './rule-forward.js';
 import { handleTransportOutcome } from './transport-actions.js';
 import { sendAutoReplyIfNeeded } from './auto-reply.js';
 import { withReturnPath } from './trace.js';
 import { transportRuleDetail } from './trace-stages.js';
-import { callContentFilter, CONTENT_FILTER_MAX_BYTES } from '../inbound/connection-filter.js';
-import { SECURITY_FILTER_URL, asciiJson, filterContext } from '../inbound/handler.js';
 // Journaling feature completely removed in v3.13.6
 
 const log = createLogger('smtp:message-handler');
@@ -79,24 +77,6 @@ export function storeInboundMessage(rawBuffer: Buffer, opts: StoreOptions): Prom
   return deferMailboxChanges(() => deliverInbound(rawBuffer, opts));
 }
 
-/**
- * 10.9.6: the plaintext of a message decrypted for storage passes the malware
- * checks (attachment filter + ClamAV) like the device relay — the content filter
- * on port 25 only saw the encrypted block. Anything but a clean accept (virus,
- * blocked attachment, filter unavailable) keeps the encrypted original.
- */
-export async function decryptedPlaintextClean(
-  plaintext: Buffer,
-  s: { fromAddr: string; rcptTo: string },
-  fetchImpl?: Parameters<typeof callContentFilter>[4],
-): Promise<boolean> {
-  if (plaintext.length > CONTENT_FILTER_MAX_BYTES) return false;
-  const verdict = await callContentFilter(SECURITY_FILTER_URL, '/check/malware', plaintext, asciiJson(filterContext({
-    senderIp: '127.0.0.1', mailFrom: s.fromAddr, rcpts: [s.rcptTo], hostname: process.env['SMTP_HOSTNAME']?.trim() || 'mail.localhost',
-  })), fetchImpl);
-  return verdict.kind === 'ok' && verdict.result.action === 'accept';
-}
-
 async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<StoreResult> {
   const trace = createTraceRecorder(opts.trace ?? []);
   // Find recipient — can be a User (mailbox) or a SharedMailbox.
@@ -148,40 +128,8 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
     return 'quota';
   }
 
-  // ── Phase 9: S/MIME — decrypt + verify (user mailboxes ONLY, not SharedMailbox)
-  let processedBuffer = rawBuffer;
-  let smimeDecrypted = false;
-  let smimeVerifyResult: Record<string, unknown> = {};
-  if (ownerType === 'user' && user) {
-    const smimeSettings = await prisma.smimeSettings.findUnique({
-      where: { userId: user.id },
-    });
-    // 10.10.7: opt-in only (no key is stored, so this cannot succeed today); a failure
-    // stores the message as received and claims nothing (smimeMeta.decrypted = false).
-    if (smimeSettings?.decryptIncoming === true) {
-      const decryptResult = await decryptIncomingSmime(rawBuffer, user.id);
-      if (decryptResult.encrypted && decryptResult.decrypted && decryptResult.plaintext) {
-        if (await decryptedPlaintextClean(decryptResult.plaintext, opts)) {
-          processedBuffer = decryptResult.plaintext;
-          smimeDecrypted = true;
-          log.debug({ rcptTo: opts.rcptTo }, 'S/MIME message decrypted for storage');
-        } else {
-          log.warn({ rcptTo: opts.rcptTo, from: opts.fromAddr }, 'Decrypted S/MIME content not scanned clean — stored encrypted');
-        }
-      }
-    }
-    if (smimeSettings?.verifyIncoming !== false) {
-      const verifyResult = await verifyIncomingSmime(processedBuffer);
-      if (verifyResult.signed) {
-        smimeVerifyResult = verifyResult as unknown as Record<string, unknown>;
-        log.debug({ rcptTo: opts.rcptTo, valid: verifyResult.valid }, 'S/MIME signature verified');
-      }
-    }
-  }
-
-  // Use decrypted buffer (or original) for parsing and storage
   // `let` because TransportRules may modify the buffer (addHeader, disclaimer)
-  let effectiveBuffer = smimeDecrypted ? processedBuffer : rawBuffer;
+  let effectiveBuffer = rawBuffer;
   // mailbox was resolved above from user?.mailbox or sharedMailbox?.mailbox
   // → must be treated as non-null (early-return check above)
   mailbox = mailbox!;
@@ -236,7 +184,6 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
   // ── Transport rules (server-wide, admin-configured, v3.18.9) ─────────────────
   // Evaluated BEFORE user mail rules — modifies header/subject/body and
   // can reject the mail entirely or move it to quarantine.
-  let appliedTransport: TransportOutcome | null = null;
   if (!opts.skipTransportRules) try {
     const transportOutcome = await applyTransportRules(parsed, {
       envelopeRcpt: opts.rcptTo,
@@ -276,7 +223,6 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
     ) {
       effectiveBuffer = applyOutcomeToBuffer(effectiveBuffer, transportOutcome);
       parsed = await parseRawMessage(effectiveBuffer);
-      appliedTransport = transportOutcome;
     }
   } catch (err) {
     // A redirect copy that failed defers the transaction (transport-actions.ts) — the original recipient must not get it instead.
@@ -306,10 +252,8 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
   // Queued before the local copy is committed, like rule forwards (a failure
   // defers the transaction; the claim keyed by the transaction prevents a second
   // forward on the retry). When the mailbox keeps no copy, delivery ends here.
-  // An S/MIME message decrypted for storage is forwarded still encrypted (also by inbox rules).
-  const outgoingSource = forwardSource(effectiveBuffer, rawBuffer, smimeDecrypted, appliedTransport);
-  // Forward loop through another server (our Received stamps; counted on the received octets,
-  // a decrypted copy may lack them) — looked up once, only when a forward would run.
+  // Forward loop through another server (our Received stamps; counted on the received octets)
+  // — looked up once, only when a forward would run.
   let hopLoop: Promise<boolean> | undefined;
   const ownHopLoop = (): Promise<boolean> => (hopLoop ??= forwardLoopsThroughUs(rawBuffer).then((loop) => {
     if (loop) log.info({ rcptTo: opts.rcptTo, from: opts.fromAddr }, 'Forwarding skipped: the message passed this server too often (forward loop through another server) — delivering locally');
@@ -318,13 +262,13 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
   // 10.9.6: junk is never forwarded (it would leave signed with our DKIM key) — it stays in the Junk folder.
   const adminForward = forceJunk ? 'none' : planAdminForward(flow, {
     envelopeFrom: opts.fromAddr,
-    alreadyForwarded: isRuleForwardedAlready(outgoingSource) || (!!flow.forwardTo && await ownHopLoop()),
+    alreadyForwarded: isRuleForwardedAlready(effectiveBuffer) || (!!flow.forwardTo && await ownHopLoop()),
   });
   if (adminForward === 'skipped-loop') {
     log.warn({ rcptTo: opts.rcptTo, to: flow.forwardTo }, 'Admin forwarding skipped (already forwarded / bounce) — delivering locally');
   } else if (adminForward !== 'none') {
     await enqueueRuleForward({
-      rawBuffer:      outgoingSource,
+      rawBuffer:      effectiveBuffer,
       toAddress:      adminForward.to,
       forwardingUser: ownerType === 'user' && user
         ? { id: user.id, email: user.email.toLowerCase() }
@@ -405,8 +349,7 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
   // store below fails instead, the retry finds the forward claimed under the
   // transaction key and does not queue it twice.
   // Redirects keep the original envelope sender (§3.9.1) — a null reverse-path
-  // stays null, so a redirected bounce cannot loop. Like the admin forwarding,
-  // an S/MIME message decrypted for storage leaves still encrypted.
+  // stays null, so a redirected bounce cannot loop.
   if (user && forceJunk && ruleForwards.length > 0) {
     // 10.9.6: junk is not forwarded; a "forward and delete" rule keeps the local copy then.
     trace.add('inbox-rules', 'warn', { forwardsSkippedJunk: ruleForwards.length, ...(ruleDiscard ? { keptLocally: true } : {}) });
@@ -414,7 +357,7 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
   } else if (user) {
     // 10.23.3: a bounce or automatic message is never forwarded (redirects only) — it would loop.
     const safe = loopSafeRuleForwards(ruleForwards, {
-      envelopeFrom: opts.fromAddr, rawBuffer: outgoingSource,
+      envelopeFrom: opts.fromAddr, rawBuffer: effectiveBuffer,
       ownHopLoop: ruleForwards.length > 0 && await ownHopLoop(),
     });
     if (safe.dropped > 0) {
@@ -422,7 +365,7 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
       ruleDiscard = false;
     }
     const requests = inboxRuleForwardOpts(safe.forwards, {
-      source: outgoingSource, user: { id: user.id, email: user.email },
+      source: effectiveBuffer, user: { id: user.id, email: user.email },
       originalFrom: opts.fromAddr, dedupKey: opts.deliveryKey, recipient: opts.rcptTo, traceId: opts.traceId,
     });
     let rateLimited = 0;
@@ -450,10 +393,11 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
   // and the web preview (truncated, never emptied).
   const { storagePath } = await storeRawMessage(effectiveBuffer);
 
-  // Build S/MIME header JSON for MWA display
-  const smimeHeader = Object.keys(smimeVerifyResult).length > 0 || smimeDecrypted
-    ? JSON.stringify({ ...smimeVerifyResult, decrypted: smimeDecrypted })
-    : null;
+  // S/MIME verdict (api-gateway lib/smime-info.ts, ActiveSync message class) of the octets as stored and
+  // shown, after the transport rules. A user can switch the check off; a Shared Mailbox has no such setting.
+  const smimeSettings = ownerType === 'user' && user ? await prisma.smimeSettings.findUnique({ where: { userId: user.id } }) : null;
+  const smime = await verifyIncomingSmime(effectiveBuffer, { parsed, verify: smimeSettings?.verifyIncoming !== false });
+  const smimeMeta = smime.signed || smime.encrypted ? JSON.stringify(smime) : null;
 
   const messageImportance = deliveredImportance(parsed.importance, ruleImportance);
   const baseData = {
@@ -479,6 +423,7 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
     bodyHtml: truncateBodyColumn(parsed.bodyHtml),
     rawSize: effectiveBuffer.length,
     storagePath,
+    ...(smimeMeta ? { smimeMeta } : {}),
   };
 
   // Create message record (folderId + flags possibly overridden by mail rules).
@@ -501,7 +446,6 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
     const created = await createMessageInThread(tx, mailboxId, ruleFolderId, {
       ...baseData,
       ...(rulePinned ? { pinnedAt: new Date() } : {}),
-      ...(smimeHeader ? { smimeMeta: smimeHeader } : {}),
       // v3.18.6: persist rspamd score — for frontend spam banner and score badge
       ...(typeof opts.spamScore === 'number' ? { spamScore: opts.spamScore } : {}),
     }, thread);
@@ -643,8 +587,7 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
     ...(ownerType === 'shared' ? { shared: true } : {}),
     folder: deliveredFolder,
     ...(copyMessageIds.length ? { copies: copyMessageIds.length } : {}),
-    ...(smimeDecrypted ? { smimeDecrypted: true } : {}),
-    ...(smimeHeader && !smimeDecrypted ? { smimeSigned: true } : {}),
+    ...(smime.signed ? { smimeSigned: true } : {}),
   });
   void recordMailFlow({
     service: 'smtp-server',

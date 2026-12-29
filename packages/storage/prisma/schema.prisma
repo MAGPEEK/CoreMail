@@ -828,7 +828,7 @@ model Message {
   storagePath  String?     // MinIO object key for large messages
   changeKey    String      @default("")
   deletedAt    DateTime?   // soft-delete tombstone; recoverable for DELETED_ITEM_RETENTION_DAYS (v9.0, default 30), then purged
-  // Phase 9: S/MIME metadata JSON — { signed, valid, signerEmail, decrypted, ... }
+  // Phase 9: S/MIME verdict JSON (12.8.0: SmimeVerdict in src/smime/verify.ts, with its version `v`)
   smimeMeta    String?
   pinnedAt     DateTime?   // user pinned this message (top of list)
   snoozeUntil  DateTime?   // hide until this time, then reappear in inbox
@@ -1990,7 +1990,7 @@ model UserCertificate {
   userId        String
   user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   label         String   @default("My Certificate")
-  fingerprint   String   @unique  // SHA-256 hex
+  fingerprint   String   // SHA-256 hex, as claimed by the client: unique per user only
   subject       String   // X.509 Subject DN
   issuer        String   // X.509 Issuer DN
   notBefore     DateTime
@@ -2000,7 +2000,7 @@ model UserCertificate {
   encryptDefault Boolean @default(false)
   createdAt     DateTime @default(now())
 
-  @@index([userId])
+  @@unique([userId, fingerprint]) // 12.8.0, before: unique for all users
   @@map("user_certificates")
 }
 

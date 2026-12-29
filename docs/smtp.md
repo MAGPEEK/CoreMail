@@ -124,10 +124,16 @@ the outbound queue job (`OutboundJob.dsn`).
 - Junk (spam verdict or the user's junk sender list) is never forwarded by an
   admin forwarding or an inbox-rule forward/redirect; it stays in the Junk
   folder (a "forward and delete" rule keeps the local copy then).
-- An S/MIME message decrypted for storage keeps its outer header (From, To,
-  Subject, Date, Message-ID) without the outer `Content-*` fields. The
-  decrypted content passes the malware checks (attachment filter + ClamAV);
-  when it is not accepted, the encrypted original is stored instead.
+- S/MIME: an encrypted message is stored as received; the server never decrypts,
+  and it never signs or encrypts mail it sends. The delivery records in
+  `Message.smimeMeta` that a message is encrypted (enveloped or
+  authenticated-enveloped data) and the result of the signature check, for user
+  and shared mailboxes. Only the root of the message counts, checked are the
+  octets as stored (after the transport rules), and the certificate is judged at
+  the arrival. No certification authority is trusted for mail yet, so a correct
+  signature reads "not confirmed". Opaque signed mail is recorded as signed, but
+  not checked. A user can switch the signature check off for the own mailbox. The malware checks cannot look into encrypted content. OpenPGP
+  signatures are not checked.
 - **relayed**: after an external delivery to a next hop that does not
   advertise DSN. When the next hop does advertise DSN, nodemailer passes
   `RET`/`ENVID`/`NOTIFY`/`ORCPT` on (`dsn` mail option), and that hop is then
@@ -226,7 +232,7 @@ also carry `metadata.trace = { v: 1, stages: [{ stage, at, ms?, result, detail }
 |---|---|
 | Port 25 (inbound) | `connection` (client IP, HELO, port, protocol, TLS version + cipher or none), `connection-check` (DNSBL/DNSWL, GeoIP verdict at connect), `recipient-check` (sender lists + greylisting per RCPT), `authentication` (SPF/DKIM/DMARC/ARC with domains), `sender-list`, `attachments`, `virus-scan`, `spam` (rspamd score + verdict, DNSBL zones), `content-filter` (verdict + round trip), `aliases`, `transport-rules` (rule ids + actions), `inbox-rules` (count + effects), `admin-forward`, `delivery` (mailbox + folder, rejected with the reply, quarantine) |
 | Submission (587/465) | `connection` (incl. AUTH user), `submission`, `aliases`, `queued` (tracking id + job id), then the local `delivery` rows |
-| Queue worker (one row per attempt) | `queued` (job id, attempt, hold), `smime`, `local-delivery`, `dkim` (domain + selector), `mx` (records as resolved, implicit MX, NXDOMAIN / null MX), `remote` (host, IP connected, port, STARTTLS / TLS / none, reply code + text, duration), `dsn`, `queue-result` (deferred / final) |
+| Queue worker (one row per attempt) | `queued` (job id, attempt, hold), `local-delivery`, `dkim` (domain + selector), `mx` (records as resolved, implicit MX, NXDOMAIN / null MX), `remote` (host, IP connected, port, STARTTLS / TLS / none, reply code + text, duration), `dsn`, `queue-result` (deferred / final) |
 
 The security-filter answers `/check/content` with a `checks` summary (auth,
 sender lists, attachments, ClamAV, rspamd, per-stage ms); older security-filter

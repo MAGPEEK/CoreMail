@@ -108,6 +108,18 @@ same source as Autodiscover and the MWA page **Settings → External clients**.
 * Enter the e-mail address → eM Client tries Autodiscover and Mozilla autoconfig and sets
   up IMAP/SMTP; CalDAV/CardDAV via the RFC 6764 records.
 
+## S/MIME
+
+Signing, encrypting and decrypting happen in the mail program, with a certificate installed there;
+the server holds no S/MIME private keys.
+
+* **IMAP / POP3 + SMTP submission** programs with S/MIME support work: a message the program signed or
+  encrypted is sent as submitted, and received mail reaches the program with its S/MIME parts unchanged.
+* **MAPI over HTTP**: sending signed or encrypted mail is not supported. The server builds the sent
+  message from the fields of the submitted one, so the signature or encryption is lost.
+* **Webmail**: cannot sign, encrypt or decrypt. It shows that a received mail is encrypted and the result
+  of the signature check; open encrypted mail in a mail program that has the certificate.
+
 ## DNS records
 
 The BCP shows these records in **Domains → Edit → Check DNS setup** under

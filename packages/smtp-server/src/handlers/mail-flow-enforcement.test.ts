@@ -67,7 +67,7 @@ const storage = await import('@coremail/storage');
 const { inboundHandlers, refusalForAllRecipients } = await import('../inbound/handler.js');
 const { submissionLimitReply } = await import('../submission/handler.js');
 const { storeInboundMessage, toLocalOutcome } = await import('./message.js');
-const { planAdminForward, forwardSource, inboxRuleForwardOpts, enqueueRuleForward, loopSafeRuleForwards, ownReceivedCount, forwardLoopsThroughUs, MAX_OWN_HOPS_FOR_FORWARD } = await import('./rule-forward.js');
+const { planAdminForward, inboxRuleForwardOpts, enqueueRuleForward, loopSafeRuleForwards, ownReceivedCount, forwardLoopsThroughUs, MAX_OWN_HOPS_FOR_FORWARD } = await import('./rule-forward.js');
 const { outcomesByOriginal, ledgerEntry, ledgerOutcome } = await import('./delivery.js');
 const { notifyLocalOutcomes } = await import('./local-notify.js');
 const { deliverOutboundJob, runForeignSendOnce } = await import('../outbound/queue.js');
@@ -308,22 +308,6 @@ test('NDRs and dead-letter notices of this server reach a mailbox with accept-on
   assert.notEqual(own, 'policy', 'our own notice passes the sender list');
 });
 
-test('forward source (admin forwarding + inbox rules): the S/MIME plaintext never leaves — the received message with header edits instead', () => {
-  const received = Buffer.from('From: a@x.test\r\nSubject: secret\r\nContent-Type: application/pkcs7-mime\r\n\r\nMIAGCSqG\r\n');
-  const stored = Buffer.from('From: a@x.test\r\nSubject: secret\r\n\r\nplain text\r\n');
-  assert.equal(forwardSource(stored, received, false, null), stored, 'not decrypted → as stored');
-  assert.equal(forwardSource(stored, received, true, null), received, 'decrypted → as received');
-  const edits = {
-    headerAdds: [{ name: 'X-Tag', value: 'ext' }], headerRemoves: [], subjectPrefix: '[EXT] ', subjectSuffix: '',
-    disclaimerHtml: '<p>disclaimer</p>',
-  } as unknown as Parameters<typeof forwardSource>[3];
-  const out = forwardSource(stored, received, true, edits).toString();
-  assert.match(out, /^Subject: \[EXT\] secret/m);
-  assert.match(out, /^X-Tag: ext/m);
-  assert.doesNotMatch(out, /plain text|disclaimer/, 'neither plaintext nor a disclaimer in the encrypted body');
-  assert.match(out, /MIAGCSqG/);
-});
-
 test('admin forwarding of a Shared Mailbox: envelope = the box, no senderUserId (the id is no user)', async () => {
   const jobs: Array<Record<string, unknown>> = [];
   const deps = { claim: async () => true, release: async () => undefined, enqueue: async (j: unknown) => { jobs.push(j as Record<string, unknown>); } };
@@ -336,10 +320,8 @@ test('admin forwarding of a Shared Mailbox: envelope = the box, no senderUserId 
   assert.equal(jobs[1]!['senderUserId'], 'u1');
 });
 
-test('9.4 review: inbox-rule forwards and redirects of a decrypted S/MIME message send the encrypted original', async () => {
-  const received = Buffer.from('From: a@x.test\r\nSubject: secret\r\nContent-Type: application/pkcs7-mime; smime-type=enveloped-data\r\n\r\nMIAGCSqG\r\n');
-  const stored = Buffer.from('From: a@x.test\r\nSubject: secret\r\n\r\nplain text\r\n');
-  const source = forwardSource(stored, received, true, null);
+test('9.4 review: inbox-rule forwards and redirects of an encrypted message send it as received', async () => {
+  const source = Buffer.from('From: a@x.test\r\nSubject: secret\r\nContent-Type: application/pkcs7-mime; smime-type=enveloped-data\r\n\r\nMIAGCSqG\r\n');
   const requests = inboxRuleForwardOpts(
     [{ address: 'home@ext.test', mode: 'forward' }, { address: 'list@ext.test', mode: 'redirect' }],
     { source, user: { id: 'u1', email: 'bob@corp.test' }, originalFrom: 'a@x.test', dedupKey: 'k1', recipient: 'bob@corp.test' },
@@ -350,7 +332,6 @@ test('9.4 review: inbox-rule forwards and redirects of a decrypted S/MIME messag
   for (const r of requests) await enqueueRuleForward(r, deps);
   for (const job of jobs) {
     const sent = Buffer.from(String(job['rawMessage']), 'base64').toString();
-    assert.doesNotMatch(sent, /plain text/, 'the decrypted plaintext never leaves');
     assert.match(sent, /MIAGCSqG/);
     assert.equal(job['ruleForward'], true, 'marked as rule forward (its local delivery keeps the loop header)');
   }

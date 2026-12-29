@@ -199,6 +199,8 @@ installFakePrisma({
         }));
     },
   },
+  // 12.8: the id of an attachment names its stored object
+  attachment: { findUnique: (a) => ({ storagePath: (a as { where: Row }).where['id'] }) },
   auditLog: {
     create: (a) => { auditRows.push((a as { data: Row }).data); return {}; },
   },

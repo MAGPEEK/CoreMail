@@ -62,7 +62,7 @@ const objects = new Map<string, Buffer>();
   },
 };
 
-const { storeInboundMessage, decryptedPlaintextClean } = await import('./message.js');
+const { storeInboundMessage } = await import('./message.js');
 
 const RAW = Buffer.from([
   'From: alice@ext.test', 'To: team@corp.test', 'Subject: Report', 'Message-ID: <pc1@ext.test>',
@@ -93,23 +93,6 @@ test('a failure BEFORE the row is committed still fails the delivery (retry is c
   } finally {
     (prisma['message'] as W)['create'] = create;
   }
-});
-
-test('10.9.6: decrypted S/MIME plaintext is stored only when the malware checks accept it', async () => {
-  const calls: Array<{ url: string; ctx: W }> = [];
-  const filter = (status: number, body: unknown) => async (url: string, init: { headers: Record<string, string> }) => {
-    calls.push({ url, ctx: JSON.parse(init.headers['X-Filter-Context']!) as W });
-    return { status, json: async () => body };
-  };
-  const s = { fromAddr: 'mallory@ext.test', rcptTo: 'bob@corp.test' };
-  const plain = Buffer.from('Content-Type: application/octet-stream; name=x.exe\r\n\r\nMZ');
-  assert.equal(await decryptedPlaintextClean(plain, s, filter(200, { action: 'accept' })), true);
-  assert.equal(await decryptedPlaintextClean(plain, s, filter(200, { action: 'reject', reason: 'Dangerous file extension' })), false);
-  assert.equal(await decryptedPlaintextClean(plain, s, filter(200, { action: 'quarantine', virusName: 'Eicar' })), false);
-  assert.equal(await decryptedPlaintextClean(plain, s, filter(503, {})), false, 'filter unavailable: keep the encrypted original');
-  assert.match(calls[0]!.url, /\/check\/malware$/);
-  assert.equal(calls[0]!.ctx['senderIp'], '127.0.0.1', 'the filter only accepts an IP as senderIp');
-  assert.equal(calls[0]!.ctx['rcptTo'], 'bob@corp.test');
 });
 
 test('10.9.6: junk is not forwarded by the admin forwarding — it is stored in Junk, also without "keep a copy"', async () => {

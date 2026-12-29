@@ -89,6 +89,17 @@ const UPGRADE_9_4 = `
 Error: Use the --accept-data-loss flag to ignore the data loss warnings like prisma db push --accept-data-loss
 `;
 
+// 12.7 → 12.8.0: UserCertificate.fingerprint unique per user instead of for all users
+// (Prisma does not warn about the index it drops).
+const UPGRADE_12_7 = `
+⚠️  There might be data loss when applying the changes:
+
+  • A unique constraint covering the columns \`[userId,fingerprint]\` on the table \`user_certificates\` will be added. If there are existing duplicate values, this will fail.
+
+
+Error: Use the --accept-data-loss flag to ignore the data loss warnings like prisma db push --accept-data-loss
+`;
+
 const TARGET_SCHEMA = readFileSync(fileURLToPath(new URL('../../packages/storage/prisma/schema.prisma', import.meta.url)), 'utf8');
 
 test('8.0.0 → current: the new composite unique constraint is safe, with a duplicate check', () => {
@@ -113,6 +124,13 @@ test('9.4.0 → current: a unique constraint over the new optional Task.uid colu
   assert.equal(u.guard, `SELECT CASE WHEN to_regclass('"public"."tasks"') IS NULL THEN 'new-table' WHEN (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'tasks' AND column_name IN ('uid')) < 1 THEN 'new-column' ELSE 'check' END`);
   // once the column exists (a re-run) the real duplicate check runs
   assert.match(u.sql, /GROUP BY "userId", "uid" HAVING count\(\*\) > 1/);
+});
+
+test('12.7 → 12.8.0: certificate fingerprint unique per user is safe, with a duplicate check', () => {
+  const r = classify(UPGRADE_12_7, 'public', optionalColumnsWithoutDefault(TARGET_SCHEMA));
+  assert.equal(r.verdict, 'safe');
+  assert.deepEqual(r.items.map((i) => [i.kind, i.table, i.columns]), [['unique', 'user_certificates', ['userId', 'fingerprint']]]);
+  assert.ok(!r.items[0].guard.includes('new-column'), 'both columns exist: the duplicates are counted');
 });
 
 test('without the target schema no column counts as optional (fail-closed: the duplicate check must run)', () => {

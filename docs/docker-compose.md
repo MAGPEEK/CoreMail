@@ -219,7 +219,7 @@ postgres to 2 GB. Redis has no `maxmemory` on purpose — BullMQ queues must nev
 
 | Data | Container path | Volume (project prefix `coremail_`) | Back up? |
 |---|---|---|---|
-| Mail contents (raw messages), attachments, quarantine, outbound queue attachments, JMAP uploads, S/MIME files — `OBJECT_STORAGE=filesystem` | coremail `/data/objects` | `coremail-data` | **yes** |
+| Mail contents (raw messages), attachments, quarantine, outbound queue attachments, JMAP uploads — `OBJECT_STORAGE=filesystem` | coremail `/data/objects` | `coremail-data` | **yes** |
 | Pre-migration database dumps (`pre-migrate-<ts>.sql.gz`, written before a destructive schema update) | coremail `/data/backups` | `coremail-data` | yes |
 | Users, folders, mail metadata, calendars, contacts, settings, certificates, DKIM keys | postgres `/var/lib/postgresql/data` | `pgdata` | **yes (dump)** |
 | Sessions, BullMQ queues (outbound mail in flight), greylisting, caches | redis `/data` | `redisdata` | optional |

@@ -169,9 +169,8 @@ defaults). Logic in `packages/storage/src/mail-flow.ts`.
   stripped on receipt, only CoreMail's own forwards carry it; null-sender messages (bounces,
   DSNs) are never forwarded. Forwarding to the mailbox's own address or alias is
   refused by the API. Transport rules run first; a transport rule that stops the
-  delivery stops the forwarding too. An S/MIME message decrypted for storage is
-  forwarded as received (still encrypted, with the transport rules' header
-  edits) — the plaintext never leaves the server. A Shared Mailbox forwards with
+  delivery stops the forwarding too. An S/MIME encrypted message is forwarded
+  encrypted, as received (with the transport rules' header edits). A Shared Mailbox forwards with
   its primary address as envelope sender.
 
 ### Admin API, BCP, CLI

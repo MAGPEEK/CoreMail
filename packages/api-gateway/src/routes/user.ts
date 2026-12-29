@@ -23,6 +23,7 @@ import { auditOwner, auditRuleChange } from '../lib/owner-audit.js';
 import { parsePaging } from './mail.js';
 import { MAX_SIGNATURE_HTML, saveLegacySignature } from '../lib/signatures.js';
 import { clientMailHost, clientWebHost, mailboxDomain } from '../lib/client-mail-hosts.js';
+import { withSmimeInfo } from '../lib/smime-info.js';
 
 export const userRouter: RouterType = Router();
 const log = createLogger('api:user');
@@ -940,7 +941,7 @@ userRouter.get('/shared-mailboxes/:id/messages/:messageId', async (req: Request,
     },
   });
   if (!message) { res.status(404).json({ error: 'Nachricht nicht gefunden' }); return; }
-  res.json(message);
+  res.json(await withSmimeInfo(message));
 });
 
 // ── Folder CRUD for shared mailboxes (FULL_ACCESS only) ──────────────────────

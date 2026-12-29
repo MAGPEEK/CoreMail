@@ -68,6 +68,7 @@ import { createLogger } from '@coremail/core';
 import { protocolSubject, requireAuth } from '../middleware/auth.js';
 import { announceFolderListChange, renewFolders } from '@coremail/storage';
 import { imageDecisionFor } from '../lib/webmail-features.js';
+import { withSmimeInfo } from '../lib/smime-info.js';
 import { getForeignMailbox } from '../lib/mailbox-access.js';
 import { checkFolderParent, type FolderLookup } from '../lib/folder-tree.js';
 import { contentDisposition, refuseBlockedRaw } from '../lib/attachment-download.js';
@@ -554,7 +555,7 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
       await prisma.$transaction((tx) => modifyFlags(tx, [msg.id], (flags) => toggleFlag(flags, '\\Seen', true), { mailboxId: f.entry.mailboxId }));
     }
     // 9.4: external images follow the reader's webmail policy and trusted senders
-    res.json({ ...withThreadId(msg), externalImages: await imageDecisionFor(protocolSubject(req.apiUser!), msg.fromAddr, (err) => log.warn({ err }, 'Webmail policy not readable — external images on request')) });
+    res.json({ ...withThreadId(await withSmimeInfo(msg)), externalImages: await imageDecisionFor(protocolSubject(req.apiUser!), msg.fromAddr, (err) => log.warn({ err }, 'Webmail policy not readable — external images on request')) });
   });
 
   r.get('/messages/:messageId/raw', auth, async (req: Request, res: Response) => {

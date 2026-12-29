@@ -249,7 +249,7 @@ test('legacy PUT /user/signature edits the primary signature', async () => {
 // ── markRead=false ───────────────────────────────────────────────────────────
 
 test('GET /mail/messages/:id?markRead=false does not set \\Seen; default still does', async () => {
-  messages = [{ id: 'm1', folderId: 'f1', flags: [], subject: 's' }];
+  messages = [{ id: 'm1', folderId: 'f1', flags: [], subject: 's', bodyText: 'x', bodyHtml: '', attachments: [] }];
   const t = tok('u1');
   const r = await call('GET', '/api/v1/mail/messages/m1?markRead=false', { token: t });
   assert.equal(r.status, 200);

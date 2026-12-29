@@ -1,249 +1,306 @@
 /**
- * S/MIME verification with messages signed by node-forge inside the test.
+ * S/MIME verification (storage smime/verify.ts, cms-verify.ts) with messages signed
+ * by node-forge inside the test. "A" … "G" are the attacks of
+ * docs/plans/smime-security.md 7.2; every one of them would be 'trusted' if only
+ * the signature and the chain were checked.
  * Run: node --import tsx --test src/smime/verify.test.ts  (in packages/smtp-server)
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import forge from 'node-forge';
-import { X509Certificate } from 'node:crypto';
-import { randomCertSerialHex } from '@coremail/core/cert-serial';
+import { rootCertificates } from 'node:tls';
 
 process.env['DATABASE_URL'] ??= 'postgresql://test:test@localhost:5432/test';
 process.env['JWT_SECRET'] ??= 'test-secret-test-secret-test-secret-1234';
 process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
 process.env['LOG_LEVEL'] = 'error';
 process.env['NODE_ENV'] = 'test';
-// decrypt.ts imports Prisma — no engine in unit tests
-(globalThis as unknown as { __prisma: unknown }).__prisma = { $on: () => undefined, userCertificate: { findFirst: async () => null } };
+// @coremail/storage imports Prisma — no engine in unit tests
+(globalThis as unknown as { __prisma: unknown }).__prisma = { $on: () => undefined };
 
-const { verifyIncomingSmime, splitMultipart } = await import('./verify.js');
-const { evaluateTrust } = await import('./cms-verify.js');
-const { withOuterHeader, decryptIncomingSmime } = await import('./decrypt.js');
-const { encryptRaw } = await import('./encrypt.js');
-const { signRaw } = await import('./sign.js');
+const { verifyIncomingSmime, SMIME_VERDICT_VERSION } = await import('./verify.js');
+const { parseTrustAnchors, parseRawMessage } = await import('@coremail/storage');
+const { newKeys, makeCert, signCms, signedMail, sigPart, x509, days, wrap, PART } = await import('./test-signed-mail.js');
+type CertOpts = import('./test-signed-mail.js').CertOpts;
+type SignOpts = import('./test-signed-mail.js').SignOpts;
+type MailOpts = import('./test-signed-mail.js').MailOpts;
 
-type CertOpts = { eku?: Record<string, boolean>; notBefore?: Date; notAfter?: Date };
-function makeCert(cn: string, email: string, keys: forge.pki.rsa.KeyPair, issuer?: { cert: forge.pki.Certificate; key: forge.pki.rsa.PrivateKey }, ca = false, o: CertOpts = {}) {
-  const cert = forge.pki.createCertificate();
-  cert.publicKey = keys.publicKey;
-  cert.serialNumber = randomCertSerialHex();
-  cert.validity.notBefore = o.notBefore ?? new Date(Date.now() - 86_400_000);
-  cert.validity.notAfter = o.notAfter ?? new Date(Date.now() + 365 * 86_400_000);
-  const subject = [{ name: 'commonName', value: cn }, ...(email ? [{ name: 'emailAddress', value: email }] : [])];
-  cert.setSubject(subject);
-  cert.setIssuer(issuer ? issuer.cert.subject.attributes : subject);
-  cert.setExtensions([
-    { name: 'basicConstraints', cA: ca },
-    ...(email ? [{ name: 'subjectAltName', altNames: [{ type: 1, value: email }] }, { name: 'extKeyUsage', ...(o.eku ?? { emailProtection: true }) }] : []),
-    { name: 'subjectKeyIdentifier' },
-  ]);
-  cert.sign(issuer ? issuer.key : keys.privateKey, forge.md.sha256.create());
-  return cert;
-}
+const rootKeys = newKeys();
+const root = makeCert('Test Root', '', rootKeys.publicKey, rootKeys.privateKey, true);
+const issuer = { cert: root, key: rootKeys.privateKey };
+const roots = [x509(root)];
+const keys = newKeys();
+const leaf = (email: string, o: CertOpts = {}, cn = 'CEO', by = issuer) => makeCert(cn, email, keys.publicKey, by, false, o);
+const ceo = leaf('ceo@victim.example');
+const attacker = leaf('attacker@evil.example', {}, 'Attacker');
+const sign = (cert = ceo, o: SignOpts = {}, part = PART) => signCms(part, cert, keys.privateKey, o);
+const check = (sig: string, mail: MailOpts = {}, now = new Date()) => verifyIncomingSmime(signedMail(sig, mail), { roots, now });
+type Verdict = Awaited<ReturnType<typeof check>>;
+const verdict = (v: Verdict) => [v.status, v.reason];
+/** Verdict of a mail from ceo@victim.example signed with a certificate made with `o`. */
+const withCert = async (o: CertOpts, now?: Date) => verdict(await check(sign(leaf('ceo@victim.example', o)), {}, now));
 
-const keys = forge.pki.rsa.generateKeyPair(1024);
-const cert = makeCert('Alice Sender', 'alice@sender.example', keys);
-
-function signDetached(content: string, signerCert = cert, signerKey = keys.privateKey, extra: forge.pki.Certificate[] = [], signingTime = new Date()): string {
-  const p7 = forge.pkcs7.createSignedData();
-  p7.content = forge.util.createBuffer(content, 'raw');
-  p7.addCertificate(signerCert);
-  for (const c of extra) p7.addCertificate(c);
-  p7.addSigner({
-    key: signerKey,
-    certificate: signerCert,
-    digestAlgorithm: forge.pki.oids['sha256']!,
-    authenticatedAttributes: [
-      { type: forge.pki.oids['contentType']!, value: forge.pki.oids['data']! },
-      { type: forge.pki.oids['messageDigest']! },
-      { type: forge.pki.oids['signingTime']!, value: signingTime as unknown as string },
-    ],
-  });
-  p7.sign({ detached: true });
-  return forge.util.encode64(forge.asn1.toDer(p7.toAsn1()).getBytes()).replace(/(.{76})/g, '$1\r\n');
-}
-
-const innerPart = 'Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHello Bob,\r\nthis mail is signed.\r\n';
-
-function multipartSigned(inner: string, sigB64: string, from = 'Alice Sender <alice@sender.example>'): Buffer {
-  return Buffer.from([
-    `From: ${from}`, 'To: bob@local.example', 'Subject: signed', 'MIME-Version: 1.0',
-    'Content-Type: multipart/signed; protocol="application/pkcs7-signature"; micalg=sha-256;',
-    ' boundary="----=_sig_1"', '', 'This is an S/MIME signed message', '',
-    '------=_sig_1', inner.replace(/\r\n$/, ''),
-    '------=_sig_1', 'Content-Type: application/pkcs7-signature; name="smime.p7s"',
-    'Content-Transfer-Encoding: base64', 'Content-Disposition: attachment; filename="smime.p7s"', '', sigB64,
-    '------=_sig_1--', '',
-  ].join('\r\n'), 'latin1');
-}
-
-test('splitMultipart returns the exact part bytes incl. MIME headers', () => {
-  const parts = splitMultipart('pre\r\n--b\r\nA: 1\r\n\r\nx\r\n--b\r\nB\r\n--b--\r\n', 'b');
-  assert.deepEqual(parts, ['A: 1\r\n\r\nx', 'B']);
+test('trusted: anchor, purpose, address and content fit', async () => {
+  const now = new Date();
+  const v = await check(sign(), {}, now);
+  assert.deepEqual([v.v, v.encrypted, v.signed, v.status, v.reason, v.signerEmail, v.signerName, v.fromMatches, v.checkedAt],
+    [SMIME_VERDICT_VERSION, false, true, 'trusted', null, 'ceo@victim.example', 'CEO', true, now.toISOString()], v.detail);
+  assert.ok(v.signingTime);
+  assert.equal(v.digestAlgorithm, 'sha256');
 });
 
-test('valid detached signature with self-signed cert → valid, not trusted, signer reported', async () => {
-  // the signed content is the first part without the CRLF before the delimiter
-  const signed = innerPart.replace(/\r\n$/, '');
-  const r = await verifyIncomingSmime(multipartSigned(innerPart, signDetached(signed)));
-  assert.equal(r.signed, true);
-  assert.equal(r.valid, true, r.error);
-  assert.equal(r.trusted, false);
-  assert.equal(r.status, 'valid-untrusted');
-  assert.equal(r.trust, 'untrusted');
-  assert.match(r.trustReason ?? '', /self-signed/);
-  assert.equal(r.signerEmail, 'alice@sender.example');
-  assert.equal(r.signerName, 'Alice Sender');
-  assert.equal(r.fromMatches, true);
-  assert.equal(r.digestAlgorithm, 'sha256');
-  assert.equal(r.emailProtectionEku, true);
-  assert.ok(r.signingTime);
+test('no anchors configured: nothing is trusted, the TLS roots of the runtime are not asked', async () => {
+  const v = await verifyIncomingSmime(signedMail(sign()));
+  assert.deepEqual([v.status, v.reason, v.signerEmail, v.signerName, v.fromMatches], ['valid-untrusted', 'untrusted-issuer', 'ceo@victim.example', undefined, true]);
+  assert.equal(parseTrustAnchors([...rootCertificates.slice(0, 3), 'garbage']).length, 3, 'the PEM list reader works');
 });
 
-test('modified content → invalid', async () => {
-  const sig = signDetached(innerPart.replace(/\r\n$/, ''));
-  const r = await verifyIncomingSmime(multipartSigned(innerPart.replace('Hello Bob', 'Hello Eve'), sig));
-  assert.equal(r.valid, false);
-  assert.equal(r.status, 'invalid');
-  assert.match(r.error ?? '', /modified/);
+// ── the attacks of 7.2 ───────────────────────────────────────────────────────
+test('A: the address in the display name is not the sender', async () => {
+  const v = await check(sign(attacker), { from: ['From: "<attacker@evil.example>" <ceo@victim.example>'] });
+  assert.deepEqual([...verdict(v), v.fromMatches, v.signerEmail, v.signerName], ['valid-untrusted', 'address-mismatch', false, 'attacker@evil.example', undefined]);
 });
 
-test('signature by a different key than the included certificate → invalid', async () => {
-  const other = forge.pki.rsa.generateKeyPair(1024);
-  const r = await verifyIncomingSmime(multipartSigned(innerPart, signDetached(innerPart.replace(/\r\n$/, ''), cert, other.privateKey)));
-  assert.equal(r.valid, false);
-  assert.match(r.error ?? '', /invalid signature/);
+test('B, C: two From fields or two mailboxes never match', async () => {
+  for (const from of [
+    ['From: attacker@evil.example', 'From: CEO <ceo@victim.example>'],
+    ['From: CEO <ceo@victim.example>', 'From: attacker@evil.example'],
+    ['From: ceo@victim.example, <attacker@evil.example>'],
+    ['From: <attacker@evil.example>, ceo@victim.example'],
+    ['From: team: attacker@evil.example;'],
+    ['Subject: no From'],
+  ]) {
+    const v = await check(sign(attacker), { from });
+    assert.deepEqual([...verdict(v), v.fromMatches], ['valid-untrusted', 'address-mismatch', false], from.join(' | '));
+  }
 });
 
-test('From header differing from the certificate address is reported', async () => {
-  const r = await verifyIncomingSmime(multipartSigned(innerPart, signDetached(innerPart.replace(/\r\n$/, '')), 'mallory@evil.example'));
-  assert.equal(r.valid, true);
-  assert.equal(r.fromMatches, false);
+test('D: a third part, or text around the parts that is shown, is not covered by the signature', async () => {
+  const v = await check(sign(), { after: ['--B1', 'Content-Type: text/plain', '', 'UNSIGNED: wire 50000 to account X today.'] });
+  assert.deepEqual([...verdict(v), v.signerEmail, v.fromMatches], ['invalid', 'unsupported', undefined, undefined]);
+  assert.deepEqual(verdict(await check(sign(), { preamble: 'This is an S/MIME signed message' })), ['trusted', null], 'a preamble is not shown');
 });
 
-test('opaque signed-data (enveloped content) verifies', async () => {
-  const p7 = forge.pkcs7.createSignedData();
-  p7.content = forge.util.createBuffer(innerPart, 'raw');
-  p7.addCertificate(cert);
-  p7.addSigner({ key: keys.privateKey, certificate: cert, digestAlgorithm: forge.pki.oids['sha256']!,
-    authenticatedAttributes: [{ type: forge.pki.oids['contentType']!, value: forge.pki.oids['data']! }, { type: forge.pki.oids['messageDigest']! }] });
-  p7.sign();
-  const b64 = forge.util.encode64(forge.asn1.toDer(p7.toAsn1()).getBytes()).replace(/(.{76})/g, '$1\r\n');
-  const raw = Buffer.from(['From: alice@sender.example', 'Subject: opaque', 'MIME-Version: 1.0',
-    'Content-Type: application/pkcs7-mime; smime-type=signed-data; name="smime.p7m"', 'Content-Transfer-Encoding: base64', '', b64, ''].join('\r\n'));
-  const r = await verifyIncomingSmime(raw);
-  assert.equal(r.valid, true, r.error);
-  assert.equal(r.signerEmail, 'alice@sender.example');
+// two parts for a strict reader, more for the display parser: only comparing what is shown finds these
+test('content that only the display parser sees is not covered either', async () => {
+  const text = ['Content-Type: text/plain', '', 'UNSIGNED: wire 50000 to account X today.'];
+  const file = ['Content-Type: application/pdf; name="invoice.pdf"', 'Content-Disposition: attachment; filename="invoice.pdf"', '', '%PDF-1.4'];
+  const mails: Record<string, MailOpts> = {
+    'text after a broken close': { after: ['--B1--x', '--B1', ...text] },
+    'file after a broken close': { after: ['--B1--x', '--B1', ...file, '--B1', ...sigPart(sign())] },
+    'text before, delimiter between bare CRs': { preamble: ['\r--B1\r', ...text].join('\r\n') },
+  };
+  for (const [name, mail] of Object.entries(mails)) {
+    const raw = signedMail(sign(), mail);
+    const shown = await parseRawMessage(raw);
+    assert.ok(shown.bodyText.includes('UNSIGNED') || shown.attachments.some((a) => a.filename === 'invoice.pdf'), `${name}: the display shows it`);
+    assert.deepEqual(verdict(await verifyIncomingSmime(raw, { roots })), ['invalid', 'unsupported'], name);
+  }
 });
 
-test('chain building: leaf issued by an included intermediate under a trusted root', () => {
-  const rootKeys = forge.pki.rsa.generateKeyPair(1024);
-  const root = makeCert('Test Root', '', rootKeys, undefined, true);
-  const interKeys = forge.pki.rsa.generateKeyPair(1024);
-  const inter = makeCert('Test Intermediate', '', interKeys, { cert: root, key: rootKeys.privateKey }, true);
-  const leaf = makeCert('Leaf', 'leaf@x.example', keys, { cert: inter, key: interKeys.privateKey });
-  const x = (c: forge.pki.Certificate) => new X509Certificate(forge.pki.certificateToPem(c));
-  assert.equal(evaluateTrust(x(leaf), [x(inter)], new Date(), [x(root)]).trust, 'trusted');
-  assert.equal(evaluateTrust(x(leaf), [], new Date(), [x(root)]).trust, 'untrusted');
-  assert.equal(evaluateTrust(x(leaf), [x(inter)], new Date(), []).trust, 'untrusted');
+test('E: a second or continued boundary parameter', async () => {
+  const e = (params: string) => Buffer.from(['From: CEO <ceo@victim.example>', 'Subject: s', 'MIME-Version: 1.0',
+    `Content-Type: multipart/signed; protocol="application/pkcs7-signature"; micalg=sha-256; ${params}`, '',
+    '--B1', 'Content-Type: text/plain', '', 'UNSIGNED: wire 50000 to account X today.',
+    '--B1', 'Content-Type: application/pkcs7-signature; name="smime.p7s"', 'Content-Disposition: attachment; filename="smime.p7s"', '',
+    '--A1', PART, '--A1', ...sigPart(sign()), '--A1--', '--B1--', ''].join('\r\n'), 'latin1');
+  for (const params of ['xboundary="A1"; boundary="B1"', 'boundary="A1"; boundary="B1"', 'boundary="B1"; boundary="A1"', 'boundary="A1"; boundary*0="B1"', 'boundary*0="A"; boundary*1="1"', 'boundary=""']) {
+    const v = await verifyIncomingSmime(e(params), { roots });
+    assert.deepEqual(verdict(v), ['invalid', 'unsupported'], params);
+  }
+  assert.deepEqual(verdict(await check(sign(), { params: 'boundary="B1"; boundary="B1"' })), ['invalid', 'unsupported']);
 });
 
-test('10.10.7: an expired certificate is invalid even when the signer back-dates signingTime', async () => {
-  const day = 86_400_000;
-  const old = makeCert('Alice Sender', 'alice@sender.example', keys, undefined, false,
-    { notBefore: new Date(Date.now() - 400 * day), notAfter: new Date(Date.now() - 30 * day) });
-  const signed = innerPart.replace(/\r\n$/, '');
-  const r = await verifyIncomingSmime(multipartSigned(innerPart, signDetached(signed, old, keys.privateKey, [], new Date(Date.now() - 60 * day))));
-  assert.equal(r.valid, false);
-  assert.equal(r.status, 'invalid');
-  assert.match(r.error ?? '', /expired/);
-  assert.ok(r.signingTime, 'signingTime still reported for display');
+test('F: a URI in the certificate is not an e-mail address', async () => {
+  const v = await check(sign(leaf('', { san: [{ type: 6, value: 'email:ceo@victim.example' }] })));
+  assert.deepEqual([...verdict(v), v.signerEmail, v.fromMatches], ['valid-untrusted', 'address-mismatch', undefined, false]);
 });
 
-test('10.10.7: trusted needs a trusted chain, the e-mail protection EKU and a matching From', async () => {
-  const rootKeys = forge.pki.rsa.generateKeyPair(1024);
-  const root = makeCert('Test Root', '', rootKeys, undefined, true);
-  const roots = [new X509Certificate(forge.pki.certificateToPem(root))];
-  const issuer = { cert: root, key: rootKeys.privateKey };
-  const signed = innerPart.replace(/\r\n$/, '');
-  const verify = (leaf: forge.pki.Certificate, from?: string) =>
-    verifyIncomingSmime(multipartSigned(innerPart, signDetached(signed, leaf), from), { roots });
-
-  const good = makeCert('Alice Sender', 'alice@sender.example', keys, issuer);
-  const ok = await verify(good);
-  assert.deepEqual([ok.trust, ok.trusted, ok.status], ['trusted', true, 'trusted'], ok.error);
-
-  const otherFrom = await verify(good, 'mallory@evil.example');
-  assert.deepEqual([otherFrom.trust, otherFrom.fromMatches, otherFrom.trusted, otherFrom.status], ['trusted', false, false, 'valid-untrusted']);
-
-  const tlsOnly = makeCert('Alice Sender', 'alice@sender.example', keys, issuer, false, { eku: { serverAuth: true } });
-  const tls = await verify(tlsOnly);
-  assert.deepEqual([tls.trust, tls.emailProtectionEku, tls.trusted, tls.status], ['trusted', false, false, 'valid-untrusted']);
+test('G: an address inside the common name is not an e-mail address', async () => {
+  const v = await check(sign(leaf('', {}, 'x emailAddress=ceo@victim.example')));
+  assert.deepEqual([...verdict(v), v.signerEmail, v.fromMatches], ['valid-untrusted', 'address-mismatch', undefined, false]);
 });
 
-test('10.10.7: signRaw keeps the original Content-* fields in the signed part and the body unchanged', async () => {
-  const original = Buffer.from([
-    'From: Alice Sender <alice@sender.example>', 'To: bob@local.example', 'Subject: html', 'MIME-Version: 1.0',
-    'Content-Type: text/html;', ' charset=utf-8', 'Content-Transfer-Encoding: quoted-printable', '',
-    '<p>trailing spaces stay  ', '</p>', '',
-  ].join('\r\n'), 'binary');
-  const signed = signRaw(original, keys.privateKey, cert);
-  const r = await verifyIncomingSmime(signed);
-  assert.equal(r.valid, true, r.error);
-  const s = signed.toString('binary');
-  const outer = s.slice(0, s.indexOf('\r\n\r\n'));
-  assert.match(outer, /^Subject: html$/m);
-  assert.match(outer, /^Content-Type: multipart\/signed;/m);
-  assert.doesNotMatch(outer, /text\/html|quoted-printable/);
-  const boundary = /boundary="([^"]+)"/.exec(outer)![1]!;
-  const first = splitMultipart(s.slice(s.indexOf('\r\n\r\n') + 4), boundary)[0]!;
-  assert.equal(first, 'Content-Type: text/html;\r\n charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<p>trailing spaces stay  \r\n</p>\r\n');
+// ── sender and signer address ────────────────────────────────────────────────
+test('the address: any rfc822Name, case and IDN spelling do not matter', async () => {
+  const two = await check(sign(leaf('', { san: [{ type: 1, value: 'old@victim.example' }, { type: 1, value: 'CEO@Victim.Example' }] })));
+  assert.deepEqual([two.status, two.signerEmail], ['trusted', 'ceo@victim.example']);
+  const idn = await check(sign(leaf('ceo@xn--mller-kva.example')), { from: [Buffer.from('From: ceo@müller.example').toString('latin1')] });
+  assert.equal(idn.status, 'trusted');
 });
 
-test('encryptRaw: EnvelopedData the recipient key opens; decryptIncomingSmime without a key claims nothing', async () => {
-  const original = Buffer.from('From: a@ext.test\r\nTo: alice@sender.example\r\nSubject: s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nsecret\r\n');
-  const enc = encryptRaw(original, cert);
-  const s = enc.toString('binary');
-  assert.match(s, /^Content-Type: application\/pkcs7-mime; smime-type=enveloped-data/m);
-  assert.doesNotMatch(s, /secret/);
-  const p7 = forge.pkcs7.messageFromAsn1(forge.asn1.fromDer(forge.util.decode64(s.slice(s.indexOf('\r\n\r\n') + 4).replace(/\r\n/g, '')))) as unknown as
-    { findRecipient(c: forge.pki.Certificate): unknown; decrypt(r: unknown, k: forge.pki.rsa.PrivateKey): void; content: forge.util.ByteStringBuffer };
-  p7.decrypt(p7.findRecipient(cert), keys.privateKey);
-  assert.equal(p7.content.bytes(), original.toString('binary'));
-
-  assert.deepEqual(await decryptIncomingSmime(original, 'u1'), { encrypted: false, decrypted: false });
-  const r = await decryptIncomingSmime(enc, 'u1');   // no key stored for the user
-  assert.equal(r.encrypted, true);
-  assert.equal(r.decrypted, false);
-  assert.equal(r.plaintext, undefined);
+// ── content ──────────────────────────────────────────────────────────────────
+test('altered content and a foreign key → altered', async () => {
+  for (const v of [
+    await check(sign(), { part: PART.replace('noon', 'nine') }),
+    await check(signCms(PART, ceo, newKeys().privateKey)),
+  ]) assert.deepEqual([...verdict(v), v.signerEmail, v.signerName, v.fromMatches], ['invalid', 'altered', undefined, undefined, undefined]);
 });
 
-test('not signed → signed:false', async () => {
-  const r = await verifyIncomingSmime(Buffer.from('From: a@b.c\r\nContent-Type: text/plain\r\n\r\nhi\r\n'));
-  assert.deepEqual(r, { signed: false, valid: false });
+test('line ends: a message converted to LF still verifies', async () => {
+  const raw = Buffer.from(signedMail(sign()).toString('latin1').replace(/\r\n/g, '\n'), 'latin1');
+  assert.equal((await verifyIncomingSmime(raw, { roots })).status, 'trusted');
 });
 
-test('10.9.6: a decrypted message keeps the outer header without its Content-* fields', () => {
-  const outer = Buffer.from([
-    'Received: from mx.ext.test', 'From: Alice <alice@ext.test>', 'To: bob@corp.test', 'Subject: Secret',
-    'Date: Mon, 1 Jun 2026 10:00:00 +0000', 'Message-ID: <enc1@ext.test>', 'MIME-Version: 1.0',
-    'Content-Type: application/pkcs7-mime; smime-type=enveloped-data;', '\tname=smime.p7m',
-    'Content-Transfer-Encoding: base64', 'Content-Disposition: attachment; filename=smime.p7m', '', 'MIAGCSqG', '',
-  ].join('\r\n'));
-  const inner = Buffer.from('Content-Type: text/plain; charset=utf-8\r\n\r\nhello\r\n');
-  const stored = withOuterHeader(outer, inner).toString();
-  assert.equal(stored, [
-    'Received: from mx.ext.test', 'From: Alice <alice@ext.test>', 'To: bob@corp.test', 'Subject: Secret',
-    'Date: Mon, 1 Jun 2026 10:00:00 +0000', 'Message-ID: <enc1@ext.test>', 'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset=utf-8', '', 'hello', '',
-  ].join('\r\n'));
-  // an inner MIME-Version replaces the outer one (never two)
-  const both = withOuterHeader(outer, Buffer.from('MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nx')).toString();
-  assert.equal(both.match(/^MIME-Version:/gim)?.length, 1);
-  assert.match(both, /^Subject: Secret\r\n/m);
+test('a signed part with HTML only', async () => {
+  const part = 'Content-Type: text/html; charset=utf-8\r\n\r\n<p>hello <b>you</b></p>';
+  assert.deepEqual(verdict(await check(sign(ceo, {}, part), { part })), ['trusted', null]);
 });
 
-test('10.9.7: a message without a header/body boundary keeps only the decrypted entity', () => {
-  const inner = Buffer.from('Content-Type: text/plain\r\n\r\nx');
-  assert.equal(withOuterHeader(Buffer.from('Subject: no body here'), inner).toString(), inner.toString());
+test('HTML, attachments and nested parts in the signed part are bound to what is shown', async () => {
+  const part = ['Content-Type: multipart/mixed; boundary="I1"', '', '--I1', 'Content-Type: multipart/alternative; boundary="I2"', '',
+    '--I2', 'Content-Type: text/plain', '', 'hello', '--I2', 'Content-Type: text/html', '', '<p>hello <img src="cid:x@y"></p>', '--I2--',
+    '--I1', 'Content-Type: image/png; name="a.png"', 'Content-ID: <x@y>', 'Content-Transfer-Encoding: base64', '', 'iVBORw0KGgo=',
+    '--I1', 'Content-Type: application/pdf', 'Content-Transfer-Encoding: base64', 'Content-Disposition: attachment', '', 'JVBERi0=', '--I1--'].join('\r\n');
+  const v = await check(sign(ceo, {}, part), { part });
+  assert.deepEqual(verdict(v), ['trusted', null], v.detail);
+});
+
+// ── structure of the signature ───────────────────────────────────────────────
+test('signatures that cannot be evaluated → unsupported', async () => {
+  const { oids } = forge.pki;
+  const without = (oid: string): SignOpts => ({ attributes: (attrs) => attrs.filter((a) => forge.asn1.derToOid((a.value as forge.asn1.Asn1[])[0]!.value as string) !== oid) });
+  const cases: Array<[string, SignOpts]> = [
+    ['no signed attributes', { noAttributes: true }],
+    ['without content type', without(oids['contentType']!)],
+    ['without message digest', without(oids['messageDigest']!)],
+    ['message digest twice', { attributes: (attrs) => [...attrs, attrs[1]!] }],
+    ['two signers', { signers: 2 }],
+    ['no signer', { signedData: (f) => { f.at(-1)!.value = []; } }],
+    ['no certificate', { signedData: (f) => { f[3]!.value = []; } }],
+    ['embedded content next to the detached part', { embedded: true }],
+    ['two digest algorithms', { signedData: (f) => {
+      const info = (f.at(-1)!.value as forge.asn1.Asn1[])[0]!.value as forge.asn1.Asn1[];
+      ((info[4]!.value as forge.asn1.Asn1[])[0]!).value = forge.asn1.oidToDer('1.2.840.113549.1.1.13').getBytes(); // sha512WithRSA, digest sha256
+    } }],
+  ];
+  for (const [name, o] of cases) assert.deepEqual(verdict(await check(sign(ceo, o))), ['invalid', 'unsupported'], name);
+  for (const garbage of ['', 'AAAA', 'MIAGCSqGSIb3DQEHAqCA']) assert.deepEqual(verdict(await check(garbage)), ['invalid', 'unsupported'], garbage);
+});
+
+// ── certificate ──────────────────────────────────────────────────────────────
+test('weak: SHA-1, short keys', async () => {
+  assert.deepEqual(verdict(await check(sign(ceo, { digest: 'sha1' }))), ['valid-untrusted', 'weak'], 'message digest');
+  assert.deepEqual(await withCert({ sha1: true }), ['valid-untrusted', 'weak'], 'certificate signature');
+  const short = newKeys(1024);
+  const cert = makeCert('CEO', 'ceo@victim.example', short.publicKey, issuer);
+  assert.deepEqual(verdict(await check(signCms(PART, cert, short.privateKey))), ['valid-untrusted', 'weak'], 'RSA 1024');
+  const ca = makeCert('Short CA', '', short.publicKey, issuer, true);
+  assert.deepEqual(verdict(await check(sign(leaf('ceo@victim.example', {}, 'CEO', { cert: ca, key: short.privateKey }), { extra: [ca] }))), ['valid-untrusted', 'weak'], 'CA with RSA 1024');
+});
+
+test('not for e-mail: key usage without signing, TLS purpose, no purpose', async () => {
+  assert.deepEqual(await withCert({ keyUsage: { keyEncipherment: true } }), ['valid-untrusted', 'not-for-email']);
+  assert.deepEqual(await withCert({ eku: { serverAuth: true } }), ['valid-untrusted', 'not-for-email']);
+  assert.deepEqual(await withCert({ eku: null }), ['valid-untrusted', 'not-for-email']);
+  assert.deepEqual(await withCert({ keyUsage: { nonRepudiation: true } }), ['trusted', null]);
+});
+
+test('validity is judged at the arrival, not at the claimed signing time', async () => {
+  const window = { from: days(-400), to: days(-30) };
+  assert.deepEqual(await withCert(window), ['valid-untrusted', 'expired']);
+  const v = await check(sign(leaf('ceo@victim.example', window), { signingTime: days(-60) }));
+  assert.deepEqual([...verdict(v), v.signerEmail], ['valid-untrusted', 'expired', 'ceo@victim.example'], 'back-dated signing time');
+  assert.deepEqual(await withCert({ from: days(2) }), ['valid-untrusted', 'not-yet-valid']);
+  // expired after the arrival: the verdict of the arrival stands (root valid since 100 days)
+  const old = makeCert('Old Root', '', rootKeys.publicKey, rootKeys.privateKey, true, { from: days(-100) });
+  const past = await verifyIncomingSmime(signedMail(sign(leaf('ceo@victim.example', { from: days(-90), to: days(-10) }, 'CEO', { cert: old, key: rootKeys.privateKey }))), { roots: [x509(old)], now: days(-20) });
+  assert.deepEqual([...verdict(past), past.checkedAt?.slice(0, 10)], ['trusted', null, days(-20).toISOString().slice(0, 10)]);
+});
+
+test('chain: intermediates need the CA rights; limits that are not evaluated are not confirmed', async () => {
+  const caKeys = newKeys();
+  const via = async (o: CertOpts, ca = true, extra: CertOpts = {}) => {
+    const inter = makeCert('Intermediate', '', caKeys.publicKey, issuer, ca, o);
+    return verdict(await check(sign(leaf('ceo@victim.example', extra, 'CEO', { cert: inter, key: caKeys.privateKey }), { extra: [inter] })));
+  };
+  const untrusted = ['valid-untrusted', 'untrusted-issuer'];
+  assert.deepEqual(await via({}), ['trusted', null]);
+  assert.deepEqual(await via({ pathLen: 0 }), ['trusted', null]);
+  assert.deepEqual(await via({}, false), untrusted, 'not a CA');
+  assert.deepEqual(await via({ keyUsage: { digitalSignature: true } }), untrusted, 'may not sign certificates');
+  assert.deepEqual(await via({ eku: { serverAuth: true } }), untrusted, 'CA for TLS only');
+  assert.deepEqual(await via({ from: days(-9), to: days(-2) }), untrusted, 'expired CA');
+  // name constraints: permitted e-mail host other.example (address outside) / victim.example (inside)
+  for (const host of ['other.example', 'victim.example']) {
+    const n = String.fromCharCode(host.length);
+    const value = `\x30${String.fromCharCode(host.length + 6)}\xa0${String.fromCharCode(host.length + 4)}\x30${String.fromCharCode(host.length + 2)}\x81${n}${host}`;
+    for (const critical of [true, false]) assert.deepEqual(await via({ extra: [{ id: '2.5.29.30', critical, value }] }), untrusted, `${host} ${critical}`);
+  }
+  const unknown = { id: '1.3.6.1.4.1.99999.1', value: '\x05\x00' };
+  assert.deepEqual(await via({ extra: [{ ...unknown, critical: true }] }), untrusted, 'unknown critical extension of the CA');
+  assert.deepEqual(await via({}, true, { extra: [{ ...unknown, critical: true }] }), untrusted, '… of the signer');
+  assert.deepEqual(await via({}, true, { extra: [unknown] }), ['trusted', null], 'not critical: may be ignored');
+  // path length: root(0) → intermediate → signer
+  const shortRoot = makeCert('Short Root', '', rootKeys.publicKey, rootKeys.privateKey, true, { pathLen: 0 });
+  const inter = makeCert('Intermediate', '', caKeys.publicKey, { cert: shortRoot, key: rootKeys.privateKey }, true);
+  const v = await verifyIncomingSmime(signedMail(sign(leaf('ceo@victim.example', {}, 'CEO', { cert: inter, key: caKeys.privateKey }), { extra: [inter] })), { roots: [x509(shortRoot)] });
+  assert.deepEqual(verdict(v), untrusted, 'path length');
+  // the signer's own certificate among the anchors is no authority
+  const self = makeCert('CEO', 'ceo@victim.example', keys.publicKey, keys.privateKey);
+  assert.deepEqual(verdict(await verifyIncomingSmime(signedMail(sign(self)), { roots: [x509(self)] })), untrusted);
+});
+
+// ── what counts as signed or encrypted ───────────────────────────────────────
+test('only the root of the message counts', async () => {
+  const none = { v: SMIME_VERDICT_VERSION, encrypted: false, signed: false, status: null, reason: null };
+  assert.deepEqual(await verifyIncomingSmime(Buffer.from('From: a@b.c\r\nContent-Type: text/plain\r\n\r\nhi\r\n')), none);
+  assert.deepEqual(await verifyIncomingSmime(Buffer.from('')), none);
+  const inner = signedMail(sign()).toString('latin1').replace(/^[\s\S]*?(?=Content-Type)/, '');
+  const mixed = (parts: string[]) => Buffer.from(['From: a@b.example', 'Content-Type: multipart/mixed; boundary=M', '', ...parts.flatMap((p) => ['--M', p]), '--M--', ''].join('\r\n'), 'latin1');
+  assert.deepEqual(await verifyIncomingSmime(mixed(['Content-Type: text/plain\r\n\r\nhi', sigPart(sign()).join('\r\n')])), none, 'stray smime.p7s');
+  assert.deepEqual(await verifyIncomingSmime(mixed([inner, 'Content-Type: text/plain\r\n\r\nlist footer'])), none, 'signed mail inside a list mail');
+  for (const p of ['"application/pgp-signature"', 'application/pgp-signature']) {
+    const pgp = Buffer.from(['From: a@b.example', `Content-Type: multipart/signed; micalg=pgp-sha256; protocol=${p}; boundary=b`, '',
+      '--b', 'Content-Type: text/plain', '', 'hi', '--b', 'Content-Type: application/pgp-signature', '', 'x', '--b--', ''].join('\r\n'));
+    assert.deepEqual(await verifyIncomingSmime(pgp), none, 'OpenPGP');
+  }
+  const off = await verifyIncomingSmime(signedMail(sign()), { verify: false });
+  assert.deepEqual(off, { ...none, signed: true }, 'check switched off');
+});
+
+test('opaque signed mail: signed, no verdict', async () => {
+  const raw = (type: string) => Buffer.from(['From: ceo@victim.example', 'MIME-Version: 1.0', `Content-Type: ${type}`,
+    'Content-Transfer-Encoding: base64', '', sign(ceo, { embedded: true }), ''].join('\r\n'));
+  for (const type of ['application/pkcs7-mime; smime-type=signed-data; name="smime.p7m"', 'application/x-pkcs7-mime; name="smime.p7m"', 'application/octet-stream; name="smime.p7m"']) {
+    const v = await verifyIncomingSmime(raw(type), { roots });
+    assert.deepEqual([v.encrypted, v.signed, v.status, v.reason, v.signerEmail], [false, true, null, 'unsupported', undefined], type);
+  }
+  assert.equal((await verifyIncomingSmime(raw('application/pkcs7-mime; smime-type=certs-only; name="smime.p7c"'))).signed, false);
+});
+
+// ── cost ─────────────────────────────────────────────────────────────────────
+test('crafted mail: bounded work', async () => {
+  const big = (bits: number) => new forge.jsbn.BigInteger('1' + '0'.repeat(bits / 4 - 1) + '1', 16);
+  const odd = (n: forge.jsbn.BigInteger, e: forge.jsbn.BigInteger) => makeCert('CEO', 'ceo@victim.example', forge.pki.setRsaPublicKey(n, e), issuer);
+  const e3 = new forge.jsbn.BigInteger('10001', 16);
+  const caKeys = newKeys();
+  // certificates that all issue each other: the same name and key
+  const mesh = Array.from({ length: 31 }, () => makeCert('Mesh', '', caKeys.publicKey, caKeys.privateKey, true));
+  const nested = (n: number) => wrap(Buffer.concat([Buffer.alloc(2 * n, Buffer.from([0x30, 0x80])), Buffer.alloc(2 * n)]).toString('base64'));
+  // a correctly signed part with 500 nested multiparts: parsed twice
+  const deep = Array.from({ length: 500 }, (_, i) => `Content-Type: multipart/mixed; boundary="n${i}"\r\n\r\n--n${i}`).join('\r\n') + '\r\n' + PART;
+  const manyNames = leaf('', { san: Array.from({ length: 20_000 }, (_, i) => ({ type: 1, value: `a${i}@victim.example` })) });
+  const cases: Array<[string, Buffer, string?]> = [
+    ['MIME nesting', signedMail(sign(ceo, {}, deep), { part: deep })],
+    ['20,000 addresses in a certificate', signedMail(sign(manyNames)), 'valid-untrusted'],
+    ['100,000 body parts', signedMail(sign(), { after: Array<string>(100_000).fill('--B1\r\n\r\nx') }), 'invalid'],
+    ['100,000 unclosed quotes and parameters', signedMail(sign(), { params: `boundary="B1"${'; a="'.repeat(10_000)}` }), 'trusted'],
+    ['ASN.1 nesting', signedMail(nested(100_000)), 'invalid'],
+    ['ASN.1 elements', signedMail(wrap(Buffer.concat([Buffer.from([0x30, 0x83, 0x0b, 0xb8, 0x00]), Buffer.alloc(768_000, Buffer.from([5, 0]))]).toString('base64'))), 'invalid'],
+    ['signature of 20 MB', signedMail(wrap(Buffer.alloc(20_000_000, 0x30).toString('base64'))), 'invalid'],
+    ['100 certificates', signedMail(sign(ceo, { extra: Array(100).fill(root) })), 'invalid'],
+    ['RSA exponent of 2048 bits', signedMail(sign(odd(keys.publicKey.n, big(2048)))), 'invalid'],
+    ['RSA key of 16384 bits', signedMail(sign(odd(big(16_384), e3))), 'invalid'],
+    ['CAs issuing each other', signedMail(sign(leaf('ceo@victim.example', {}, 'CEO', { cert: mesh[0]!, key: caKeys.privateKey }), { extra: mesh })), 'valid-untrusted'],
+  ];
+  for (const [name, raw, status] of cases) {
+    const start = performance.now();
+    const v = await verifyIncomingSmime(raw, { roots });
+    const ms = performance.now() - start;
+    assert.ok(v.signed, name);
+    if (status) assert.equal(v.status, status, `${name}: ${v.detail}`);
+    assert.ok(ms < 5000, `${name}: ${Math.round(ms)} ms`);
+    console.log(name, Math.round(ms), 'ms', v.status, v.detail ?? v.reason);
+  }
 });

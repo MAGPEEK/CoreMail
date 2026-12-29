@@ -13,14 +13,27 @@ import { installFakePrisma, setTestEnv } from '../test-support/fake-prisma.js';
 setTestEnv();
 
 type Row = Record<string, unknown>;
+let userWhere: Row = {};
+const directory: Row[] = [{ id: 'bob', email: 'bob@ex.com', domainId: 'd1' }, { id: 'eve', email: 'eve@other.com', domainId: 'd2' }];
+const certs: Row[] = [];
 const published: Array<{ channel: string; message: Row }> = [];
 globalThis.__realtimeRedis = {
   publish: async (channel: string, message: string) => { published.push({ channel, message: JSON.parse(message) as Row }); },
 };
 
 installFakePrisma({
-  user: { findUnique: () => ({ role: 'USER', active: true }) },
-  userCertificate: { findFirst: () => null },
+  user: {
+    findUnique: () => ({ role: 'USER', active: true, domainId: 'd1' }),
+    findFirst: (a) => { userWhere = (a as { where: Row }).where; return directory.find((u) => u['email'] === userWhere['email'] && u['domainId'] === userWhere['domainId']) ?? null; },
+  },
+  userCertificate: {
+    findFirst: (a) => ({ subject: `cert of ${String((a as { where: Row }).where['userId'])}` }),
+    findUnique: (a) => {
+      const key = (a as { where: { userId_fingerprint: Row } }).where.userId_fingerprint;
+      return certs.find((c) => c['userId'] === key['userId'] && c['fingerprint'] === key['fingerprint']) ?? null;
+    },
+    create: (a) => { const { data } = a as { data: Row }; certs.push(data); return { id: 'c1', fingerprint: data['fingerprint'] }; },
+  },
   smimeSettings: {
     upsert: (a) => ({ autoSign: false, autoEncrypt: false, verifyIncoming: true, decryptIncoming: true, ...(a as { update: Row }).update }),
   },
@@ -28,6 +41,7 @@ installFakePrisma({
 
 const express = (await import('express')).default;
 const core = await import('@coremail/core');
+const { GAL_VISIBLE_WHERE } = await import('@coremail/storage');
 const { smimeRouter } = await import('./smime.js');
 
 const token = core.signAccessToken({ sub: 'alice', email: 'alice@ex.com', role: 'USER', domainId: 'd1', sessionId: 's-alice', mfaVerified: true });
@@ -82,4 +96,26 @@ test('10.10.6: a certificate fingerprint that is not hex is refused (it becomes 
     body: JSON.stringify({ fingerprint: '../bob/x', subject: 's', issuer: 'i', notBefore: '2026-01-01', notAfter: '2027-01-01' }),
   });
   assert.equal(r.status, 400);
+});
+
+test('12.8: a fingerprint of another user is not taken; the own one is', async () => {
+  const fingerprint = 'ab'.repeat(32);
+  certs.push({ userId: 'bob', fingerprint });
+  const post = () => fetch(`${base}/api/v1/smime/certificates`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ fingerprint, subject: 's', issuer: 'i', notBefore: '2026-01-01', notAfter: '2027-01-01' }),
+  });
+  assert.equal((await post()).status, 201);
+  assert.equal((await post()).status, 409);
+});
+
+test('12.8: the certificate lookup answers only for the caller\'s domain, like the address list', async () => {
+  const get = (email: string) => fetch(`${base}/api/v1/smime/public-key/${email}`, { headers: { authorization: `Bearer ${token}` } });
+  const bob = await get('Bob@ex.com');
+  assert.equal(bob.status, 200);
+  assert.equal(((await bob.json()) as Row)['subject'], 'cert of bob');
+  assert.equal(userWhere['active'], true);
+  assert.deepEqual(userWhere['OR'], [{ id: 'alice' }, GAL_VISIBLE_WHERE], 'hidden mailboxes only for themselves');
+  const [other, unknown] = await Promise.all([get('eve@other.com'), get('nobody@other.com')]);
+  assert.deepEqual([other.status, await other.json()], [404, await unknown.json()], 'another domain answers like an unknown address');
 });

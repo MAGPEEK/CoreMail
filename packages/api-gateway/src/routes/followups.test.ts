@@ -46,7 +46,7 @@ installFakePrisma({
   message: {
     findFirst: (a) => {
       lastAttachmentSelect = (a as { include?: { attachments?: unknown } }).include?.attachments ?? null;
-      return { id: 'msg1', subject: 's', flags: ['\\Seen'], attachments: [] };
+      return { id: 'msg1', subject: 's', flags: ['\\Seen'], bodyText: 'x', bodyHtml: '', attachments: [] };
     },
   },
 });

@@ -2,7 +2,7 @@
 
 CoreMail keeps **metadata** (users, folders, flags, UIDs, settings) in PostgreSQL and
 **contents** — the raw RFC 5322 message of every mail, attachments, quarantined mails,
-attachments of queued outbound mails, JMAP uploads, S/MIME files — in an *object store*.
+attachments of queued outbound mails, JMAP uploads — in an *object store*.
 Since 8.0 the object store is a driver, selected with `OBJECT_STORAGE`:
 
 | Driver | Where the objects live | Typical use |
@@ -50,8 +50,7 @@ OBJECT_STORAGE=filesystem          # filesystem | minio | s3   (unset = minio)
 
 Layout: object keys map 1:1 to files — `raw/<aa>/<sha256>.eml` (content-addressed raw
 messages, sharded by the first two hex digits), `attachments/<messageId>/<n>-<sha16>`,
-`quarantine/<id>.eml`, `outbound-queue/<jobId>/<n>`, `jmap-upload/<account>/<blob>`,
-`smime/<userId>/<fingerprint>.p12`.
+`quarantine/<id>.eml`, `outbound-queue/<jobId>/<n>`, `jmap-upload/<account>/<blob>`.
 
 Guarantees:
 - **Atomic writes** — temp file `.tmp-*` in the target directory, `fsync`, `rename`, `fsync` of the

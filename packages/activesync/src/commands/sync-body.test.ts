@@ -50,7 +50,7 @@ const txFake = {
 
 const { handleSync } = await import('./sync.js');
 const { decodeWbxml, CP } = await import('../wbxml.js');
-const { parseBodyOptions, chooseBodyPreference, htmlToText } = await import('./body.js');
+const { parseBodyOptions, chooseBodyPreference, htmlToText, buildEmailProperties } = await import('./body.js');
 
 const loadRaw = async () => RAW_MESSAGE;
 const PREF = (type: string, extra: ClientNode[] = []): ClientNode => [17, 0x05, [[17, 0x06, type], ...extra]];
@@ -160,6 +160,20 @@ test('Attachments, NativeBodyType, MessageClass, InternetCPID, Email2 conversati
   assert.equal(find(t, 'From', CP.Email)?.text, '"Alice Example" <alice@example.test>');
   assert.equal(find(t, 'ConversationId', CP.Email2)?.bytes?.length, 16);
   assert.equal(find(t, 'ConversationIndex', CP.Email2)?.bytes?.length, 5);
+});
+
+test('12.8: MessageClass of encrypted and signed mail; MIMESupport 1 delivers encrypted mail as MIME', async () => {
+  const classOf = async (smimeMeta: string | null) => (await buildEmailProperties({ ...messageRow(), smimeMeta, attachments: [] }, { type: 1, allOrNone: false }, loadRaw, '14.1'))
+    .find((p) => p.name === 'MessageClass')?.text;
+  assert.equal(await classOf('{"encrypted":true}'), 'IPM.Note.SMIME');
+  assert.equal(await classOf('{"signed":true,"encrypted":true}'), 'IPM.Note.SMIME');
+  assert.equal(await classOf('{"signed":true,"encrypted":false}'), 'IPM.Note.SMIME.MultipartSigned');
+  assert.equal(await classOf(null), 'IPM.Note');
+  const encrypted = { bodyHtml: '', smimeMeta: '{"encrypted":true}', attachments: [] };
+  assert.equal(chooseBodyPreference({ prefs: [{ type: 4, allOrNone: false }], mimeSupport: 1 }, encrypted).type, 4);
+  // checked and neither signed nor encrypted (a stray smime.p7s file)
+  const checked = { ...encrypted, smimeMeta: '{"v":2,"encrypted":false,"signed":false}' };
+  assert.equal(chooseBodyPreference({ prefs: [{ type: 4, allOrNone: false }], mimeSupport: 1 }, checked).type, 1);
 });
 
 test('Sync Options are sticky: a Sync without Options reuses the last BodyPreference', async () => {

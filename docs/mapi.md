@@ -368,6 +368,8 @@ the server wins; no conflict resolve message, no last-writer-wins comparison).
 - The address book is read-only (`ModProps` / `ModLinkAtt` → NotSupported), has no address creation
   or details templates (`GetTemplateInfo` → NotFound; the client shows its built-in details page) and no
   distribution lists.
+- S/MIME: signing and encrypting in the client is not supported when sending: the sent message is built from the
+  submitted fields, a signature or encryption made by the client is not kept.
 - Notifications carry no per-message ObjectCreated / ObjectDeleted / ObjectModified events: views
   refresh through TableChanged (hierarchy rows: TableRowModified).
 - 10.16.2: calendar folders and the Contacts folder have `PidTagLocalCommitTimeMax` /

@@ -352,9 +352,6 @@ GATEWAY_FILTER=true
 MAXMIND_ACCOUNT_ID=
 MAXMIND_LICENSE_KEY=
 
-# ─── S/MIME — optional ───────────────────────────────────────────────────────
-# SMIME_P12_PASSWORD=
-
 # ─── Integrated HTTPS proxy — optional ───────────────────────────────────────
 # true  (default) — CoreMail terminates TLS on port 443
 # false — use an external reverse proxy; comment out port 443:443 in docker-compose

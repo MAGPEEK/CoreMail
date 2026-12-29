@@ -114,7 +114,22 @@ export type BulkAction =
 
 export type MessageFilter = 'all' | 'unread' | 'flagged' | 'attachments';
 
+/** 12.8: S/MIME state of a message. */
+export interface SmimeInfo {
+  encrypted: boolean;   // the root of the message is enveloped or authenticated-enveloped data
+  signed: boolean;      // the root is an S/MIME multipart/signed or signed-data
+  status: 'trusted' | 'valid-untrusted' | 'invalid' | null;  // null: not signed, or not checked
+  reason: 'untrusted-issuer' | 'expired' | 'not-yet-valid' | 'not-for-email' | 'weak'
+        | 'address-mismatch' | 'altered' | 'unsupported' | null;  // null with 'trusted'
+  signerEmail: string | null;  // only when the signature itself is correct
+  signerName: string | null;   // only with 'trusted'
+  fromMatches: boolean | null;
+  checkedAt: string | null;    // arrival time the verdict refers to
+}
+
 export interface Message extends MessageSummary {
+  /** 12.8: null for ordinary mail, absent from older servers */
+  smime?: SmimeInfo | null;
   ccAddrs: string[];
   bodyText: string;
   bodyHtml: string;

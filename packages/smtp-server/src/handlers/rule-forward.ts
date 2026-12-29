@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'crypto';
 import { createLogger, getRedisClient } from '@coremail/core';
-import { prisma, applyOutcomeToBuffer, consumeSendRate, RULE_FORWARDED_HEADER, type SendRateDecision, type TransportOutcome } from '@coremail/storage';
+import { prisma, consumeSendRate, RULE_FORWARDED_HEADER, type SendRateDecision } from '@coremail/storage';
 import { enqueueOutbound, type OutboundJob } from '../outbound/queue.js';
 import { PARTIAL_DELIVERY_TTL_SEC } from './delivery.js';
 import { formatRfc5322Date, headerBounds } from './trace.js';
@@ -107,28 +107,7 @@ export function planAdminForward(
   return { to: policy.forwardTo, keepCopy: policy.forwardKeepCopy };
 }
 
-/**
- * Pure (9.4): the message every forward sends — the admin forwarding and the
- * user's inbox-rule forwards/redirects. The S/MIME plaintext that was decrypted
- * for storage never leaves the server: a decrypted message is forwarded as it
- * was received (still encrypted) with the transport rules' header and subject
- * changes — without a disclaimer, as the body is the encrypted entity.
- * Anything else is forwarded as it is stored.
- */
-export function forwardSource(
-  stored: Buffer,
-  received: Buffer,
-  decrypted: boolean,
-  transport: TransportOutcome | null,
-): Buffer {
-  if (!decrypted) return stored;
-  return transport ? applyOutcomeToBuffer(received, { ...transport, disclaimerHtml: '' }) : received;
-}
-
-/**
- * Pure (9.4 review): the forward requests of a user's inbox rules. They send
- * `source` (see {@link forwardSource}) — never the decrypted copy kept for storage.
- */
+/** Pure (9.4 review): the forward requests of a user's inbox rules. They send `source`, the message as stored. */
 export function inboxRuleForwardOpts(
   forwards: ReadonlyArray<{ address: string; mode: 'forward' | 'redirect' }>,
   ctx: { source: Buffer; user: { id: string; email: string }; originalFrom: string; dedupKey?: string | undefined; recipient: string; traceId?: string | undefined },

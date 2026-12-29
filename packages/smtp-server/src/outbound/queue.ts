@@ -16,7 +16,6 @@ import { extractSmtpCode, sendDsnBounce, sendSuccessDsn, rawSubjectAndId, jobDel
 import type { EnvelopeDsn } from '../core/dsn-params.js';
 import { domainVariants } from '../core/idn.js';
 import { BARE_POSTMASTER } from '../core/types.js';
-import { signMessageForUser, encryptMessageForRecipient } from '../smime/index.js';
 import { storeInboundMessage, type StoreResult } from '../handlers/message.js';
 import { stripForLocalDelivery, unknownRecipientDsn, quotaExceededDsn, policyRefusedDsn } from '../handlers/local-delivery.js';
 import { isRuleForwardedAlready } from '../handlers/rule-forward.js';
@@ -881,34 +880,8 @@ export function startOutboundWorker(): Worker<OutboundJob> {
       }
 
       // 9.4: send as / on behalf of a Shared Mailbox → audit + its Sent copy
-      // (the unsigned original, like the sender's own copy).
+      // (the message as queued, like the sender's own copy).
       await runForeignSendOnce(job, buffer);
-
-      // ── Phase 9: S/MIME Auto-Sign / Auto-Encrypt ──────────────────────────
-      if (senderUserId) {
-        const settings = await prisma.smimeSettings.findUnique({
-          where: { userId: senderUserId },
-        });
-        // 10.10.6: the trace reports what really happened — sign/encrypt return the
-        // message unchanged when they cannot run (no key), which used to read "ok"
-        let signed = false;
-        let encrypted = false;
-        if (settings?.autoSign) {
-          const out = Buffer.from(await signMessageForUser(buffer, senderUserId));
-          signed = !out.equals(buffer);
-          buffer = out;
-        }
-        if (settings?.autoEncrypt) {
-          const out = to.length === 1 ? Buffer.from(await encryptMessageForRecipient(buffer, to[0]!)) : buffer;
-          encrypted = !out.equals(buffer);
-          buffer = out;
-        }
-        if (settings?.autoSign || settings?.autoEncrypt) {
-          const missed = (settings.autoSign && !signed) || (settings.autoEncrypt && !encrypted);
-          trace.add('smime', missed ? 'warn' : 'ok', { signed, encrypted });
-          if (missed) log.warn({ jobId: job.id, signed, encrypted }, 'S/MIME requested but not applied — sent as is');
-        }
-      }
 
       const headerMessageId = rawSubjectAndId(buffer).messageId ?? job.data.message?.messageId ?? undefined;
       let summary: DeliverySummary;

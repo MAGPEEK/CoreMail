@@ -14,6 +14,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Forward, Reply, ReplyAll, Trash2, X } from 'lucide-react';
 import { api } from '../api/client.js';
 import type { Folder, Message } from '../api/types.js';
+import { SmimeLine } from '../components/MessageBanners.js';
 import { MessageContent } from '../components/MessageContent.js';
 import { MessageReaderSkeleton } from '../components/Skeleton.js';
 import { useActiveMailbox } from '../hooks/useActiveMailbox.js';
@@ -115,6 +116,8 @@ export function MessageWindowPage() {
           <X size={16} aria-hidden="true" />
         </button>
       </div>
+
+      <SmimeLine msg={msg} />
 
       <div className="px-6 py-4 border-b border-line shrink-0">
         <h1 className="text-lg font-semibold leading-snug text-fg mb-3">{msg.subject || t('conv_no_subject')}</h1>

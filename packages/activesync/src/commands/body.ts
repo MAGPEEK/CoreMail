@@ -138,7 +138,7 @@ export function filterCutoff(filterType: number | undefined, now: Date = new Dat
 }
 
 export function isSmime(msg: Pick<EasMessage, 'smimeMeta' | 'attachments'>): boolean {
-  if (msg.smimeMeta) return true;
+  if (messageClass(msg.smimeMeta) !== 'IPM.Note') return true;
   return msg.attachments.some((a) => /^application\/(x-)?pkcs7-(mime|signature)$/i.test(a.mimeType) || /^smime\.p7[ms]$/i.test(a.filename));
 }
 

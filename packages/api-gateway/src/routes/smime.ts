@@ -1,6 +1,6 @@
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { prisma } from '@coremail/storage/prisma';
-import { announceUserEvent } from '@coremail/storage';
+import { announceUserEvent, GAL_VISIBLE_WHERE } from '@coremail/storage';
 import { requireAuth } from '../middleware/auth.js';
 
 export const smimeRouter: RouterType = Router();
@@ -59,7 +59,7 @@ smimeRouter.post('/certificates', async (req: Request, res: Response) => {
   }
 
   // Check for duplicate
-  const existing = await prisma.userCertificate.findUnique({ where: { fingerprint } });
+  const existing = await prisma.userCertificate.findUnique({ where: { userId_fingerprint: { userId: req.apiUser!.userId, fingerprint } } });
   if (existing) {
     res.status(409).json({ error: 'Certificate already imported' });
     return;
@@ -157,14 +157,20 @@ smimeRouter.delete('/certificates/:id', async (req: Request, res: Response) => {
 });
 
 /**
- * GET /api/v1/smime/certificates/:id/public-key
- * Get the public certificate (PEM) for a contact address — used for encrypting outgoing mail
+ * GET /api/v1/smime/public-key/:email
+ * Certificate metadata of an address (no certificate, no key is stored). 12.8.0: only for
+ * the caller and the listed users of the caller's domain, like the address list (GET /contacts/gal);
+ * any other address answers like an unknown one.
  */
 smimeRouter.get('/public-key/:email', async (req: Request, res: Response) => {
   const { email } = req.params as { email: string };
 
-  // Find any user with this email and a default encryption cert
-  const user = await prisma.user.findUnique({ where: { email } });
+  const { userId } = req.apiUser!;
+  const caller = await prisma.user.findUnique({ where: { id: userId }, select: { domainId: true } });
+  const user = caller && await prisma.user.findFirst({
+    where: { email: email.toLowerCase(), domainId: caller.domainId, active: true, OR: [{ id: userId }, GAL_VISIBLE_WHERE] },
+    select: { id: true },
+  });
   if (!user) {
     res.status(404).json({ error: 'No certificate found for this address' });
     return;

@@ -22,6 +22,7 @@ import { getRedisClient, createBullMqConnection, CHANNEL_MAIL_NEW, createLogger 
 import { protocolSubject, requireAuth } from '../middleware/auth.js';
 import { announceFolderListChange, renewFolders, CRLF_STREAM_TRANSPORT, canonicalAddress, addressVariants, effectiveWebmailPolicy, MAILBOX_READ_PERMISSIONS } from '@coremail/storage';
 import { imageDecisionFor } from '../lib/webmail-features.js';
+import { withSmimeInfo } from '../lib/smime-info.js';
 import { checkFolderParent, type FolderLookup } from '../lib/folder-tree.js';
 import { withBodyLimit, checkRecipients, envelopeRecipients, deliveryReceiptDsn, maxRecipients, MAX_SEND_FILES } from '../lib/send-limits.js';
 import { createUserRateLimiter, envInt } from '../lib/user-rate-limit.js';
@@ -846,7 +847,7 @@ mailRouter.get('/messages/:id', async (req: Request, res: Response) => {
   }
 
   // 9.4: what the webmail does with external images (webmail policy + trusted senders)
-  res.json({ ...withThreadId(msg), externalImages: await imageDecisionFor(protocolSubject(req.apiUser!), msg.fromAddr, (err) => log.warn({ err }, 'Webmail policy not readable — external images on request')) });
+  res.json({ ...withThreadId(await withSmimeInfo(msg)), externalImages: await imageDecisionFor(protocolSubject(req.apiUser!), msg.fromAddr, (err) => log.warn({ err }, 'Webmail policy not readable — external images on request')) });
 });
 
 // PATCH /api/v1/mail/messages/:id — update flags / move

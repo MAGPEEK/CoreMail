@@ -6,7 +6,7 @@
  * (reading pane: the folder shown; conversation card: the message's own).
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertOctagon, CalendarClock, CheckCircle, ShieldAlert, ShieldCheck, X } from 'lucide-react';
+import { AlertOctagon, CalendarClock, CheckCircle, Lock, Shield, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import { api } from '../api/client.js';
 import type { Folder, Message } from '../api/types.js';
 import { useActiveMailbox } from '../hooks/useActiveMailbox.js';
@@ -16,6 +16,7 @@ import { fmt, translate, useT } from '../i18n/useT.js';
 import { messageBanners, spamBannerTitle } from '../lib/messageBanners.js';
 import { useUiStore } from '../store/ui.js';
 import { InvitationBar } from './InvitationBar.js';
+import { smimeLine } from '../lib/smimeLine.js';
 import { useRegional } from '../store/preferences.js';
 import { formatLongDateTime } from '../lib/regionalFormat.js';
 
@@ -103,6 +104,9 @@ export function MessageBanners({ msg, folder }: { msg: Message; folder: Folder |
         );
       })()}
 
+      {/* 12.8: S/MIME state */}
+      <SmimeLine msg={msg} />
+
       {/* 12.7: meeting invitation */}
       <InvitationBar msg={msg} />
 
@@ -163,5 +167,27 @@ export function MessageBanners({ msg, folder }: { msg: Message; folder: Folder |
         </div>
       )}
     </>
+  );
+}
+
+const SMIME_TONES = {
+  neutral: 'bg-surface-2 border-line text-fg',
+  success: 'bg-success-bg border-success-line text-success-fg',
+};
+
+/** 12.8: one line about signature / encryption; also used by the message window. */
+export function SmimeLine({ msg }: { msg: Message }) {
+  const t = useT();
+  const line = smimeLine(msg.smime);
+  if (!line) return null;
+  const Icon = line.textKey === 'mlx_smime_encrypted' ? Lock : line.tone === 'success' ? ShieldCheck : Shield;
+  return (
+    <div role="status" className={`px-4 py-2.5 border-b shrink-0 flex items-center gap-2.5 text-sm ${SMIME_TONES[line.tone]}`}>
+      <Icon size={16} aria-hidden="true" className="shrink-0" />
+      <div className="flex-1 min-w-0 break-words">
+        <p>{fmt(t(line.textKey), { address: line.address ?? '' })}</p>
+        {line.tone === 'success' && <p className="text-xs">{t('mlx_smime_signed_details')}</p>}
+      </div>
+    </div>
   );
 }
