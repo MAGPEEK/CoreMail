@@ -38,7 +38,7 @@ export function syncIssueEntryIds(pointers: ReadonlyMap<number, FolderPointerVal
   return Array.isArray(v) ? (v as readonly Buffer[]).slice(0, 4).filter((b) => b.length > 0) : [];
 }
 
-// RSF_PID_CONV_ACTIONS and RSF_PID_COMBINED_ACTIONS (Quick Steps), MS-OXOSFLD 2.2.5.1
+// MS-OXOSFLD 2.2.5.1: 0x8006 conversation action settings; 0x8007 is reserved there, clients name their Quick Step folder in it
 const SETTINGS_PERSIST_IDS: ReadonlySet<number> = new Set([0x8006, 0x8007]);
 const ELEMENT_ENTRY_ID = 0x0001; // RSF_ELID_ENTRYID, MS-OXOSFLD 2.2.5.2
 
