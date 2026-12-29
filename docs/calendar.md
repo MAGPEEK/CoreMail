@@ -116,8 +116,8 @@ neither does the deletion of a whole calendar.
 ### Categories (12.8)
 
 `CATEGORIES` of the calendar object, set for the whole event (`PUT /calendar/events/:id { categories }`, at most 50 names).
-They are private to the owner: grantees do not see them (REST, CalDAV, MAPI) and cannot set them (REST 403); what a
-grantee saves from a CalDAV client keeps the owner's. An update of the organizer keeps the categories and the private
+They are private to the owner: grantees do not see them (REST, CalDAV, MAPI) and cannot set them: REST answers 403; what a
+grantee saves from a CalDAV or MAPI client keeps the owner's, and a new event is stored without any. An update of the organizer keeps the categories and the private
 mark the invitee gave the own copy. The column `categories` mirrors the object and is written with the next change of
 an event; readers take the names from the object. The webmail does not draw them in the grid.
 

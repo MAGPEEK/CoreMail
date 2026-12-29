@@ -464,9 +464,7 @@ export function patchedAppointment(
   let out = fieldKeys.length > 0 ? patchVEvent(stored, patch) : stored;
   if (out === null) throw new AppointmentWriteError('the stored calendar object has no event');
   if (series) out = series(out);
-  // served none although there are some: they are the owner's, not shown to this writer
-  const hidden = b.keywords.length === 0 && current.main.categories.length > 0;
-  if (!hidden && !sameList(f.keywords, b.keywords)) out = setCategories(out, f.keywords);
+  if (!sameList(f.keywords, b.keywords)) out = setCategories(out, f.keywords);
   if (out === stored) return null;
   if (clientSequence === undefined) {
     const after = parseCalendarObject(out);

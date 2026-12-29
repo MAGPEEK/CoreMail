@@ -163,18 +163,27 @@ export async function certificateForAddress(address: string, at = new Date(), sh
   return row && toCertificate(row);
 }
 
-/** For the signature check: does this server hold the certificate, for whom, and since when is it revoked? */
-export async function findOwnCertificate(fingerprint: string): Promise<{ addresses: string[]; revokedAt: Date | null; ownerName: string } | null> {
+/**
+ * For the signature check: does this server hold the certificate, for whom, and since when is it
+ * revoked? It counts as revoked too when the mailbox was deactivated at `at` (the arrival).
+ */
+export async function findOwnCertificate(fingerprint: string, at = new Date()): Promise<{ addresses: string[]; revokedAt: Date | null; ownerName: string } | null> {
   const row = await prisma.smimeKey.findUnique({
     where: { fingerprint },
     select: {
-      addresses: true, revokedAt: true,
-      user: { select: { displayName: true } }, shared: { select: { displayName: true } },
+      addresses: true, revokedAt: true, notAfter: true, inactive: true,
+      user: { select: { displayName: true, active: true, deactivatedAt: true } }, shared: { select: { displayName: true, active: true } },
     },
   });
   if (!row) return null;
+  const owner = row.user ?? row.shared;
+  // not recorded yet (recordInactivity): the account's own time, without one from the beginning. A revoked one has its time, an expired one is not recorded
+  const unseen = owner && !owner.active && !row.revokedAt && row.notAfter > new Date() && row.inactive.length % 2 === 0;
+  const times = unseen ? [...row.inactive, row.user?.deactivatedAt ?? new Date(0)] : row.inactive;
+  const past = times.filter((t) => t <= at);
+  const off = past.length % 2 === 1 ? past.at(-1)! : null;
   return {
-    addresses: row.addresses, revokedAt: row.revokedAt,
+    addresses: row.addresses, revokedAt: off && !(row.revokedAt && row.revokedAt < off) ? off : row.revokedAt,
     ownerName: row.user?.displayName ?? row.shared?.displayName ?? row.addresses[0] ?? '', // deleted mailbox: its address
   };
 }
@@ -240,6 +249,23 @@ export async function revokeCertificate(id: string, reason: string): Promise<voi
     where: { id, status: { not: 'REVOKED' } },
     data: { status: 'REVOKED', revokedAt: new Date(), revokeReason: reason },
   });
+}
+
+/**
+ * A certificate brought along outlives the deactivation of its mailbox: once revoked it could never
+ * be imported again. What is signed with it meanwhile must not count, so the times are recorded.
+ */
+export async function recordInactivity(): Promise<void> {
+  const rows = await prisma.smimeKey.findMany({
+    where: { AND: [HAS_OWNER, { source: 'IMPORTED', status: { not: 'REVOKED' }, notAfter: { gte: new Date() } }] },
+    select: { id: true, inactive: true, user: { select: { active: true, deactivatedAt: true } }, shared: { select: { active: true } } },
+  });
+  for (const { id, inactive, user, shared } of rows) {
+    const off = !(user ?? shared)!.active;
+    if (off === (inactive.length % 2 === 1)) continue;
+    const since = (off && user?.deactivatedAt) || new Date();
+    await prisma.smimeKey.updateMany({ where: { id, inactive: { equals: inactive } }, data: { inactive: [...inactive, since] } }); // another gateway may be first
+  }
 }
 
 /** Deletes the private key; mail encrypted to it can then be read only with an exported file. */

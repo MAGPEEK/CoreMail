@@ -202,11 +202,13 @@ for (const [name, when, delay] of [
   test(`${name}: only the finished message waits; taking it back restores the draft with Bcc, attachments and choice`, async () => {
     const form = new FormData();
     form.append('draft', JSON.stringify({ ...MAIL, bcc: ['carol@ext.test'], smime: 'sign', forwardOf: 'm-orig' }));
-    form.append('attachments', new Blob(['file']), 'a.txt');
+    form.append('attachments', new Blob(['file'.repeat(40_000)]), 'a.txt'); // too long for the job itself
     const id = String((await call('alice', 'POST', '/mail/drafts', form)).json['id']);
     const sent = await call('alice', 'POST', `/mail/drafts/${id}/send`, when);
     assert.equal(sent.status, 200);
     assert.ok(Math.abs(Number(job().opts['delay']) - delay) < 5000);
+    const waiting = () => [...objects.keys()].filter((k) => k.startsWith('outbound-queue/'));
+    assert.deepEqual(waiting(), [job().data['rawKey']]);
     assert.equal(live('alice-Drafts').length, 0);
     const [copy] = live('alice-Sent');
     assert.deepEqual([copy!['scheduledStatus'], copy!['scheduledJobId']], ['PENDING', job().id]);
@@ -219,7 +221,7 @@ for (const [name, when, delay] of [
     // by the draft (undo in the compose window) and by the Sent copy (its banner)
     const back = await call('alice', 'POST', `/mail/drafts/${name === 'undo' ? id : String(copy!['id'])}/unsend`);
     assert.deepEqual([back.status, back.json['id']], [200, id]);
-    assert.deepEqual([jobs.size, live('alice-Sent').length], [0, 0]);
+    assert.deepEqual([jobs.size, live('alice-Sent').length, waiting().length], [0, 0, 0]);
     const draft = (await call('alice', 'GET', `/mail/drafts/${id}`)).json;
     assert.deepEqual([draft['bcc'], draft['smime'], draft['forwardOf'], (draft['attachments'] as Row[])[0]!['filename']], [['carol@ext.test'], 'sign', 'm-orig', 'a.txt']);
     assert.deepEqual(live('alice-Drafts')[0]!['flags'], ['\\Draft', '\\Seen']);
@@ -227,6 +229,24 @@ for (const [name, when, delay] of [
     assert.equal((await call('alice', 'POST', `/mail/drafts/${id}/send`, {})).status, 200, 'and can be sent again');
   });
 }
+
+test('a large mail finds no place to be built: 429 after the wait, nothing queued, the draft stays; a small one does not wait', async () => {
+  const { takeSlot } = await import('../lib/smime-open.js');
+  const release = await Promise.all(['a', 'b', 'c', 'd'].map((u, i) => takeSlot(u, i ? 1 : 11e6)));
+  try {
+    assert.equal((await call('alice', 'POST', '/mail/send', { ...MAIL, smime: 'encrypt' })).status, 200);
+    jobs.clear();
+    const form = new FormData();
+    form.append('draft', JSON.stringify({ ...MAIL, smime: 'encrypt' }));
+    form.append('attachments', new Blob([Buffer.alloc(11e6)]), 'a.bin');
+    const id = String((await call('alice', 'POST', '/mail/drafts', form)).json['id']);
+    const r = await call('alice', 'POST', `/mail/drafts/${id}/send`, {});
+    assert.deepEqual([r.status, r.json['code'], r.json['retryAfter']], [429, 'SMIME_BUSY', 5]);
+    assert.deepEqual([jobs.size, live('alice-Drafts').length], [0, 1]);
+    release[0]!();
+    assert.equal((await call('alice', 'POST', `/mail/drafts/${id}/send`, {})).status, 200);
+  } finally { release.forEach((done) => done?.()); }
+});
 
 test('too late to take back: the draft stays hidden', async () => {
   const id = await draftOf({ ...MAIL, smime: 'encrypt' });

@@ -213,6 +213,45 @@ test('a deleted mailbox: the row stays, its key does not open and is wiped', asy
   assert.equal(await keys.findOwnCertificate('0'.repeat(64)), null);
 });
 
+test('an imported certificate rests while its mailbox is deactivated: signatures of that time do not count, earlier and later ones do', async () => {
+  const { add } = await setup();
+  for (const kind of ['user', 'shared'] as const) {
+    const owner = await add(kind, `away-${kind}`);
+    const c = await keys.activateCertificate(owner, { ...cert([owner.email]), source: 'IMPORTED' }, 'supersede');
+    const off = new Date(Date.now() - 60_000);
+    const set = (active: boolean) => (kind === 'user'
+      ? prisma.user.updateMany({ where: { id: owner.id }, data: { active, deactivatedAt: active ? null : off } })
+      : prisma.sharedMailbox.updateMany({ where: { id: owner.id }, data: { active } }));
+    const counts = async (at?: Date) => (await keys.findOwnCertificate(c.fingerprint, at))!.revokedAt === null;
+    const times = async () => (await prisma.smimeKey.findUnique({ where: { id: c.id } }))!.inactive;
+
+    await set(false);
+    assert.equal(await counts(), false, 'before the run has seen it');
+    if (kind === 'user') assert.equal(await counts(new Date(off.getTime() - 1)), true, 'arrived before');
+    await Promise.all([keys.recordInactivity(), keys.recordInactivity()]); // two gateways
+    const [from, ...more] = await times();
+    assert.deepEqual([more.length, await counts(from), await counts(new Date(from!.getTime() - 1))], [0, false, true]);
+    if (kind === 'user') assert.deepEqual(from, off);
+
+    await new Promise((done) => setTimeout(done, 5)); // not the same millisecond
+    await set(true);
+    await keys.recordInactivity();
+    await keys.recordInactivity();
+    const [, until, ...rest] = await times();
+    assert.deepEqual([rest.length, await counts(), await counts(from), await counts(new Date(from!.getTime() - 1)), await counts(until)], [0, true, false, true, true]);
+    assert.ok(await keys.signingKey(owner, owner.email), 'signs again');
+  }
+  // mail from before keeps its result also when the certificate was revoked, or had expired, without a recorded time
+  const team = await add('shared', 'closed');
+  const expired = await keys.activateCertificate(team, { ...cert([team.email], { from: inDays(-9), to: inDays(-1) }), source: 'IMPORTED' }, 'supersede');
+  const issued = await keys.activateCertificate(team, cert([team.email]), 'supersede');
+  await prisma.sharedMailbox.updateMany({ where: { id: team.id }, data: { active: false } });
+  await keys.revokeCertificate(issued.id, 'mailbox-deactivated');
+  await keys.recordInactivity();
+  const at = async (fingerprint: string, days: number) => { const { revokedAt } = (await keys.findOwnCertificate(fingerprint, inDays(days)))!; return revokedAt !== null && revokedAt <= inDays(days); };
+  assert.deepEqual([await at(issued.fingerprint, -0.01), await at(issued.fingerprint, 0.01), await at(expired.fingerprint, -2)], [false, true, false]);
+});
+
 test('key material is not in the stored row, in JSON, in an inspected object or in the metadata', async () => {
   const { add } = await setup();
   const owner = await add('user', 'secret');

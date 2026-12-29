@@ -5,6 +5,7 @@
  *    completedRetentionHours and — only with autoFlushDead — dead letters
  *    older than deadLetterRetentionDays. Applies changed settings to jobs that
  *    were enqueued before the change (per-job removeOn* options cannot).
+ *  - Every 6 hours: stored messages and attachments whose job no longer exists.
  *  - Dead-letter notification (notifyOnDeadLetter): when a message ends in the
  *    dead-letter queue, the admins (ORGANIZATION_MANAGEMENT / SERVER_MANAGEMENT)
  *    get a notice in their inbox — at most one per 15 minutes (Redis throttle),
@@ -13,11 +14,12 @@
 import { randomUUID } from 'node:crypto';
 import type { Queue } from 'bullmq';
 import { createLogger, getRedisClient } from '@coremail/core';
-import { prisma, loadQueueSettings, invalidateQueueSettingsCache, queueCleanPlan, cleanJobsWithAttachments } from '@coremail/storage';
+import { prisma, loadQueueSettings, invalidateQueueSettingsCache, queueCleanPlan, cleanJobsWithAttachments, sweepOutboundObjects } from '@coremail/storage';
 
 const log = createLogger('smtp:dead-letter');
 
 export const CLEAN_INTERVAL_MS = 15 * 60_000;
+const SWEEP_INTERVAL_MS = 6 * 3_600_000;
 export const NOTIFY_THROTTLE_SEC = 15 * 60;
 const NOTIFY_KEY = 'queue:dead-letter:notified';
 const ADMIN_ROLES = ['ORGANIZATION_MANAGEMENT', 'SERVER_MANAGEMENT'] as const;
@@ -119,10 +121,13 @@ export async function cleanQueueOnce(queue: Pick<Queue, 'clean' | 'getJobs'>): P
 }
 
 /** Starts the periodic cleaner; returns a stop function. */
-export function startQueueMaintenance(queue: Pick<Queue, 'clean' | 'getJobs'>): () => void {
+export function startQueueMaintenance(queue: Pick<Queue, 'clean' | 'getJobs' | 'getRanges' | 'getJob'>): () => void {
   const run = () => { void cleanQueueOnce(queue).catch((err: unknown) => log.warn({ err }, 'Queue cleaner failed')); };
-  const first = setTimeout(run, 60_000);
-  const timer = setInterval(run, CLEAN_INTERVAL_MS);
-  first.unref(); timer.unref();
-  return () => { clearTimeout(first); clearInterval(timer); };
+  const sweep = () => {
+    void sweepOutboundObjects(queue).then((n) => { if (n) log.info({ deleted: n }, 'Stored messages without a queue job removed'); })
+      .catch((err: unknown) => log.warn({ err }, 'Cleaning of stored messages failed'));
+  };
+  const timers = [setTimeout(() => { run(); sweep(); }, 60_000), setInterval(run, CLEAN_INTERVAL_MS), setInterval(sweep, SWEEP_INTERVAL_MS)];
+  for (const t of timers) t.unref();
+  return () => timers.forEach((t) => clearTimeout(t));
 }

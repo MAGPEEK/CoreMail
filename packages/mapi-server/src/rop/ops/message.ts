@@ -27,9 +27,9 @@ import { MessageFlag, RecipientKind, Tag, propIdOf } from '../../props/tags.js';
 import { isPropError } from '../../props/values.js';
 import { FREEBUSY_ITEMS_KEY, makeId, messageEntryId } from '../../ids.js';
 import { isLocalReplicaId, messageCounter, sourceKey } from '../../ics/keys.js';
-import { appointmentMessage, appointmentOf, clientOwnedTags, snapshotOf } from '../../objects/appointment.js';
+import { appointmentMessage, appointmentOf, clientOwnedTags, ownsCategories, snapshotOf, takeKeywords } from '../../objects/appointment.js';
 import { AppointmentWriteError, appointmentBag, newAppointment, patchedAppointment } from '../../objects/appointment-write.js';
-import { associatedBag, encodeAssociated } from '../../objects/associated.js';
+import { associatedBag, decodeAssociated, encodeAssociated } from '../../objects/associated.js';
 import { appointmentWritable, assertCalendarWritable, assertEventWritable, countersOf, eventCounter } from './calendar.js';
 import { afterMeeting, prepareMeeting } from './meeting.js';
 import { isMeetingClass, meetingKindOf } from '../../objects/meeting.js';
@@ -512,9 +512,13 @@ async function persistAppointment(ctx: RopContext, logon: LogonState, message: M
   // a shared calendar's events belong to its owner: own response and default organizer are the owner's (as read: record.owner)
   const author = calendar.sharedBy ? { ...logon, mailbox: { ...logon.mailbox, email: calendar.sharedBy.email, displayName: calendar.sharedBy.displayName } } : logon;
   const now = ctx.now();
+  const foreign = !ownsCategories(logon, calendar.sharedBy);
+  if (foreign) takeKeywords(logon, message.props);
   const bagFor = (record: CalendarEventRecord, counter: bigint): Buffer | null => {
     const computed = appointmentOf(logon, message.folderCounter, counter, { ...record, mapiProps: null }, now, false);
-    return computed ? appointmentBag(logon, message.props, computed.props) : null;
+    // the owner's from before 12.8.0 stay
+    const props: PropertyBag = foreign && record.mapiProps ? new Map([...message.props, ...takeKeywords(logon, decodeAssociated(record.mapiProps, logon.named))]) : message.props;
+    return computed ? appointmentBag(logon, props, computed.props) : null;
   };
   const imp = objectImportOf(message);
   const pcl = imp?.pcl ?? null;

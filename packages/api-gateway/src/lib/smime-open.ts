@@ -24,6 +24,8 @@ export type OpenResult =
 
 const MAX_PER_PROCESS = 4;
 const MAX_PER_USER = 2;
+/** Of messages above this size only one at a time: the work on one takes several times its size in memory. */
+export const BIG_BYTES = 10e6;
 /** The inline images of one mail are asked for at the same time: wait a little before answering 'busy'. */
 const SLOT_WAIT_MS = 3000;
 const SCAN_LIMIT_MS = 10_000;
@@ -31,7 +33,7 @@ const SCAN_LIMIT_MS = 10_000;
 export const READ_LIMIT_MS = 60_000;
 
 const rate = createUserRateLimiter({ scope: 'smime-open', limit: 120, windowSec: 60 });
-const running: string[] = [];
+const running = new Set<{ userId: string; big: boolean }>();
 
 /** What a user may open per minute; the mail that uses up the rest still opens. 1 MB takes this process about 25 ms: a quarter of a core. */
 const MB_PER_MINUTE = 600;
@@ -45,14 +47,17 @@ export async function within<T>(work: Promise<T>, ms: number): Promise<T | null>
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
-async function takeSlot(userId: string): Promise<boolean> {
+/** A place for the work on a message (opening, or building a large one to send), given back by the function returned; null: busy. */
+export async function takeSlot(userId: string, bytes: number): Promise<(() => void) | null> {
+  const slot = { userId, big: bytes > BIG_BYTES };
+  const taken = (same: (other: typeof slot) => boolean) => [...running].filter(same).length;
   const until = Date.now() + SLOT_WAIT_MS;
-  while (running.length >= MAX_PER_PROCESS || running.filter((u) => u === userId).length >= MAX_PER_USER) {
-    if (Date.now() >= until) return false;
+  while (running.size >= MAX_PER_PROCESS || taken((o) => o.userId === userId) >= MAX_PER_USER || (slot.big && taken((o) => o.big) > 0)) {
+    if (Date.now() >= until) return null;
     await new Promise((done) => setTimeout(done, 50));
   }
-  running.push(userId);
-  return true;
+  running.add(slot);
+  return () => { running.delete(slot); };
 }
 
 /**
@@ -139,7 +144,8 @@ export function openForReader(msg: Source, userId: string): Promise<OpenResult |
 async function openOnce(msg: Source, userId: string): Promise<OpenResult | null> {
   const maxBytes = await maxOutgoingMessageBytes();
   if (msg.rawSize > maxBytes) return { ok: false, reason: 'too-large' };
-  if (!(await rate.hit(userId)).allowed || !await takeSlot(userId)) return { ok: false, reason: 'busy' };
+  const release = (await rate.hit(userId)).allowed ? await takeSlot(userId, msg.rawSize) : null;
+  if (!release) return { ok: false, reason: 'busy' };
   try {
     if (volume.peek(userId, Date.now()) >= MB_PER_MINUTE) return { ok: false, reason: 'busy' };
     volume.hit(userId, 60_000, Date.now(), msg.rawSize / 1e6);
@@ -151,6 +157,6 @@ async function openOnce(msg: Source, userId: string): Promise<OpenResult | null>
     log.warn({ messageId: msg.id, reason }, 'S/MIME message not opened'); // never the cause: it would tell an attacker's mail apart
     return { ok: false, reason };
   } finally {
-    running.splice(running.indexOf(userId), 1);
+    release();
   }
 }

@@ -49,11 +49,16 @@ installFakePrisma({
   contactGroup: table(() => groups),
   user: {
     findUnique: () => ({ domainId: 'd1' }),
-    // the route must ask for the caller's domain, active users and visible entries
+    // the entries of the caller's domain, active and not hidden
     findFirst: (a: unknown) => {
-      const w = (a as Row).where as Row;
-      assert.deepEqual([w.domainId, w.active, !!w.NOT], ['d1', true, true]);
-      return w.id === 'u2' ? { email: 'ben@example.test', displayName: 'Ben Büro' } : null;
+      const { id, domainId, active, NOT } = (a as Row).where as Row;
+      return [
+        { id: 'u2', domainId: 'd1', active: true, hidden: false, email: 'ben@example.test', displayName: 'Ben Büro' },
+        { id: 'hidden', domainId: 'd1', active: true, hidden: true, email: 'h@example.test', displayName: 'H' },
+        { id: 'elsewhere', domainId: 'd2', active: true, hidden: false, email: 'e@other.test', displayName: 'E' },
+        { id: 'left', domainId: 'd1', active: false, hidden: false, email: 'l@example.test', displayName: 'L' },
+      ].find((u) => u.id === id && (domainId === undefined || u.domainId === domainId) && (active === undefined || u.active === active)
+        && !(u.hidden && NOT?.mailFlowPolicy?.is?.hiddenFromGal)) ?? null;
     },
   },
   attachment: {
@@ -183,5 +188,5 @@ test('export: contact, list with nested members, directory entry; nothing of ano
   const list = await get('/groups/g1/vcf');
   assert.deepEqual(list.text.match(/^FN:.*$/gm)?.map((l) => l.trim()), ['FN:Jörg: Ä', 'FN:Zoe', 'FN:X']);
   assert.match((await get('/gal/user-u2/vcf')).text, /FN:Ben Büro[\s\S]*ben@example\.test/);
-  for (const path of ['/c9/vcf', '/groups/nope/vcf', '/gal/user-u3/vcf']) assert.equal((await get(path)).r.status, 404, path);
+  for (const path of ['/c9/vcf', '/groups/nope/vcf', '/gal/user-u3/vcf', '/gal/user-hidden/vcf', '/gal/user-elsewhere/vcf', '/gal/user-left/vcf']) assert.equal((await get(path)).r.status, 404, path);
 });

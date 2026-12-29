@@ -230,6 +230,8 @@ test('signed, then encrypted: opens into a message the verifier accepts', async 
   const raw = lines(...HEAD, 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: 8bit', '', 'secret \xc3\xbc ', '');
   const sent = replaceEntity(raw, encryptEntity(signEntity(messageEntity(raw), rsa, [], new Date()), [rsa, p256].map((k) => ({ certDer: k.certDer, gcm: true, oaep: true }))));
   assert.ok(!sent.includes('secret') && sent.includes('Subject: s\r\n'));
+  const at = new Date('2026-11-02T10:00:00Z');
+  assert.equal((await verifyIncomingSmime(sent, { now: at })).checkedAt, at.toISOString(), 'the arrival, for the check when it is opened');
   assert.deepEqual([(await verifyIncomingSmime(sent)).encrypted, (await parseRawMessage(sent)).attachments[0]?.filename], [true, 'smime.p7m']);
   for (const key of [rsa, p256]) {
     const opened = replaceEntity(sent, open((await parseRawMessage(sent)).attachments[0]!.buffer, key));

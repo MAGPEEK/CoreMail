@@ -29,6 +29,11 @@ test('CalDAV: a grantee neither removes nor replaces the owner\'s categories', (
   assert.deepEqual(parseCalendarObject(withKnownDescriptionHtml(event(), own, true))!.main.categories, ['Team, intern', 'Kunde', 'Reise']);
   assert.deepEqual(parseCalendarObject(withKnownDescriptionHtml(granteeView(event(), 'PUBLIC', false)!.data, own, true))!.main.categories, []);
   assert.deepEqual(parseCalendarObject(withKnownDescriptionHtml(event(), own))!.main.categories, ['Fremd'], 'the owner may');
+  // a folded name, and an event the stored object has no counterpart of
+  const bare = granteeView(event(), 'PUBLIC', false)!.data;
+  assert.deepEqual(parseCalendarObject(withKnownDescriptionHtml(bare, bare.replace('SUMMARY:', 'CATEG\r\n ORIES:Fremd\r\nSUMMARY:'), true))!.main.categories, []);
+  const single = event().replace('SUMMARY:', 'RECURRENCE-ID:20270111T100000Z\r\nSUMMARY:');
+  assert.deepEqual(parseCalendarObject(withKnownDescriptionHtml(single, event(), true))!.main.categories, []);
 });
 
 test('copy: a published event nobody can answer, without anything private or internal', () => {

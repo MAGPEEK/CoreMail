@@ -20,6 +20,7 @@
 import { randomUUID } from 'node:crypto';
 import { prisma } from './prisma/index.js';
 import { deleteObject, outboundAttachKey, uploadBuffer } from './minio/index.js';
+import { getObjectStore } from './object-store/index.js';
 
 export interface QueueSettingsLike {
   maxRetryAttempts: number;
@@ -225,33 +226,73 @@ const MAX_INLINE_RAW = 128 * 1024;
 
 /**
  * Adds a job to `smtp-outbound`. A long `rawMessage` (base64) goes to the object store and the
- * job gets its key as `rawKey`. The object is deleted with the job's attachments; it stays when
- * add() fails, because the job may be in the queue all the same (the expiry rule takes it).
+ * job gets its key as `rawKey`. The object is deleted with the job's attachments, also when add()
+ * fails and the queue has no such job; it stays when that cannot be told (sweepOutboundObjects takes it).
  */
-export async function addOutboundJob<D extends { messageId: string; rawMessage?: string | undefined }, O, R>(
-  queue: { add(name: 'send', data: D, opts: O): Promise<R> }, data: D, opts: O,
+export async function addOutboundJob<D extends { messageId: string; rawMessage?: string | undefined }, O extends { jobId?: string }, R>(
+  queue: { add(name: 'send', data: D, opts: O): Promise<R>; getJob?(id: string): Promise<unknown> }, data: D, opts: O,
 ): Promise<R> {
   const { rawMessage, ...rest } = data;
-  if (!rawMessage || rawMessage.length <= MAX_INLINE_RAW) return queue.add('send', data, opts);
-  const rawKey = outboundAttachKey(data.messageId, `message-${randomUUID()}`); // of this job alone: several may carry the same messageId
-  await uploadBuffer(rawKey, Buffer.from(rawMessage, 'base64'), 'message/rfc822');
-  return queue.add('send', { ...rest, rawKey } as unknown as D, opts);
+  let job = data;
+  if (rawMessage && rawMessage.length > MAX_INLINE_RAW) {
+    const rawKey = outboundAttachKey(data.messageId, `message-${randomUUID()}`); // of this job alone: several may carry the same messageId
+    await uploadBuffer(rawKey, Buffer.from(rawMessage, 'base64'), 'message/rfc822');
+    job = { ...rest, rawKey } as unknown as D;
+  }
+  try {
+    return await queue.add('send', job, opts);
+  } catch (err) {
+    // the answer may be lost while the job is in the queue
+    const gone = opts.jobId && queue.getJob ? !(await queue.getJob(opts.jobId).catch(() => true)) : false;
+    if (gone) await deleteOutboundAttachments(job as OutboundJobDataLike);
+    throw err;
+  }
 }
 
 type OutboundJobDataLike = { rawKey?: string; message?: { attachments?: Array<{ minioPath?: string }> } | null } | null | undefined;
 type CleanState = 'completed' | 'wait' | 'delayed' | 'failed';
 
+const objectsOf = (data: OutboundJobDataLike): string[] =>
+  [data?.rawKey, ...(data?.message?.attachments ?? []).map((a) => a.minioPath)].filter((p): p is string => !!p);
+
 /** Best effort: deletes the stored message and attachment copies of an outbound job (job.data). */
 export async function deleteOutboundAttachments(data: OutboundJobDataLike): Promise<void> {
-  const paths = [data?.rawKey, ...(data?.message?.attachments ?? []).map((a) => a.minioPath)].filter((p): p is string => !!p);
-  await Promise.allSettled(paths.map((p) => deleteObject(p)));
+  await Promise.allSettled(objectsOf(data).map((p) => deleteObject(p)));
+}
+
+/** An object is stored just before its job is added; a day also covers clocks that differ. */
+const SWEEP_AFTER_MS = 24 * 3_600_000;
+/** Every state but completed: such a job still needs its objects. */
+const LIVE_STATES = ['waiting', 'active', 'delayed', 'prioritized', 'paused', 'waiting-children', 'failed'] as const;
+
+/**
+ * Deletes the stored messages and attachments whose job is delivered or gone (add() or the
+ * deletion after the delivery failed, dead letters dropped by count). They hold mail in plain
+ * text. Any error ends the run before something is deleted that a job may need.
+ */
+export async function sweepOutboundObjects(
+  queue: { getRanges(states: Array<(typeof LIVE_STATES)[number]>, start: number, end: number): Promise<string[]>; getJob(id: string): Promise<{ data?: unknown } | undefined> },
+  now = Date.now(),
+): Promise<number> {
+  const old = new Set<string>();
+  for await (const o of getObjectStore().list('outbound-queue/')) if (o.lastModified.getTime() < now - SWEEP_AFTER_MS) old.add(o.key);
+  if (old.size === 0) return 0;
+  // after the objects, and all states in one call: a job on its way from one state to the next is not missed
+  const ids = await queue.getRanges([...LIVE_STATES], 0, -1);
+  for (let i = 0; i < ids.length && old.size > 0; i += 20) { // a job may hold 128 KB itself
+    const jobs = await Promise.all(ids.slice(i, i + 20).map((id) => queue.getJob(id)));
+    for (const job of jobs) for (const key of objectsOf(job?.data as OutboundJobDataLike)) old.delete(key);
+  }
+  let deleted = 0;
+  for (const key of old) await deleteObject(key).then(() => { deleted++; }, () => undefined); // the next run tries again
+  return deleted;
 }
 
 /**
  * queue.clean() that also deletes the attachments of exactly the jobs it removed.
  * clean() returns only ids, so the candidates are read first, oldest first as
  * clean() walks them. A removed job missing from the candidates keeps its files
- * (the object-store expiry rule takes them); a job that was not removed never loses them.
+ * (sweepOutboundObjects takes them); a job that was not removed never loses them.
  */
 export async function cleanJobsWithAttachments(
   queue: {

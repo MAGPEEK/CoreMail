@@ -2125,6 +2125,7 @@ model SmimeKey {
   revokedAt       DateTime?
   revokeReason    String?
   exportedAt      DateTime?
+  inactive        DateTime[]     @default([]) // imported ones: from, until, from … the mailbox was deactivated (smime/keys.ts)
   createdAt       DateTime       @default(now())
 
   @@index([userId])

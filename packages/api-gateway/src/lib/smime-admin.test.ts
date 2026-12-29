@@ -207,7 +207,10 @@ test('maintenance: a deactivated mailbox loses its certificate, keeps its key, a
   const [me, team] = [await addUser(domain, 'me'), await addShared(domain, 'team')];
   await admin.createCa('Org', admin.SYSTEM);
   await jobs.runSmimeMaintenance();
-  const [mine] = await storage.listOwnCertificates(user(me));
+  const [before] = await storage.listOwnCertificates(user(me));
+  await admin.issueNow(await box(user(me)), admin.SYSTEM);
+  const mine = (await storage.listOwnCertificates(user(me))).find((c) => c.status === 'ACTIVE');
+  assert.equal((await storage.getOwnCertificate(before!.id))!.status, 'SUPERSEDED');
   const [shared] = await storage.listOwnCertificates({ kind: 'shared', id: team.id });
   await prisma.user.updateMany({ where: { id: me.id }, data: { active: false } });
   await prisma.sharedMailbox.updateMany({ where: { id: team.id }, data: { active: false } });
@@ -215,18 +218,35 @@ test('maintenance: a deactivated mailbox loses its certificate, keeps its key, a
   await jobs.runSmimeMaintenance();
   redis.keys.delete('smime:maintenance:lock');
   const list = (await org()).crlDer!;
-  for (const cert of [mine!, shared!]) {
+  for (const cert of [before!, mine!, shared!]) { // a renewed one still signs until it ends
     const now = (await prisma.smimeKey.findUnique({ where: { id: cert.id } }))!;
     assert.deepEqual([now.status, now.revokeReason, !!now.keyEnc, listed(list, cert.certDer)], ['REVOKED', 'mailbox-deactivated', true, true]);
   }
   await assert.rejects(admin.importCertificate(await box(user(me)), Buffer.alloc(0), '', admin.SYSTEM), code('MAILBOX_INACTIVE'));
   await jobs.runSmimeMaintenance();
-  assert.equal(await prisma.smimeKey.count(), 2, 'nothing is issued');
-  assert.equal((await actions()).filter((a) => a === 'smime.key.revoke').length, 2);
+  assert.equal(await prisma.smimeKey.count(), 3, 'nothing is issued');
+  assert.equal((await actions()).filter((a) => a === 'smime.key.revoke').length, 3);
   await prisma.user.updateMany({ where: { id: me.id }, data: { active: true } });
   await jobs.runSmimeMaintenance();
   const certs = await storage.listOwnCertificates(user(me));
-  assert.deepEqual(certs.map((c) => c.status).sort(), ['ACTIVE', 'REVOKED']);
+  assert.deepEqual(certs.map((c) => c.status).sort(), ['ACTIVE', 'REVOKED', 'REVOKED']);
+});
+
+test('maintenance: an imported certificate survives the deactivation, is not used meanwhile and works again afterwards', async () => {
+  const domain = await addDomain();
+  const me = await addUser(domain, 'me');
+  const file = storage.writeP12({ ...testCertificate({ privateKey: key, addresses: [me.email] }), chainDer: [] } as unknown as OwnKey, [], 'pw');
+  const { id } = await admin.importCertificate(await box(user(me)), file, 'pw', admin.SYSTEM);
+  await prisma.user.updateMany({ where: { id: me.id }, data: { active: false } });
+  await jobs.runSmimeMaintenance();
+  await jobs.runSmimeMaintenance();
+  const resting = (await prisma.smimeKey.findUnique({ where: { id } }))!;
+  assert.deepEqual([resting.status, resting.inactive.length, await storage.certificateForAddress(me.email)], ['ACTIVE', 1, null]);
+  await prisma.user.updateMany({ where: { id: me.id }, data: { active: true } });
+  await jobs.runSmimeMaintenance();
+  assert.deepEqual((await storage.listOwnCertificates(user(me))).map((c) => [c.id, c.status]), [[id, 'ACTIVE']], 'no new import, none issued beside it');
+  assert.equal((await storage.certificateForAddress(me.email))?.fingerprint, resting.fingerprint);
+  assert.equal((await storage.findOwnCertificate(resting.fingerprint))!.revokedAt, null);
 });
 
 test('maintenance: a request waits while another gateway holds the lock; an unreadable CA key ends it', async () => {

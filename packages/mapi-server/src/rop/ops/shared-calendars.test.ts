@@ -228,6 +228,28 @@ test('12.8 the owner\'s categories: not served to a WRITE grantee, whose own Key
   ok(r, RopId.SaveChangesMessage);
   const main = parseCalendarObject(h.store.events.find((e) => e.icalData.includes(uid))!.icalData)!.main;
   assert.deepEqual([main.summary, main.categories], ['Tagged v2', ['Kunde']]);
+
+  // an event without categories (one from before 12.8.0 has the owner's in its property bag), and a new one
+  const old = h.store.events.find((e) => e.icalData.includes('UID:board@'))!;
+  h.store.bags.set(old.id, { eventUpdatedAt: old.updatedAt, props: Buffer.from(JSON.stringify([[PropType.MultipleString, ['Alt'], { k: 1, g: '2903020000000000c000000000000046', n: 'Keywords' }]])) });
+  const board = await midOf(h, h.shared, 'Board');
+  r = await h.run(rop.openFolder(0, 1, h.shared), rop.openMessage(1, 3, h.shared, board), rop.getPropertiesSpecific(3, [keywords]),
+    rop.setProperties(3, [{ tag: keywords, value: ['Mine'] }, { tag: TAG.Subject, value: 'Board v2' }]), rop.saveChangesMessage(3, 3),
+    rop.createMessage(1, 2, h.shared), rop.setProperties(2, [{ tag: TAG.MessageClass, value: 'IPM.Appointment' }, { tag: TAG.Subject, value: 'New' }, { tag: keywords, value: ['Mine'] }, ...await h.times()]), rop.saveChangesMessage(2, 2));
+  ok(r, RopId.OpenFolder); r.u8(); r.u8();
+  decodeOpenMessage(r);
+  ok(r, RopId.GetPropertiesSpecific);
+  assert.equal(r.u8(), 1, 'nor from the property bag'); r.u8(); r.u32();
+  ok(r, RopId.SetProperties); r.u16();
+  ok(r, RopId.SaveChangesMessage); r.u8(); r.u64();
+  ok(r, RopId.CreateMessage); r.u8();
+  ok(r, RopId.SetProperties); r.u16();
+  ok(r, RopId.SaveChangesMessage);
+  for (const [summary, kept] of [['Board v2', true], ['New', false]] as const) {
+    const e = h.store.events.find((x) => x.icalData.includes(`SUMMARY:${summary}`))!;
+    const bag = String(h.store.bags.get(e.id)?.props ?? '');
+    assert.deepEqual([parseCalendarObject(e.icalData)!.main.categories, bag.includes('Mine'), bag.includes('Alt')], [[], false, kept], summary);
+  }
 });
 
 test('10.12 delegated logons show the delegator\'s calendars (masked) and write them with full access; shared mailboxes have none', async () => {

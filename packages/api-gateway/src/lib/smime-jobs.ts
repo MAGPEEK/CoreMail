@@ -9,7 +9,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { createLogger, getRedisClient } from '@coremail/core';
-import { prisma, retireOwnerlessKeys, SmimeKeyUnreadableError, type SmimeOwner } from '@coremail/storage';
+import { prisma, recordInactivity, retireOwnerlessKeys, SmimeKeyUnreadableError, type SmimeOwner } from '@coremail/storage';
 import { audit } from './audit.js';
 import { crlDue, errorCode, maintainMailbox, rebuildCrlQuietly, revokeAllIssued, revokeInactiveBoxes, smimeSettings, SYSTEM } from './smime-admin.js';
 
@@ -58,6 +58,7 @@ export async function runSmimeMaintenance(): Promise<void> {
   const revoked = await retireOwnerlessKeys();
   if (revoked > 0) audit({ ...SYSTEM, action: 'smime.key.revoke', targetType: 'mailbox', changes: { count: revoked, reason: 'mailbox-deleted' } });
   await revokeInactiveBoxes();
+  await recordInactivity();
   if (!hasCa) {
     await revokeAllIssued(); // the deletion of the CA was interrupted
     await drop();

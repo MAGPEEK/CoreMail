@@ -118,9 +118,10 @@ Consequences that follow and must not be hidden:
   deleted mailboxes. One Redis lock; RSA keys are generated asynchronously, one at a time.
 - **Shared mailboxes** get a certificate like users. Who may read the mailbox gets its mail decrypted;
   who may send as it or on its behalf signs with its key (From is the shared address).
-- A deactivated mailbox: its certificates are revoked (reason `mailbox-deactivated`, CRL at once) and none
-  is issued for it. Old mail stays readable. After reactivation the maintenance issues a new one; a
-  revoked imported certificate does not come back. Creating, deleting, (de)activating a mailbox and
+- A deactivated mailbox: its issued certificates are revoked (reason `mailbox-deactivated`, CRL at once) and none
+  is issued for it. Old mail stays readable. After reactivation the maintenance issues a new one. An
+  imported certificate is kept: signatures that arrive while the mailbox is inactive count as revoked
+  (`SmimeKey.inactive` holds the times), after the reactivation it is used again. Creating, deleting, (de)activating a mailbox and
   changing its aliases start the maintenance; a change by the directory sync waits for the next run.
 
 ### 2.3 Revocation
@@ -372,7 +373,8 @@ New rules:
   own: the content step runs with a key derived from it and fails like any other. This matters twice
   here because the same key signs: a padding oracle would also forge signatures.
 - **Cost limits**: originals above the server's maximum message size are not opened (`too-large`); at
-  most 2 decryptions per user and 4 per process at a time (`busy`, the client retries), 120 per user
+  most 2 decryptions per user and 4 per process at a time, one of them above 10 MB (`busy`, the client retries;
+  building protected mail shares these places, 429 `SMIME_BUSY`), 120 per user
   and minute, together at most 600 MB per user and minute (counted per process, like the cost); requests
   for the same mail by the same reader at the same moment (its inline images) share one decryption; at most 500 recipient entries read; ASN.1 size, node and depth limits set for the maximum
   message size (the library's defaults are too small, see trial); one private-key operation per open.

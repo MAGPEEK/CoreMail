@@ -11,7 +11,7 @@ type Table = (typeof TABLES)[number];
 const DEFAULTS: Partial<Record<Table, Row>> = {
   user: { active: true }, sharedMailbox: { active: true }, emailAlias: { active: true },
   mailbox: { userId: null, sharedBoxId: null },
-  smimeKey: { userId: null, sharedMailboxId: null, status: 'ACTIVE', revokedAt: null, revokeReason: null, exportedAt: null },
+  smimeKey: { userId: null, sharedMailboxId: null, status: 'ACTIVE', revokedAt: null, revokeReason: null, exportedAt: null, inactive: [] },
 };
 
 export function createSmimeFake() {
@@ -30,6 +30,7 @@ export function createSmimeFake() {
   function field(v: unknown, c: unknown): boolean {
     if (!plain(c)) return v === c;
     return Object.entries(c).every(([op, arg]) => {
+      if (op === 'equals') return JSON.stringify(v) === JSON.stringify(arg);
       if (op === 'in') return (arg as unknown[]).includes(v);
       if (op === 'not') return v !== arg;
       if (op === 'lte') return (v as Date) <= (arg as Date);

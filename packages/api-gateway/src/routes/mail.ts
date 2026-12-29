@@ -24,6 +24,7 @@ import { protocolSubject, requireAuth } from '../middleware/auth.js';
 import { announceFolderListChange, renewFolders, CRLF_STREAM_TRANSPORT, canonicalAddress, addressVariants, effectiveWebmailPolicy, MAILBOX_READ_PERMISSIONS } from '@coremail/storage';
 import { sendMessageDetail, sendOpenedRaw, sendSmimePart } from '../lib/message-detail.js';
 import { applySmimePlan, planSmimeSend, SMIME_MODES, type SmimeMode } from '../lib/smime-send.js';
+import { BIG_BYTES, takeSlot } from '../lib/smime-open.js';
 import { checkFolderParent, type FolderLookup } from '../lib/folder-tree.js';
 import { withBodyLimit, checkRecipients, envelopeRecipients, deliveryReceiptDsn, maxRecipients, MAX_SEND_FILES } from '../lib/send-limits.js';
 import { createUserRateLimiter, envInt } from '../lib/user-rate-limit.js';
@@ -1403,11 +1404,17 @@ export async function performSend(userId: string, input: SendRequest): Promise<S
     };
     let finished: Buffer | null = null;
     if (planned.plan.mode !== 'none') {
+      // a small one never waits for mail that is being opened
+      const size = estimatedSendSize(bodyHtml, bodyText, files);
+      const release = size > BIG_BYTES ? await takeSlot(`send:${user.id}`, size) : () => undefined;
+      if (!release) return fail(429, { error: 'Der Server ist gerade ausgelastet. Bitte versuchen Sie es in Kürze erneut.', code: 'SMIME_BUSY', retryAfter: 5 });
       try {
         finished = applySmimePlan(await buildFinishedMime(outgoing, files), planned.plan, sendDate);
       } catch (err) {
         log.error({ code: (err as { code?: unknown }).code ?? (err as Error).name, userId: user.id }, 'S/MIME message not built — not sent');
         return fail(500, { error: 'Die Nachricht konnte nicht signiert oder verschlüsselt werden', code: 'SMIME_FAILED' });
+      } finally {
+        release();
       }
       if (finished.length > limits.maxBytes) {
         return fail(413, { error: 'Die Nachricht überschreitet die Größenbeschränkung des Postfachs', maxBytes: limits.maxBytes });

@@ -92,10 +92,12 @@ Organization Management and a sign-in with a second factor.
   warning. It replaces the issued certificate; its renewal is yours.
 - **Revoke** when a device with an exported key is lost. The server stops using the certificate at once and
   puts it on the revocation list. Old mail stays readable. With automatic issue on, the mailbox gets a new certificate.
-- **A deactivated mailbox** loses its certificate: it is revoked, listed at once (reason `mailbox-deactivated`) and no
-  new one is issued. Old mail stays readable. After the reactivation the mailbox gets a new certificate; an imported one
-  has to be imported again. Changes in the admin panel (create, delete, deactivate, aliases) take effect right away,
-  changes of the directory synchronisation within 15 minutes.
+- **A deactivated mailbox** loses the certificates issued by the server: they are revoked, listed at once (reason
+  `mailbox-deactivated`) and no new one is issued. After the reactivation the mailbox gets a new certificate. An imported
+  certificate only rests: nobody signs with it or encrypts to it, and it works again after the reactivation. Mail that
+  arrives meanwhile with its signature (made with an exported key) is shown as signed with a revoked certificate; mail
+  from before keeps its result. Old mail stays readable. Changes in the admin panel (create, delete, deactivate,
+  aliases) take effect right away, changes of the directory synchronisation within 15 minutes.
 - **Export** of a mailbox key notifies its owner and is in the audit log, like every other step (`smime.*`).
 - **Delete the CA**: every issued certificate ends, the revocation list disappears, old mail stays readable.
 - A certificate of a **shared mailbox** works for everybody who may read it or send as it.
@@ -115,16 +117,21 @@ Keep port 80 reachable from outside when partners check revocation; only people 
 | What | Limit |
 |---|---|
 | Opening encrypted mail | 120 a minute per user; 2 at a time per user, 4 per process; 600 MB per user and minute |
+| Large mail (above 10 MB) | One at a time per process, for opening encrypted mail and for building signed or encrypted mail together. Whatever finds no place for 3 seconds is answered as busy: the webmail tries to open the mail again by itself, sending answers 429 `SMIME_BUSY` and the draft stays |
 | Certificate lookup and encrypted sending | As many different addresses per hour as the hourly send limit has recipients, the mailbox's own limit first; also while the send limit is off. Then 429 `SMIME_LOOKUP_LIMIT` |
 | Mailboxes hidden from the address list | The lookup, and the list of missing addresses when a mail is refused, treat them like an unknown address for everybody who has no right on them. Whoever sends an encrypted mail to the address itself still reaches it |
 
 The counters are per process and start again with a restart.
 
 Mail from an import, a restore or an IMAP upload is judged by the clock of the server, not by the date in the mail:
-its signature is checked when the mail is opened.
+its signature is checked when the mail is opened. So old signed mail from a mailbox backup is judged at the time of the
+restore: when the certificate has expired or was revoked since, the mail is shown as not confirmed, although it was before.
 
 A finished signed or encrypted message over about 96 KB waits in the object store (`outbound-queue/<job>/`) until it is
 sent, not in Redis ([storage.md](storage.md)).
+
+**Before going back to 12.7** let the outbound queue run empty: 12.7 cannot read these messages. This includes scheduled
+mail and failed messages (admin panel → queue): wait for them, send them again or delete them first.
 
 ### Keys, backup and restore
 
@@ -142,7 +149,7 @@ sent, not in Redis ([storage.md](storage.md)).
 Webmail: `/api/v1/smime` (`settings`, `certificate`, `certificate.cer`, `certificate/export`, `recipients`, `contacts`,
 `contacts/inspect`). `POST /api/v1/mail/send` takes `smime: none | sign | encrypt` and answers 409 with
 `SMIME_NO_OWN_CERT`, `SMIME_RECIPIENT_CERT_MISSING` (`missing`: addresses), `SMIME_BCC`, `SMIME_REPLY_PLAIN`
-(repeat with `confirmPlain: true`) or `SMIME_KEYS_UNREADABLE`, and 429 with `SMIME_LOOKUP_LIMIT`. A message detail has the result in `smime`.
+(repeat with `confirmPlain: true`) or `SMIME_KEYS_UNREADABLE`, and 429 with `SMIME_LOOKUP_LIMIT` or `SMIME_BUSY` (`retryAfter`). A message detail has the result in `smime`.
 Administration: `/api/v1/admin/smime`. Fields: [plans/smime-security.md](plans/smime-security.md) section 9.3.
 
 Deprecated since 12.8.0: `POST`, `PUT` and `DELETE /api/v1/smime/certificates` answer 409 `SMIME_MANAGED_BY_SERVER`; the

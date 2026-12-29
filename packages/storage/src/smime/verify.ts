@@ -21,7 +21,8 @@
  *
  * The certificate is judged at the arrival of the message, never at the signing
  * time the signer claims nor at a date given with an import (smime-content.ts
- * importedSmimeMeta). Withdrawal is known for the certificates of this server only.
+ * importedSmimeMeta). Withdrawal is known for the certificates of this server only; one of a
+ * mailbox that was deactivated at the arrival counts as withdrawn.
  *
  * Header fields are never covered: a genuine signed mail can be sent again with another
  * subject, date or reply address. 'trusted' says who signed the content, not more.
@@ -211,7 +212,7 @@ export async function checkSmime(rawMessage: Buffer, opts: SmimeCheckOptions = {
     const certFp = certificateFingerprint(signer.x509.raw);
     let held: Awaited<ReturnType<typeof findOwnCertificate>>;
     try {
-      held = await (opts.ownCertificate ?? findOwnCertificate)(certFp);
+      held = await (opts.ownCertificate ?? findOwnCertificate)(certFp, at);
     } catch (err) {
       log.warn({ err }, 'S/MIME certificates of this server not readable, check postponed');
       return skipped();

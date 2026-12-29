@@ -54,6 +54,7 @@ test('signaturePart: only the second part of an S/MIME multipart/signed is no at
     ['a file named smime.p7s in ordinary mail', multi('mixed; boundary=m', text, sig()), undefined, true],
     ['the second part is text', multi(signedType, multi('mixed; boundary=m', text, sig()), text), undefined, true],
     ['three parts', multi(signedType, text, text, sig()), undefined, true],
+    ['a part after the signature', multi(signedType, text, sig(), text), undefined, true],
     ['no CMS signature', multi(signedType, text, sig(undefined, Buffer.from('MZ program'))), undefined, true],
     ['OpenPGP', multi('signed; protocol="application/pgp-signature"; boundary=s', text, sig()), undefined, true],
     ['no attachment', text, undefined, false],

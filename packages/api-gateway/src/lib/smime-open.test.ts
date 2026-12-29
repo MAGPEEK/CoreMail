@@ -34,7 +34,7 @@ g['__objectStore'] = { driver: 'memory', location: 'memory', get: async (k: stri
 const { createSmimeFake } = await import('@coremail/storage/smime/testing/smime-fake');
 const { testCertificate } = await import('@coremail/storage/smime/testing/smime-cert');
 const s = await import('@coremail/storage');
-const { openForReader } = await import('./smime-open.js');
+const { openForReader, takeSlot } = await import('./smime-open.js');
 
 // ── the malware check ────────────────────────────────────────────────────────
 let answer: { status: number; body: unknown } = { status: 200, body: { action: 'accept' } };
@@ -223,6 +223,19 @@ test('busy: two for each user, four in the process, 120 a minute; the place is g
   assert.deepEqual(await openForReader(msg, 'u1'), { ok: false, reason: 'busy' });
 });
 
+test('of large messages one at a time, whoever opens or sends them; small ones do not wait for it', async () => {
+  let reading = 0;
+  let most = 0;
+  onRead = async () => { most = Math.max(most, ++reading); await new Promise((done) => setTimeout(done, 100)); reading--; };
+  const big = () => store(encrypt(plain(), bob), 'in-bob', { rawSize: 11e6 });
+  assert.ok((await Promise.all(['b1', 'b2', 'b3'].map((u) => openForReader(big(), u)))).every((r) => r?.ok));
+  assert.equal(most, 1);
+  const sending = (await takeSlot('send:b1', 11e6))!;
+  assert.deepEqual(await Promise.all([openForReader(big(), 'b2'), openForReader(store(encrypt(plain(), bob)), 'b3').then((r) => r?.ok)]), [{ ok: false, reason: 'busy' }, true]);
+  sending();
+  await opened(big(), 'b2');
+});
+
 test('inline images asked for together open their mail once; nothing is kept afterwards', async () => {
   let reads = 0;
   onRead = async () => { reads++; };
@@ -278,4 +291,13 @@ test('the certificate is judged at the arrival', async () => {
   const later = await opened(store(encrypt(await signed(), bob), 'in-bob', { createdAt: new Date(Date.now() + 800 * 86_400_000) }));
   assert.equal(later.verdict.reason, 'expired');
   assert.equal(createHash('sha256').update(alice.certDer).digest('hex'), later.verdict.certFp);
+});
+
+test('signed while the mailbox of the certificate was deactivated: not trusted; mail from before stays trusted', async () => {
+  const raw = encrypt(await signed(), bob);
+  const off = new Date(Date.now() - 60_000);
+  await db['user']!.updateMany({ where: { id: 'alice' }, data: { active: false, deactivatedAt: off } });
+  const at = async (createdAt: Date) => { const { verdict } = await opened(store(raw, 'in-bob', { createdAt })); return [verdict.status, verdict.reason]; };
+  assert.deepEqual(await at(new Date()), ['valid-untrusted', 'revoked']);
+  assert.deepEqual(await at(new Date(off.getTime() - 1000)), ['trusted', null]);
 });

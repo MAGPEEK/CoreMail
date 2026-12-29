@@ -120,7 +120,7 @@ export function eventDescriptionHtml(icalText: string, recurrenceId?: Date): str
  * CATEGORIES in any case. Unchanged input when none.
  */
 export function withKnownDescriptionHtml(storedText: string, sentText: string, hidden = false): string {
-  if (!(hidden ? /^(X-ALT-DESC|CATEGORIES)\b/im.test(storedText + sentText) : /^X-ALT-DESC\b/im.test(sentText))) return sentText;
+  if (!hidden && !/^X-ALT-DESC\b/im.test(sentText)) return sentText;
   const stored = parseIcal(storedText);
   const sent = parseIcal(sentText);
   if (!stored || !sent) return sentText;
@@ -136,12 +136,12 @@ export function withKnownDescriptionHtml(storedText: string, sentText: string, h
     // a new override is a copy of the master
     const old = before.get(idOf(ev, sent)) ?? before.get(undefined);
     const html = componentDescriptionHtml(ev);
-    if (!old) continue;
-    const categories = hidden ? getProperties(old, 'CATEGORIES') : [];
+    const categories = hidden && old ? getProperties(old, 'CATEGORIES') : [];
     if (hidden && (categories.length > 0 || getProperty(ev, 'CATEGORIES'))) {
       ev.properties = [...ev.properties.filter((p) => p.name !== 'CATEGORIES'), ...categories];
       changed = true;
     }
+    if (!old) continue;
     const same = sameEventText(textOf(ev), textOf(old));
     if (html === null) {
       const kept = hidden && same ? getProperties(old, 'X-ALT-DESC') : [];

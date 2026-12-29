@@ -237,6 +237,9 @@ Rules:
   `Received` header → the `Date` header → the restore time. A date before 1970 or more than one
   day in the future is skipped. (Before 9.5 every restored message got the restore time.) A second
   restore still adds nothing — duplicates are found by content, not by date.
+- **Signed mail (12.8):** the signature of a restored message is judged at the time of the restore, not at its
+  received time. When the certificate has expired or was revoked since, the mail is shown as not confirmed
+  ([smime.md](smime.md#server-limits)).
 - **Retention after a restore (9.5):** retention policies count a message's age from its received
   time, which for a restored message may lie beyond the retention period. So that the Managed Folder
   Assistant does not delete or archive restored mail on its next run, the restore marks each

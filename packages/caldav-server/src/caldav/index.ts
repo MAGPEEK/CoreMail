@@ -3,6 +3,7 @@ import {
   prisma, announceCalendarChange, announceUserEvent, davCalendarCollection, davTombstoneMax, davTombstonesSince, eventHiddenFromGrantees,
   insertCalendarEvent, removeCalendarEvent, saveCalendarEvent, canAccessCalendar, listAccessibleCalendars,
 } from '@coremail/storage';
+import { setCategories } from '@coremail/storage/calendar';
 import { createLogger } from '@coremail/core';
 import {
   escapeText,
@@ -767,10 +768,13 @@ caldavRouter.put('/calendars/:userId/:calendarId/:eventId', asyncHandler(async (
   // 10.24.8: an update writes only the version the checks above (If-Match, calendar, masking)
   // were made on — a concurrent change or move in between answers 412 instead of being overwritten
   // 12.7.1: most clients send a formatted text back unchanged beside the description they changed; a grantee never got it
-  const object = existing ? withKnownDescriptionHtml(existing.icalData, icalData, access.permission !== 'OWNER') : icalData;
+  // 12.8.0: categories are the owner's; those of a grantee are left out (REST: 403)
+  const foreign = access.permission !== 'OWNER';
+  const object = existing ? withKnownDescriptionHtml(existing.icalData, icalData, foreign)
+    : foreign && [ev, ...check.parsed.overrides].some((e) => e.categories.length > 0) ? setCategories(icalData, []) : icalData;
   const saved = existing
     ? await saveCalendarEvent({ event: existing, icalData: object, uid, ifUpdatedAt: existing.updatedAt })
-    : await insertCalendarEvent({ id, calendarId, uid, icalData });
+    : await insertCalendarEvent({ id, calendarId, uid, icalData: object });
   if (!saved.ok) {
     // Concurrent PUT with the same UID (or resource name) — answer the precondition, not 500
     if (saved.reason === 'uid-clash') sendUidConflict(res, href);

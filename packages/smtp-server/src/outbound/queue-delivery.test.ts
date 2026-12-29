@@ -16,7 +16,7 @@ process.env['LOG_LEVEL'] = 'error';
   user: { findMany: async () => [] },
 };
 
-const { deliverOutboundJob, handleFailedJob, rawOfJob } = await import('./queue.js');
+const { deliverOutboundJob, handleCompletedJob, handleFailedJob, rawOfJob } = await import('./queue.js');
 const { UnrecoverableError } = await import('bullmq');
 type Deps = Parameters<typeof deliverOutboundJob>[2];
 type Job = Parameters<typeof deliverOutboundJob>[0];
@@ -127,6 +127,9 @@ test('final failure keeps the queued attachments (the admin Retry of a dead lett
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(r.final, true);
     assert.deepEqual(deleted, []);
+    // delivered: the stored message goes as well
+    await handleCompletedJob({ id: '1', data: { ...j.data, rawKey: 'outbound-queue/j1/message-1' } });
+    assert.deepEqual(deleted, ['outbound-queue/j1/message-1', 'outbound-queue/j1/0']);
   } finally {
     globalThis.__objectStore = undefined;
   }

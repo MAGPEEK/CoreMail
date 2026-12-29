@@ -126,10 +126,14 @@ test('an opaque signed mail is signed, not encrypted, and checked — also in a 
 
 test('a certificate of this server confirms the sender; when they cannot be read the check is made up for later', async () => {
   const raw = signedMail(signCms(PART, cert, keys.privateKey));
+  let active = true;
   own = (fingerprint) => (fingerprint === new X509Certificate(forge.pki.certificateToPem(cert)).fingerprint256.replaceAll(':', '').toLowerCase()
-    ? { addresses: ['ceo@victim.example'], revokedAt: null, user: { displayName: 'Carla Example' }, shared: null } : null);
+    ? { addresses: ['ceo@victim.example'], revokedAt: null, notAfter: new Date(Date.now() + 86_400_000), inactive: [], user: { displayName: 'Carla Example', active, deactivatedAt: null }, shared: null } : null);
   const { meta } = await deliver(raw, 'bob@corp.test');
   assert.deepEqual([meta!['status'], meta!['signerName']], ['trusted', 'Carla Example']);
+  active = false;
+  const meanwhile = (await deliver(raw, 'bob@corp.test')).meta!;
+  assert.deepEqual([meanwhile['status'], meanwhile['reason']], ['valid-untrusted', 'revoked'], 'signed with an exported key while the mailbox is deactivated');
   own = () => { throw new Error('no database'); };
   const later = (await deliver(raw, 'bob@corp.test')).meta!;
   assert.deepEqual([later['signed'], later['status'], later['reason'], typeof later['skippedAt']], [true, null, null, 'string']);

@@ -944,10 +944,7 @@ export function startOutboundWorker(): Worker<OutboundJob> {
   );
 
   // ── MinIO cleanup after completion ────────────────────────────────────────
-  worker.on('completed', (job) => {
-    log.info({ jobId: job.id }, 'Delivery completed');
-    void deleteOutboundAttachments(job.data);
-  });
+  worker.on('completed', (job) => { void handleCompletedJob(job); });
 
   worker.on('failed', (job, err) => {
     if (!job?.data) {
@@ -962,6 +959,12 @@ export function startOutboundWorker(): Worker<OutboundJob> {
   worker.on('closed', stopMaintenance);
 
   return worker;
+}
+
+/** BullMQ `completed` event: the stored message and attachments of a delivered job go. */
+export async function handleCompletedJob(job: Pick<OutboundJobLike, 'id' | 'data'>): Promise<void> {
+  log.info({ jobId: job.id }, 'Delivery completed');
+  await deleteOutboundAttachments(job.data);
 }
 
 /**
@@ -996,7 +999,7 @@ export function handleFailedJob(
       })().catch((e: unknown) => log.warn({ err: e, jobId }, 'scheduledStatus=FAILED update failed'));
     }
     // The stored message and attachments stay: the admin "Retry" of a dead letter needs them. Deleted when the
-    // dead letter is removed (admin delete/flush, dead-letter cleaner), else the expiry rule.
+    // dead letter is removed (admin delete/flush, dead-letter cleaner), else by the sweep (dead-letter.ts).
     // QueueSettings.notifyOnDeadLetter → notice to the admins (throttled)
     void deadLetter({
       jobId:    String(job.id ?? ''),

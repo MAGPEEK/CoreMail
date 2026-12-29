@@ -803,4 +803,12 @@ test('12.7.1: a grantee does not get the formatted text; changing something else
   assert.equal((await put(seen.replace('SUMMARY:S', 'SUMMARY:S\r\nCATEGORIES:Fremd'))).status, 204);
   assert.match(await owner(), /CATEGORIES:Kunde,Reise/);
   assert.doesNotMatch(await owner(), /Fremd/);
+
+  // 12.8.0: nor in an event the grantee creates
+  const create = async (path: string, user: string, text: string) => {
+    const r = await dav('PUT', path, { user, body: text, type: 'text/calendar' });
+    return [r.status, r.etag !== null, /CATEGORIES/.test((await dav('GET', path.replace(CAROL, CALW))).text)];
+  };
+  assert.deepEqual(await create(`${CAROL}/ev-cat1.ics`, 'carol', body.replace('uid-html2', 'uid-cat1')), [201, false, false]);
+  assert.deepEqual(await create(`${CAROL}/ev-cat2.ics`, 'carol', body.replace('uid-html2', 'uid-cat2').replace(/CATEGORIES.*\r\n/, '')), [201, true, false]);
 });

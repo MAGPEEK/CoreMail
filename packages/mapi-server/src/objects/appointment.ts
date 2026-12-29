@@ -260,8 +260,7 @@ export function appointmentOf(logon: LogonState, folderCounter: bigint, counter:
   bag.set(Tag.NativeBody, NATIVE_BODY_PLAIN);
   bag.set(Tag.Sensitivity, SENSITIVITY[main.classification]);
   set(Named.Location, main.location);
-  // 12.8.0: private to the calendar's owner
-  if (!record.owner && logon.mailbox.kind === 'own' && main.categories.length > 0) set(Named.Keywords, main.categories);
+  if (ownsCategories(logon, record.owner) && main.categories.length > 0) set(Named.Keywords, main.categories);
 
   // Meeting
   const recipients = recipientsOf(main);
@@ -343,8 +342,22 @@ export function appointmentOf(logon: LogonState, folderCounter: bigint, counter:
   const attachments = kept.filter((o) => o.status !== 'CANCELLED')
     .sort((a, b) => a.start.getTime() - b.start.getTime())
     .map((o, num) => exceptionAttachment(logon, num, main, o, zone, recipients, meeting));
-  if (overlay && record.mapiProps) overlayBag(logon, bag, record.mapiProps, zone, startYear);
+  if (overlay && record.mapiProps) {
+    overlayBag(logon, bag, record.mapiProps, zone, startYear);
+    if (!ownsCategories(logon, record.owner)) takeKeywords(logon, bag); // one from before 12.8.0
+  }
   return { props: bag, recipients, attachments };
+}
+
+/** 12.8.0: categories are private to the calendar's owner; nobody else gets or sets them (`sharedBy`: whose calendar it is, if not the logon's). */
+export const ownsCategories = (logon: LogonState, sharedBy: object | null | undefined): boolean => !sharedBy && logon.mailbox.kind === 'own';
+
+/** Removes the Keywords from the bag; returns them. */
+export function takeKeywords(logon: LogonState, bag: PropertyBag): PropertyBag {
+  const t = namedTag(logon.named, Named.Keywords);
+  const found: PropertyBag = new Map([...bag].filter(([k]) => t !== null && propIdOf(k) === propIdOf(t)));
+  for (const k of found.keys()) bag.delete(k);
+  return found;
 }
 
 /**

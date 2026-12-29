@@ -278,11 +278,14 @@ async function revokeStale(box: SmimeBox, ids: readonly string[], certs: readonl
   if (list) await rebuildCrlQuietly();
 }
 
-/** Deactivated mailboxes: nobody signs in their name any more. The keys stay, old mail is readable; the maintenance issues a new certificate after the reactivation. */
+/**
+ * Deactivated mailboxes: nobody signs in their name any more. The keys stay, old mail is readable; the maintenance issues a
+ * new certificate after the reactivation. Imported ones only rest (storage recordInactivity): a revoked one cannot be imported again.
+ */
 export async function revokeInactiveBoxes(): Promise<void> {
   const box = { select: { id: true, email: true } };
   const rows = await prisma.smimeKey.findMany({
-    where: { status: { not: 'REVOKED' }, notAfter: { gte: new Date() }, OR: [{ user: { active: false } }, { shared: { active: false } }] },
+    where: { source: 'ISSUED', status: { not: 'REVOKED' }, notAfter: { gte: new Date() }, OR: [{ user: { active: false } }, { shared: { active: false } }] },
     select: { id: true, fingerprint: true, addresses: true, user: box, shared: box },
   });
   const reason = 'mailbox-deactivated';
