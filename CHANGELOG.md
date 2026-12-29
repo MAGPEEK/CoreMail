@@ -13,6 +13,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [12.8.1] — 2026-12-29 — Larger icons in the webmail settings
+
+### Fixed
+
+- Webmail: the icons of the settings navigation have the same size as the folder icons.
+
+---
+
 ## [12.8.0] — 2026-12-29 — S/MIME, calendar event menu, contacts as vCard
 
 ### Added

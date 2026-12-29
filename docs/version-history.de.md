@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v12.8.1** — Webmail: größere Symbole im Menü der Einstellungen ([Release Notes](releases/v12.8.1.md)).
 - **v12.8.0** — Signierte und verschlüsselte Mails (S/MIME) mit Zertifikaten aus dem Backend, Rechtsklick-Menü für Kalendertermine, Kontakte als vCard ([Release Notes](releases/v12.8.0.md)).
 - **v12.7.2** — Webmail: Der Text eines Entwurfs bleibt erhalten, wenn das Fenster verkleinert oder ein Tablet gedreht wird ([Release Notes](releases/v12.7.2.md)).
 - **v12.7.1** — Kalender: vom Organisator abgesagte Termine verschwinden, Absagen erreichen den Organisator, formatierte Einladungstexte, neues Ereignis per Doppelklick ([Release Notes](releases/v12.7.1.md)).
