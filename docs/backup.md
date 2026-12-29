@@ -11,7 +11,8 @@ Nothing in the first layer copies the `.env` secrets. Keep `BACKUP_ENCRYPTION_KE
 `JWT_SECRET`, `PEPPER`, `MFA_ENCRYPTION_KEY`, the database password) **off the server** — without
 `BACKUP_ENCRYPTION_KEY` the encrypted backups cannot be read, and without `MFA_ENCRYPTION_KEY` (or
 `JWT_SECRET` + `PEPPER` when it is not set) a restored database has unreadable 2FA secrets and
-certificate private keys ([certificates.md](certificates.md#private-keys-at-rest)).
+certificate private keys ([certificates.md](certificates.md#private-keys-at-rest)), and encrypted S/MIME mail cannot be opened any
+more ([smime.md](smime.md#keys-backup-and-restore)). A mailbox backup has encrypted mail as received and no key for it.
 
 ## 1. Automation (schedules)
 

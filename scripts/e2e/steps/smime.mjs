@@ -1,11 +1,13 @@
-// Step: smime (12.8.0, stage 1) — signature status and "encrypted" of received mail, API level.
-// Rows 1–11 of docs/plans/smime-security.md section 8 "End to end"; expectations follow section 7.3.
+// Step: smime (12.8.0) — signature status and "encrypted" of received mail, API level, while the server
+// has no mail CA. The certificates of the server, signing, encrypting and opening are the step
+// smime-keys, which uses the helpers exported here.
 // openssl inside the app container makes the test CA, the certificates, signatures and encrypted
 // content; the messages are put together here, so that the broken ones are broken on purpose.
 //  - Mail arrives on port 25 with a local From. For the step the runner's (private) address is on
 //    the spoofing allow list and greylisting is off; both settings are restored at the end.
-//  - CA_IS_ANCHOR: the product trusts no certification authority for mail yet (the list in
-//    packages/storage/src/smime/trust-anchors.ts is empty, there is no organisation CA).
+//  - The test CA is nobody's: what it issues is at best `untrusted-issuer` (trusted is a certificate
+//    this server holds, see smime-keys). That reason comes before `address-mismatch`, so row 5 is
+//    told apart by `fromMatches: false`.
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
@@ -14,31 +16,25 @@ import {
 } from '../lib.mjs';
 import { imapLogin } from './imap.mjs';
 
-/**
- * SWITCH: set to true once the step can register its test CA as organisation CA for E2E_DOMAIN
- * (and does so in the first check). Then rows 1, 5, 10 and the delivery checks expect the results of
- * the plan. Until then a correct signature of the CA is `untrusted-issuer`: that reason comes before
- * `address-mismatch` (7.3 no. 6), so row 5 is told apart by `fromMatches: false`.
- */
-const CA_IS_ANCHOR = false;
-const issuedByCa = (planned) => (CA_IS_ANCHOR ? planned : { status: 'valid-untrusted', reason: 'untrusted-issuer', signerName: null });
+const UNTRUSTED = { status: 'valid-untrusted', reason: 'untrusted-issuer', signerName: null };
 
 const PG = process.env.E2E_PG_CONTAINER ?? 'coremail-e2e-postgres';
-const DIR = '/tmp/e2e-smime';
+export const DIR = '/tmp/e2e-smime';
 const PRIVATE_NETS = ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'];
 const ENVELOPE = 'sender@external-e2e.test';
-const FIELDS = ['checkedAt', 'encrypted', 'fromMatches', 'reason', 'signed', 'signerEmail', 'signerName', 'status'];
-const NO_RESULT = { status: null, reason: null, signerEmail: null, signerName: null, fromMatches: null, checkedAt: null };
+const FIELDS = ['attachmentsBlocked', 'cert', 'checkedAt', 'decryptError', 'decrypted', 'encrypted', 'fromMatches', 'reason', 'signed', 'signerEmail', 'signerName', 'status'];
+const NO_RESULT = { decrypted: false, decryptError: 'no-key', cert: null, attachmentsBlocked: false, status: null, reason: null, signerEmail: null, signerName: null, fromMatches: null, checkedAt: null };
 
-const psql = (sql) => execFileSync('docker', ['exec', PG, 'psql', '-U', process.env.E2E_PG_USER ?? 'coremail', '-d', process.env.E2E_PG_DB ?? 'coremail',
+export const psql = (sql) => execFileSync('docker', ['exec', PG, 'psql', '-U', process.env.E2E_PG_USER ?? 'coremail', '-d', process.env.E2E_PG_DB ?? 'coremail',
   '-v', 'ON_ERROR_STOP=1', '-tAq', '-c', sql], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 /** sh script in DIR of the app container, `input` on stdin → stdout as bytes. */
-const inDir = (script, input = '') => execFileSync('docker', ['exec', '-i', CONTAINER, 'sh', '-c', `set -e; cd ${DIR}; ${script}`],
-  { input: Buffer.from(input, 'latin1'), stdio: ['pipe', 'pipe', 'pipe'] });
+export const inDir = (script, input = '') => execFileSync('docker', ['exec', '-i', CONTAINER, 'sh', '-c', `set -e; cd ${DIR}; ${script}`],
+  { input: Buffer.from(input, 'latin1'), stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 1 << 28 });
 
+/** An empty DIR for keys. */
+export const NEW_DIR = `set -e; umask 077; rm -rf ${DIR}; mkdir ${DIR}; cd ${DIR}`;
 /** `leaf <file> <CN> <address> <issuer file | self> [validity]`, `ca <file> <CN> <issuer | self> [extension]`. */
-const CERT_SCRIPT = `
-set -e; umask 077; rm -rf ${DIR}; mkdir ${DIR}; cd ${DIR}
+export const CERT_SCRIPT = `
 issue() { # file, CN, issuer, x509 options
   f=$1; cn=$2; by=$3; shift 3
   openssl req -new -newkey rsa:2048 -nodes -keyout $f.key -out $f.csr -subj "/CN=$cn" 2>/dev/null
@@ -53,9 +49,9 @@ leaf() {
 ca() { printf 'basicConstraints=critical,CA:TRUE\\nkeyUsage=critical,keyCertSign,cRLSign\\n%s\\n' "$4" > $1.ext; issue $1 "$2" $3 -days 30; }
 `;
 
-const wrap = (der) => der.toString('base64').replace(/.{1,76}/g, '$&\r\n').trimEnd();
+export const wrap = (der) => der.toString('base64').replace(/.{1,76}/g, '$&\r\n').trimEnd();
 /** Detached CMS signature (DER) over exactly `part`. */
-const sign = (part, who, extra = '') => inDir(`openssl cms -sign -binary -signer ${who}.pem -inkey ${who}.key ${extra} -outform DER`, part);
+export const sign = (part, who, extra = '') => inDir(`openssl cms -sign -binary -signer ${who}.pem -inkey ${who}.key ${extra} -outform DER`, part);
 /**
  * `openssl cms -verify` of a whole message against the test CA → the signed content, or null when it fails.
  * openssl repairs line ends before it checks, so the content must also be in the message octet by octet.
@@ -67,39 +63,56 @@ function opensslVerify(raw) {
   } catch { return null; }
 }
 
-const headers = ({ from, to, subject }) => [
+export const headers = ({ from, to, subject }) => [
   ...from.map((f) => `From: ${f}`), `To: ${to}`, `Subject: ${subject}`, `Date: ${new Date().toUTCString().replace('GMT', '+0000')}`,
   `Message-ID: <${randomBytes(8).toString('hex')}@e2e-client.test>`, 'MIME-Version: 1.0',
 ];
-const textPart = (text) => `Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n${text}`;
-const signaturePart = (sig) => ['Content-Type: application/pkcs7-signature; name="smime.p7s"', 'Content-Transfer-Encoding: base64',
+export const textPart = (text) => `Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n${text}`;
+export const signaturePart = (sig) => ['Content-Type: application/pkcs7-signature; name="smime.p7s"', 'Content-Transfer-Encoding: base64',
   'Content-Disposition: attachment; filename="smime.p7s"', '', wrap(sig)];
 /** multipart/signed; `params` = boundary parameter(s), `body` = lines between header and end (default: the signed pair in B1). */
-const signedMail = (h, part, sig, { params = 'boundary="B1"', after = [], body } = {}) => [
+export const signedMail = (h, part, sig, { params = 'boundary="B1"', after = [], body } = {}) => [
   ...headers(h), `Content-Type: multipart/signed; protocol="application/pkcs7-signature"; micalg=sha-256; ${params}`, '',
   ...(body ?? ['--B1', part, '--B1', ...signaturePart(sig), ...after, '--B1--']), '',
 ].join('\r\n');
 
 /** Every message with `word` in the subject that the search under `base` finds. */
-const search = async (token, q, base = '/api/v1/mail') => {
+export const search = async (token, q, base = '/api/v1/mail') => {
   const r = await http('GET', `${base}/search?q=${encodeURIComponent(q)}`, { token });
   assert(r.status === 200, `search ${r.status} ${r.text.slice(0, 200)}`);
   return r.json.messages;
 };
 /** Detail of the message with `word` in its subject (waits for the delivery). */
-async function detail(token, word, base = '/api/v1/mail') {
+export async function detail(token, word, base = '/api/v1/mail') {
   const [m] = await waitFor(async () => { const l = await search(token, word, base); return l.length ? l : null; }, { timeout: 30_000, what: `mail ${word} in ${base}` });
   const r = await http('GET', `${base}/messages/${m.id}?markRead=false`, { token });
   assert(r.status === 200, `detail ${r.status} ${r.text.slice(0, 200)}`);
   assert('smime' in r.json && !('smimeMeta' in r.json), `detail has smime=${'smime' in r.json}, smimeMeta=${'smimeMeta' in r.json}`);
   return r.json;
 }
-function expectSmime(got, want) {
+export function expectSmime(got, want) {
   assert(got !== null, 'smime is null');
   assert(JSON.stringify(Object.keys(got).sort()) === JSON.stringify(FIELDS), `fields ${Object.keys(got).sort()}`);
   for (const [k, v] of Object.entries(want)) assert(got[k] === v, `${k} ${JSON.stringify(got[k])}, expected ${JSON.stringify(v)} — ${JSON.stringify(got)}`);
   if (got.status) assert(Math.abs(Date.now() - Date.parse(got.checkedAt)) < 10 * 60_000, `checkedAt ${got.checkedAt} is not the arrival`);
   return `${got.status}/${got.reason}, signer ${got.signerEmail}, fromMatches ${got.fromMatches}`;
+}
+
+/** This runner may send with a local From on port 25, greylisting is off. Returns what restores both settings. */
+export async function openGate(admin) {
+  const SMTP = '/api/v1/admin/smtp-config/settings', SPOOF = '/api/v1/admin/security/spoofing';
+  const put = async (token, greylistingEnabled, localSpoofAllow) => {
+    const p1 = await http('PUT', SMTP, { token, body: { greylistingEnabled } });
+    const p2 = await http('PUT', SPOOF, { token, body: { localSpoofAllow } });
+    assert(p1.status === 200 && p2.status === 200, `PUT ${p1.status} / ${p2.status}`);
+  };
+  const smtp = await http('GET', SMTP, { token: admin });
+  const spoof = await http('GET', SPOOF, { token: admin });
+  const { greylistingEnabled } = smtp.json ?? {}, { localSpoofAllow } = spoof.json ?? {};
+  assert(typeof greylistingEnabled === 'boolean' && Array.isArray(localSpoofAllow), `settings ${smtp.status} / ${spoof.status}`);
+  await put(admin, false, PRIVATE_NETS);
+  await sleep(2000); // settings reload via Redis
+  return (token = admin) => put(token, greylistingEnabled, localSpoofAllow);
 }
 
 export async function run(state) {
@@ -109,7 +122,6 @@ export async function run(state) {
   const tokA = await session(state, 'a', A, c.userA);
   const tokB = await session(state, 'b', B, c.userB);
   const passA = await mailPassword(state, 'a', A, c.userA);
-  const SMTP = '/api/v1/admin/smtp-config/settings', SPOOF = '/api/v1/admin/security/spoofing';
   const runId = randomBytes(4).toString('hex');
   const word = (row) => `esm${runId}${row}`;
   const fromB = [`Bob E2E <${B}>`];
@@ -152,9 +164,10 @@ export async function run(state) {
     return m;
   };
 
-  let before = null;
+  let closeGate = null;
   if (!await check('smime: test CA + certificates; runner allowed to send with a local From, greylisting off', async () => {
-    dockerExec(['sh', '-c', `${CERT_SCRIPT}
+    dockerExec(['sh', '-c', `${NEW_DIR}
+${CERT_SCRIPT}
       ca ca "CoreMail e2e mail CA" self ""
       ca other "CoreMail e2e limited CA" ca "nameConstraints=critical,permitted;email:other-domain.test"
       leaf a "Alice E2E" ${A} ca
@@ -162,23 +175,9 @@ export async function run(state) {
       leaf expired "Bob E2E" ${B} ca -not_before 20250101000000Z -not_after 20250201000000Z
       leaf limited "Bob E2E" ${B} other
       leaf self "Mallory Foreign" ${B} self`]);
-    const smtp = await http('GET', SMTP, { token: admin });
-    const spoof = await http('GET', SPOOF, { token: admin });
-    assert(smtp.status === 200 && spoof.status === 200, `settings ${smtp.status} / ${spoof.status}`);
-    before = { greylistingEnabled: smtp.json.greylistingEnabled, localSpoofAllow: spoof.json.localSpoofAllow };
-    assert(typeof before.greylistingEnabled === 'boolean' && Array.isArray(before.localSpoofAllow), JSON.stringify(before));
-    const p1 = await http('PUT', SMTP, { token: admin, body: { greylistingEnabled: false } });
-    const p2 = await http('PUT', SPOOF, { token: admin, body: { localSpoofAllow: PRIVATE_NETS } });
-    assert(p1.status === 200 && p2.status === 200, `PUT ${p1.status} / ${p2.status}`);
-    await sleep(2000); // settings reload via Redis
-    return `CA_IS_ANCHOR=${CA_IS_ANCHOR}`;
-  })) { if (before) await restore(); return; }
-
-  async function restore() {
-    await http('PUT', SMTP, { token: admin, body: { greylistingEnabled: before.greylistingEnabled } });
-    await http('PUT', SPOOF, { token: admin, body: { localSpoofAllow: before.localSpoofAllow } });
-    dockerExec(['rm', '-rf', DIR]);
-  }
+    closeGate = await openGate(admin);
+    return 'ready';
+  })) { await closeGate?.(); return; }
 
   try {
     const sigB = sign(PART, 'b');
@@ -187,7 +186,7 @@ export async function run(state) {
     await check('smime 1: detached signature by B, From B → signed, signer B, From matches; IMAP octets as sent', async () => {
       const raw = signedMail(h('r01'), PART, sigB);
       const m = await receive('r01', raw);
-      const note = expectSmime(m.smime, { ...byB, fromMatches: true, ...issuedByCa({ status: 'trusted', reason: null, signerName: 'Bob E2E' }) });
+      const note = expectSmime(m.smime, { ...byB, fromMatches: true, ...UNTRUSTED });
       assert(m.bodyText.trim() === PART.split('\r\n\r\n')[1], `text ${JSON.stringify(m.bodyText)}`);
       const got = await imapRaw(word('r01'));
       const added = asSent(got, raw);
@@ -214,7 +213,7 @@ export async function run(state) {
       return expectSmime(m.smime, { ...byB, status: 'valid-untrusted', reason: 'expired', signerName: null });
     });
 
-    const mismatch = { ...byB, fromMatches: false, ...issuedByCa({ status: 'valid-untrusted', reason: 'address-mismatch', signerName: null }) };
+    const mismatch = { ...byB, fromMatches: false, ...UNTRUSTED };
     await check('smime 5a: From "<b@…>" <a@…> signed by B → signer B is not the sender', async () => {
       const m = await receive('r05a', signedMail(h('r05a', [`"<${B}>" <${A}>`]), PART, sigB));
       assert(m.fromAddr === A, `sender shown ${m.fromAddr}`);
@@ -308,29 +307,30 @@ export async function run(state) {
     });
 
     const settings = (body) => http('PUT', '/api/v1/smime/settings', { token: tokA, body });
-    const refused = async () => {
-      for (const key of ['autoSign', 'autoEncrypt', 'decryptIncoming']) {
+    const retired = async () => {
+      for (const key of ['autoSign', 'decryptIncoming']) {
         const r = await settings({ [key]: true });
-        assert(r.status === 409 && r.json?.code === 'SMIME_SERVER_SIDE_UNAVAILABLE', `${key}: ${r.status} ${r.text.slice(0, 200)}`);
+        assert(r.status === 400, `${key}: ${r.status} ${r.text.slice(0, 200)}`);
       }
     };
-    await check('smime 11: PUT /smime/settings with autoSign (autoEncrypt, decryptIncoming) true → 409', async () => { await refused(); return '409 for all three'; });
+    await check('smime 11: the switches of before 12.8 (autoSign, decryptIncoming) are refused → 400', async () => { await retired(); return '400 for both'; });
 
-    await check('smime: old settings row with everything on → cannot be switched on again, mail is sent unsigned', async () => {
+    await check('smime: old settings row with everything on, no certificate → read as the default, mail is sent without S/MIME', async () => {
       const sent = word('old');
       psql(`INSERT INTO smime_settings (id, "userId", "autoSign", "autoEncrypt", "decryptIncoming", "updatedAt") VALUES ('e2e-smime-old', '${state.users.a.id}', true, true, true, now())
         ON CONFLICT ("userId") DO UPDATE SET "autoSign" = true, "autoEncrypt" = true, "decryptIncoming" = true`);
       try {
-        await refused();
+        await retired();
+        const g = await http('GET', '/api/v1/smime/settings', { token: tokA });
+        assert(g.status === 200 && g.json.sign === 'default' && g.json.autoEncrypt === true && !('autoSign' in g.json), `${g.status} ${g.text.slice(0, 200)}`);
         const to = 'partner@external-e2e.test';
         const r = await http('POST', '/api/v1/mail/send', { token: tokA, body: { to: [to], subject: `E2E ${sent}`, bodyText: 'plain text' } });
-        assert(r.status === 200, `send ${r.status} ${r.text.slice(0, 200)}`);
+        assert(r.status === 200 && r.json.smime === 'none', `send ${r.status} ${r.text.slice(0, 200)}`);
         const m = await sinkMail(to, sent);
         assert(!/pkcs7|multipart\/signed/i.test(m.raw) && m.raw.includes('plain text'), 'the sent mail has S/MIME parts');
-        const off = await settings({ autoSign: false, autoEncrypt: false, decryptIncoming: false });
-        assert(off.status === 200 && off.json.autoSign === false, `switch off ${off.status} ${off.text.slice(0, 200)}`);
-        await refused();
-        return '409 before and after switching off; sent without S/MIME';
+        const off = await settings({ autoEncrypt: false });
+        assert(off.status === 200 && off.json.autoEncrypt === false, `switch off ${off.status} ${off.text.slice(0, 200)}`);
+        return 'sign: default, autoEncrypt kept and can be switched off; sent without S/MIME';
       } finally { psql(`DELETE FROM smime_settings WHERE "userId" = '${state.users.a.id}'`); }
     });
 
@@ -371,7 +371,7 @@ export async function run(state) {
         assert(plain.subject.startsWith('[E2E-EXT] ') && `${plain.bodyText}${plain.bodyHtml}`.includes(text), `control: the rule did not apply: ${JSON.stringify([plain.subject, plain.bodyText])}`);
         const m = await detail(tokA, `${word('dis')}signed`);
         assert(m.subject.startsWith('[E2E-EXT] '), `the rule did not apply to the signed mail: ${m.subject}`);
-        const note = expectSmime(m.smime, { ...byB, fromMatches: true, ...issuedByCa({ status: 'trusted', reason: null, signerName: 'Bob E2E' }) });
+        const note = expectSmime(m.smime, { ...byB, fromMatches: true, ...UNTRUSTED });
         const got = await imapRaw(`${word('dis')}signed`);
         assert(!got.includes(text) && opensslVerify(got) === PART, 'openssl does not verify the signed mail after the rule');
         return `${note}; subject changed, openssl verifies`;
@@ -388,18 +388,22 @@ export async function run(state) {
       assert(psql(`SELECT "smimeMeta" IS NULL FROM messages WHERE id = '${m.id}'`) === 't', 'a verdict is stored');
       return `octets as sent after ${asSent(await imapRaw(word('plain')), raw)}`;
     });
-  } finally { mx?.close(); await restore(); }
+  } finally {
+    mx?.close();
+    await closeGate(await session(state, 'admin', state.adminEmail, c.admin));
+    dockerExec(['rm', '-rf', DIR]);
+  }
 }
 
 /** The message with `subjectWord` the sink received for `to`. */
-function sinkMail(to, subjectWord) {
+export function sinkMail(to, subjectWord) {
   return waitFor(async () => (await http('GET', '/messages', { base: `http://${HOST}:${PORTS.sink}` })).json?.find((m) => m.to.includes(to) && m.raw.includes(subjectWord)),
     { timeout: 60_000, what: `mail to ${to} at the sink` });
 }
 
 /** Collects the `mail:new` events (Redis), from which the api-gateway makes the notifications. */
 async function mailEvents() {
-  const p = spawn('docker', ['exec', 'coremail-e2e-redis', 'sh', '-c',
+  const p = spawn('docker', ['exec', process.env.E2E_REDIS_CONTAINER ?? 'coremail-e2e-redis', 'sh', '-c',
     'exec timeout 60 redis-cli --no-auth-warning -a "$REDIS_PASSWORD" SUBSCRIBE mail:new'], { stdio: ['ignore', 'pipe', 'inherit'] });
   const list = []; let buf = ''; let ready = false;
   p.stdout.setEncoding('utf8');

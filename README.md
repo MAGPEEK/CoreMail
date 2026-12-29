@@ -55,6 +55,7 @@ It is not built for large providers with thousands of mailboxes on one host.
 - **Webmail:** mail, calendar with recurring events, contacts and contact groups, tasks with follow-up flags, notes, shared mailboxes, folder permissions, rules, out-of-office, search.
 - **Mail security:** SPF, DKIM (signing and checking), DMARC, ARC, DNSBL, greylisting, attachment filter, quarantine; rspamd spam scoring and ClamAV virus scanning as optional containers.
 - **Sign-in:** two-factor authentication (TOTP, WebAuthn, backup codes), app passwords for mail apps, SSO via OIDC, LDAP / Active Directory, brute-force lockout.
+- **S/MIME:** the webmail signs, encrypts and opens mail; every mailbox gets a certificate from a CA of your own organisation ([docs/smime.md](docs/smime.md)).
 - **Certificates:** Let's Encrypt built in, with automatic renewal and a built-in HTTPS proxy.
 - **Backups:** encrypted mailbox and database backups with restore from the admin panel.
 - **Administration:** admin roles that can be limited to domains, audit log, message trace, queue management, per-domain and per-mailbox protocol switches, admin CLI `coremail`, and an MCP interface for AI assistants and MCP clients (off by default, [docs/mcp.md](docs/mcp.md)).
@@ -121,6 +122,7 @@ Upgrading from an older version: read the [version history](docs/version-history
 - [Docker operation](docs/deployment-docker.md) and [security hardening](docs/deployment-security.md)
 - [Client setup](docs/clients.md): desktop clients ([MAPI over HTTP](docs/mapi.md)), phones ([ActiveSync](docs/activesync.md)), Thunderbird and Apple
 - [Certificates and Let's Encrypt](docs/certificates.md)
+- [S/MIME](docs/smime.md): signed and encrypted mail, exchange of certificates
 - [Backup and restore](docs/backup.md)
 - [Admin roles](docs/rbac.md), [branding](docs/branding.md), [admin CLI](docs/cli.md)
 - [Self-registration](docs/self-registration.md): users create their own mailbox (off by default)

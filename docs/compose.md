@@ -48,8 +48,8 @@ header drag, small/large modes, emoji picker, image insert and drag & drop was r
 (high / normal / low, stored in the draft), the **delivery receipt** (success notice per recipient),
 **tables** (Tiptap table extension) and the larger font list; the 9.4 refine adds **sensitivity**
 (Vertraulichkeit, stored in the draft), **Namen prüfen**, the **accessibility check**, superscript /
-subscript and the text direction. Not offered: **S/MIME** signing and encryption. The server does
-not sign or encrypt either: mail written in the webmail always goes out unsigned and unencrypted.
+subscript and the text direction. 12.8 adds **Protection** (S/MIME: not protected, signed, signed and
+encrypted); the draft on the server stays unencrypted. See [smime.md](smime.md).
 
 ## 2. The 9.4 model
 

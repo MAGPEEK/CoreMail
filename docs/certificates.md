@@ -575,6 +575,7 @@ when that variable is not set, from `JWT_SECRET` + `PEPPER`.
   certificate is written encrypted.
 - Introducing `MFA_ENCRYPTION_KEY` later is safe: keys encrypted with the `JWT_SECRET` + `PEPPER`
   fallback stay readable and are re-encrypted with the new key at the next start.
+- The S/MIME keys of the mailboxes and of the mail CA are protected by the same master key ([smime.md](smime.md#keys-backup-and-restore)).
 
 **Key loss.** If `MFA_ENCRYPTION_KEY` changes or is lost — or, without it, `JWT_SECRET` or
 `PEPPER` change — the stored private keys can no longer be decrypted (just like the 2FA secrets).

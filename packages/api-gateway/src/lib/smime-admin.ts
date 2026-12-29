@@ -8,7 +8,6 @@
  * without a new list, a deleted CA whose certificates still count) the next run finishes.
  */
 import { X509Certificate } from 'node:crypto';
-import type { Prisma, SmimeOrg } from '@prisma/client';
 import { createLogger } from '@coremail/core';
 import {
   activateCertificate, addressesCovered, buildCrl, candidatesFromFile, certificateFingerprint, generateCaCertificate, getOwnCertificate,
@@ -50,7 +49,7 @@ export const SYSTEM: Actor = { actorEmail: 'system' };
 // ── the organisation ─────────────────────────────────────────────────────────
 
 const SINGLETON = { id: 'singleton' } as const;
-const org = (): Promise<SmimeOrg | null> => prisma.smimeOrg.findUnique({ where: SINGLETON });
+const org = () => prisma.smimeOrg.findUnique({ where: SINGLETON });
 const ensureOrg = () => prisma.smimeOrg.upsert({ where: SINGLETON, create: SINGLETON, update: {} });
 
 export type OrgSettings = { autoIssue?: boolean | undefined; signDefault?: 'off' | 'internal' | 'all' | undefined };
@@ -163,7 +162,7 @@ export async function revokeAllIssued(): Promise<void> {
 
 // ── revocation list ──────────────────────────────────────────────────────────
 
-const REVOKED_ISSUED: Prisma.SmimeKeyWhereInput = { status: 'REVOKED', source: 'ISSUED' }; // an imported one is revoked by its own CA
+const REVOKED_ISSUED = { status: 'REVOKED', source: 'ISSUED' } as const; // an imported one is revoked by its own CA
 
 export async function crlDue(now = Date.now()): Promise<boolean> {
   const o = await prisma.smimeOrg.findUnique({ where: SINGLETON, select: { caCertPem: true, crlThisUpdate: true } });

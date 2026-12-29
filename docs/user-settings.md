@@ -75,12 +75,12 @@ POST   /auth/sessions/revoke-others     ends every session except the calling on
 ```
 
 Mobile devices (`GET/DELETE /api/v1/smime/devices`) and S/MIME (`GET/PUT /api/v1/smime/settings`) are
-shown in Settings → Sicherheit with their existing routes. The one effective S/MIME setting is
-`verifyIncoming`: check the signature of received mail (default on, own mailbox only; shared mailboxes
-are always checked). Off, a signed mail is still recognised as signed, without a result; it is checked on the first read
-after the check is on again. `autoSign`, `autoEncrypt` and `decryptIncoming` cannot be switched on
-(409 `SMIME_SERVER_SIDE_UNAVAILABLE`), and an old stored `true` has no effect: the server holds no
-S/MIME private keys. `/api/v1/smime/certificates` keeps certificate metadata only, no key.
+shown in Settings → Sicherheit. S/MIME (12.8, [smime.md](smime.md)): `sign` (`default` = the setting of the
+organisation, `off`, `internal`, `all`), `autoEncrypt` (encrypt when every recipient has a certificate, default off)
+and `verifyIncoming` (check the signature of received mail, default on, own mailbox only; shared mailboxes are
+always checked; a mail that arrived while it was off is checked on the first read after it is on again).
+`signDefault` in the answer is the setting of the organisation. Unknown fields, the former `autoSign` and
+`decryptIncoming` included, are refused with 400.
 10.6: the recovery address for self-service password reset
 (`GET/PUT/DELETE /api/v1/user/recovery-email`, re-authentication required) is the first panel
 there — docs/password-reset.md.

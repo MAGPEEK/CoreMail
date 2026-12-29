@@ -314,7 +314,7 @@ export async function http(method, path, { token, body, headers = {}, raw = fals
   const h = { ...headers };
   if (token) h['Authorization'] = `Bearer ${token}`;
   let payload;
-  if (body !== undefined && !(typeof body === 'string' || Buffer.isBuffer(body))) {
+  if (body !== undefined && !(typeof body === 'string' || Buffer.isBuffer(body) || body instanceof FormData)) {
     h['Content-Type'] ??= 'application/json';
     payload = JSON.stringify(body);
   } else payload = body;
@@ -550,7 +550,7 @@ export function compose(args, { env = {} } = {}) {
 export function redisCli(args) {
   const env = readFileSync(process.env.E2E_ENV_FILE ?? join(STATE_DIR, 'e2e.env'), 'utf8');
   const pw = env.match(/^REDIS_PASSWORD=(.*)$/m)?.[1] ?? '';
-  return execFileSync('docker', ['exec', 'coremail-e2e-redis', 'redis-cli', '--no-auth-warning', '-a', pw, ...args], { encoding: 'utf8' });
+  return execFileSync('docker', ['exec', process.env.E2E_REDIS_CONTAINER ?? 'coremail-e2e-redis', 'redis-cli', '--no-auth-warning', '-a', pw, ...args], { encoding: 'utf8' });
 }
 export function clearMailAuthLocks() {
   const keys = redisCli(['--scan', '--pattern', 'mailauth:*']).split('\n').map((s) => s.trim()).filter(Boolean);
