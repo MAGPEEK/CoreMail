@@ -43,7 +43,9 @@ function lineParts(line: string): EventTextPart[] {
       at = m.index + m[0].length;
     } else {
       // a full stop or bracket behind an address belongs to the sentence
-      const href = m[0].replace(/[.,;:!?)\]]+$/, '');
+      let cut = m[0].length;
+      while ('.,;:!?)]'.includes(m[0][cut - 1]!)) cut--;
+      const href = m[0].slice(0, cut);
       const end = m.index + href.length;
       const next = line.slice(end);
       const same = /^<([^<>\s]+)>/.exec(next);

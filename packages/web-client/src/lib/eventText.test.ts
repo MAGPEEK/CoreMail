@@ -35,3 +35,9 @@ test('12.7.0: HTML text is recognised; breaks are kept once', () => {
   assert.equal(eventTextHtml('<b>a</b>\nb'), '<b>a</b><br>b');
   assert.equal(eventTextHtml('<p>a</p>\n<p>b</p>'), '<p>a</p>\n<p>b</p>');
 });
+
+test('a crafted address with very many full stops does not freeze the page', () => {
+  const t0 = performance.now();
+  eventTextParts(`https://a${'.'.repeat(200_000)}x`);
+  assert.ok(performance.now() - t0 < 1000);
+});

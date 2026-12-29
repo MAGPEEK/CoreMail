@@ -204,6 +204,8 @@ export function CalendarPage() {
   };
   const openSlotMenu = (e: MouseEvent) => {
     if (e.nativeEvent.defaultPrevented) return; // an entry opened its own menu
+    // a long press selects and opens the dialog (handleDateSelect)
+    if ((e.nativeEvent as PointerEvent).pointerType === 'touch') { e.preventDefault(); return; }
     const slot = slotAtPoint(e.clientX, e.clientY, calPrefs.slotMinutes);
     if (!slot) return;
     e.preventDefault();

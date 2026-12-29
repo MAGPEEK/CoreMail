@@ -30,12 +30,25 @@ test('an update replaces the stored version and needs a new answer', () => {
   const none = { problem: null, answer: null, change: 'replace' };
   assert.deepEqual(compareInvitation(request({ seq: 1, hour: '12' }), accepted(), ME), none);
   assert.deepEqual(compareInvitation(request({ hour: '12' }), accepted(), ME), none);
-  // text-only update (same SEQUENCE, written after the answer), e.g. a meeting link added later
-  assert.deepEqual(compareInvitation(request({ stamp: '20990102T090000Z' }), accepted(), ME), none);
+  // text-only update (same SEQUENCE, sent before the first mail was answered), e.g. another room
+  assert.deepEqual(compareInvitation(request({ stamp: '20260101T093000Z' }), accepted(), ME), none);
 });
 
 test('an old invitation never overwrites newer times', () => {
   assert.equal(compareInvitation(request({ hour: '12' }), accepted(request({ seq: 1 })), ME).problem, 'outdated');
+  // same SEQUENCE: the time of the request decides, not the time of the answer
+  assert.equal(compareInvitation(request({ hour: '12' }), accepted(request({ stamp: '20260101T093000Z' })), ME).problem, 'outdated');
+});
+
+test('a crafted time zone with thousands of dates is not read', () => {
+  const dates = (n: number) => Array.from({ length: n }, (_, i) => `2027${String(1 + (i % 12)).padStart(2, '0')}01T${String(i % 240000).padStart(6, '0')}`).join(',');
+  const mail = (n: number) => ['Content-Type: text/calendar; method=REQUEST', '', 'BEGIN:VCALENDAR', 'METHOD:REQUEST', 'BEGIN:VTIMEZONE', 'TZID:own', 'BEGIN:STANDARD',
+    'DTSTART:20200101T000000', 'TZOFFSETFROM:+0100', 'TZOFFSETTO:+0100', `RDATE:${dates(n)}`, 'END:STANDARD', 'END:VTIMEZONE', 'BEGIN:VEVENT', 'UID:u1',
+    'DTSTART;TZID=own:20270111T100000', 'RRULE:FREQ=DAILY;COUNT=9', `EXDATE;TZID=own:${dates(n)}`, 'ORGANIZER:mailto:olga@ext.test', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+  assert.ok(findITipRequest(mail(100)));
+  const t0 = performance.now();
+  assert.equal(findITipRequest(mail(12_000)), null);
+  assert.ok(performance.now() - t0 < 1000);
 });
 
 test('one occurrence changes only itself; without its series it is refused', () => {

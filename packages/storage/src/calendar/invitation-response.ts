@@ -12,7 +12,7 @@ import { recurrenceRuleProblem } from '@coremail/core/recurrence';
 import { prisma } from '../prisma/index.js';
 import { applyReplyToIcal } from '../itip-inbound.js';
 import {
-  attendeesWithResponse, buildITipReplyIcs, buildITipReplyMime, calendarObjectForInvitee, findITipRequest, findOwnAttendee,
+  attendeesWithResponse, buildITipReplyIcs, buildITipReplyMime, calendarObjectForInvitee, findITipRequest, findOwnAttendee, REQUEST_STAMP,
   type ITipPartstat, type ITipRequest,
 } from '../itip-reply.js';
 import { insertCalendarEvent, removeCalendarEvent, saveCalendarEvent } from './event-store.js';
@@ -62,11 +62,11 @@ export function normalizeAddress(addr: string | null | undefined): string {
 const sameTimes = (a: ParsedVEvent, b: ParsedVEvent): boolean =>
   a.start.getTime() === b.start.getTime() && a.end.getTime() === b.end.getTime() && a.allDay === b.allDay && a.rrule === b.rrule;
 
-function stampOf(vcal: string): number {
+function stampOf(vcal: string, name = 'DTSTAMP'): number | undefined {
   const root = parseIcal(vcal);
   const main = root ? findMainVEvent(root) : null;
-  const stamp = main ? getProperty(main, 'DTSTAMP') : undefined;
-  return (stamp ? parseDateProperty(stamp, root)?.date.getTime() : undefined) ?? 0;
+  const stamp = main ? getProperty(main, name) : undefined;
+  return stamp ? parseDateProperty(stamp, root)?.date.getTime() : undefined;
 }
 
 function ownPartstat(event: ParsedVEvent, email: string): ITipPartstat | null {
@@ -95,9 +95,13 @@ export function compareInvitation(request: ITipRequest, storedIcal: string, resp
 
   const order = (ev.sequence ?? 0) - (stored.main.sequence ?? 0);
   const same = sameTimes(ev, stored.main);
-  if (order < 0 && !same) return { problem: 'outdated', answer: null, change: 'answer-only' };
+  const asked = stampOf(request.vcal) ?? 0;
+  // the request the copy was made from; copies of older releases only have the time of the answer
+  const known = stampOf(storedIcal, REQUEST_STAMP);
+  const older = order < 0 || (order === 0 && known !== undefined && asked < known);
+  if (older && !same) return { problem: 'outdated', answer: null, change: 'answer-only' };
   // the version the calendar already holds: own reminders, notes and occurrences stay
-  if (same && (order < 0 || (order === 0 && stampOf(request.vcal) <= stampOf(storedIcal)))) {
+  if (same && (order < 0 || (order === 0 && asked <= (known ?? stampOf(storedIcal) ?? 0)))) {
     return { problem: null, answer: ownPartstat(stored.main, responder), change: 'answer-only' };
   }
   return { problem: null, answer: null, change: 'replace' };
@@ -143,10 +147,14 @@ export async function loadInvitation(userId: string, raw: Buffer): Promise<Invit
 export async function storeInvitationAnswer(inv: Invitation, partstat: ITipPartstat): Promise<{ ok: true; eventId?: string } | { ok: false; reason: InvitationStoreError }> {
   const { request, existing, userId, responder } = inv;
   const ev = request.event;
+  // the calendar does not hold that date: a decline needs no change there, only the REPLY
+  if (inv.problem === 'single-occurrence' && partstat === 'DECLINED') return { ok: true };
   if (inv.problem) {
     log.warn({ userId, uid: ev.uid, eventId: existing?.id, problem: inv.problem }, 'invitation answer refused');
     return { ok: false, reason: inv.problem };
   }
+  // the column is a 32-bit integer
+  if ((ev.sequence ?? 0) > 0x7fffffff) return { ok: false, reason: 'invalid' };
   const at = existing ? { ifUpdatedAt: existing.updatedAt } : {};
   const changeKey = Date.now().toString(36);
   const attendees = attendeesWithResponse(ev, responder.email, partstat);
@@ -174,9 +182,11 @@ export async function storeInvitationAnswer(inv: Invitation, partstat: ITipParts
   if (existing && inv.change === 'answer-only') {
     const icalData = applyReplyToIcal(existing.icalData, responder.email, partstat, null);
     if (icalData) {
+      // the list of the stored version, which may be newer than this mail
+      const held = attendeesWithResponse(parseCalendarObject(icalData)!.main, responder.email, partstat);
       // a show-as the user chose stays; only the "tentative" of an earlier answer goes
       const showAs = partstat === 'TENTATIVE' ? { showAs: 'TENTATIVE' } : existing.showAs === 'TENTATIVE' ? { showAs: ev.showAs } : {};
-      return written(await saveCalendarEvent({ event: existing, icalData, keepColumns: true, overrides: { ...answer, ...showAs }, ...at }));
+      return written(await saveCalendarEvent({ event: existing, icalData, keepColumns: true, overrides: { ...answer, attendees: held as object[], ...showAs }, ...at }));
     }
   }
   // Audit F1: an invite whose rule every expansion would spend seconds of CPU on is not stored

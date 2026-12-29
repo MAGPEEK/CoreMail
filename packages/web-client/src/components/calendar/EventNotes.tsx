@@ -10,7 +10,7 @@ export function EventNotes({ text, label }: { text: string; label: string }) {
   const html = useMemo(() => (isHtmlEventText(text) ? sanitizeMailHtml(eventTextHtml(text)) : null), [text]);
   const cls = `text-sm break-words [overflow-wrap:anywhere] max-h-96 overflow-y-auto ${LINKS}`;
   // focusable: the box scrolls
-  if (html !== null) return <div role="region" aria-label={label} tabIndex={0} className={`${cls} ${MAIL_PAPER_CLASS} rounded p-3`} style={MAIL_BODY_STYLE} dangerouslySetInnerHTML={{ __html: html }} />;
+  if (html !== null) return <div role="region" aria-label={label} tabIndex={0} className={`${cls} ${MAIL_PAPER_CLASS} rounded p-3`} style={{ ...MAIL_BODY_STYLE, overflowY: 'auto' }} dangerouslySetInnerHTML={{ __html: html }} />;
   return (
     <div role="region" aria-label={label} tabIndex={0} className={`${cls} whitespace-pre-wrap`}>
       {eventTextParts(text).map((p, i) => {

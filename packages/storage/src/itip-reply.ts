@@ -10,7 +10,7 @@
  *  - `buildITipReplyMime()`     — RFC 5322 mail carrying the REPLY (inline + .ics)
  */
 import { randomUUID } from 'node:crypto';
-import { buildVCalendar, parseCalendarObject, patchVEvent, type ParsedVEvent } from '@coremail/core/calendar';
+import { buildVCalendar, findMainVEvent, getProperty, parseCalendarObject, parseIcal, patchVEvent, serializeComponent, type ParsedVEvent } from '@coremail/core/calendar';
 import { extractCalendarParts, findVCalendar } from './itip-inbound.js';
 
 export type ITipPartstat = 'ACCEPTED' | 'TENTATIVE' | 'DECLINED';
@@ -67,7 +67,7 @@ export function attendeesWithResponse(event: ParsedVEvent, responder: string, pa
 export function calendarObjectForInvitee(req: ITipRequest, responder: string, partstat: ITipPartstat): string {
   const withoutMethod = req.vcal.replace(METHOD_LINE, '');
   const patched = patchVEvent(withoutMethod, { attendees: attendeesWithResponse(req.event, responder, partstat) });
-  if (patched) return patched;
+  if (patched) return withRequestStamp(patched, req.vcal);
   const e = req.event;
   return buildVCalendar({
     uid: e.uid, summary: e.summary, start: e.start, end: e.end, allDay: e.allDay,
@@ -78,6 +78,20 @@ export function calendarObjectForInvitee(req: ITipRequest, responder: string, pa
     ...(e.organizer ? { organizer: { email: e.organizer } } : {}),
     attendees: attendeesWithResponse(e, responder, partstat),
   });
+}
+
+/** DTSTAMP of the organizer's request in the stored copy, whose own DTSTAMP changes with every answer and edit. */
+export const REQUEST_STAMP = 'X-COREMAIL-REQUEST-DTSTAMP';
+
+function withRequestStamp(icalData: string, requestVcal: string): string {
+  const from = parseIcal(requestVcal);
+  const stamp = from && getProperty(findMainVEvent(from)!, 'DTSTAMP');
+  const root = parseIcal(icalData)!;
+  const main = findMainVEvent(root)!;
+  // a value the sender put there is dropped
+  main.properties = main.properties.filter((p) => p.name !== REQUEST_STAMP);
+  if (stamp) main.properties.push({ ...stamp, name: REQUEST_STAMP });
+  return serializeComponent(root) + '\r\n';
 }
 
 /** Pure: METHOD:REPLY VCALENDAR with exactly one ATTENDEE (the responder). */

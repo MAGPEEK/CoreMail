@@ -152,6 +152,27 @@ test('an outdated or foreign invitation is shown with its problem and changes no
   assert.equal(queued.length, 1);
 });
 
+test('a date of a series that is not in the calendar can only be declined; an impossible SEQUENCE is refused', async () => {
+  await call('POST', 'ACCEPTED');
+  raw = RAW.replace('SUMMARY:', 'RECURRENCE-ID:20270118T100000Z\r\nSUMMARY:');
+  assert.equal((await shown())!['problem'], 'single-occurrence');
+  assert.equal((await call('POST', 'ACCEPTED')).status, 409);
+  assert.equal((await call('POST', 'DECLINED')).status, 200);
+  assert.equal((await shown())!['answer'], 'DECLINED');
+  assert.equal(events.length, 1);
+  assert.equal(queued.length, 2);
+  raw = RAW.replace('SEQUENCE:0', 'SEQUENCE:99999999999');
+  assert.equal((await call('POST', 'ACCEPTED')).json['reason'], 'invalid');
+  assert.equal(events.length, 1);
+});
+
+test('answering an older mail keeps the attendees of the newer version', async () => {
+  await call('POST', 'ACCEPTED');
+  Object.assign(events[0]!, { icalData: String(events[0]!['icalData']).replace('SEQUENCE:0', 'SEQUENCE:1').replace('END:VEVENT', 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:carl@ex.com\r\nEND:VEVENT') });
+  assert.equal((await call('POST', 'TENTATIVE')).status, 200);
+  assert.deepEqual((events[0]!['attendees'] as Row[]).map((a) => [a['email'], a['partstat']]), [['bob@ex.com', 'TENTATIVE'], ['carl@ex.com', 'ACCEPTED']]);
+});
+
 test('queue down: the calendar is written, the user hears that nobody was informed and may answer again', async () => {
   queueDown = true;
   const r = await call('POST', 'ACCEPTED');

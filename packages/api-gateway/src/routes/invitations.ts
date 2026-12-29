@@ -72,7 +72,7 @@ invitationRouter.get('/messages/:id/invitation', requireAuth, async (req: Reques
     invitation: {
       summary: ev.summary, location: ev.location, start: ev.start, end: ev.end, allDay: ev.allDay, recurring: ev.rrule !== null,
       organizer: inv.organizer, problem: inv.problem,
-      answer: inv.answer ?? (msg.flags.includes(DECLINED_FLAG) && !inv.existing ? 'DECLINED' : null),
+      answer: inv.answer ?? (msg.flags.includes(DECLINED_FLAG) ? 'DECLINED' : null),
     },
   });
 });
@@ -86,7 +86,8 @@ invitationRouter.post('/messages/:id/invitation', requireAuth, async (req: Reque
   if (!found) return;
   const { msg, invitation } = found;
   const refuse = (reason: InvitationStoreError) => { res.status(409).json({ error: REFUSED[reason], code: 'INVITATION_REFUSED', reason }); };
-  if (invitation.problem) { refuse(invitation.problem); return; }
+  if (invitation.problem && !(invitation.problem === 'single-occurrence' && answer === 'DECLINED')) { refuse(invitation.problem); return; }
+  const { language } = (await loadPreferences(userId)).regional;
 
   // the answer is mail the account sends: quota and hourly send rate come before the calendar write
   const quota = await checkSendQuota(userId);
@@ -106,7 +107,7 @@ invitationRouter.post('/messages/:id/invitation', requireAuth, async (req: Reque
     return rest.length === flags.length ? null : rest;
   }, { mailboxId: msg.folder.mailboxId }));
 
-  const reply = invitationReply(invitation, answer, (await loadPreferences(userId)).regional.language);
+  const reply = invitationReply(invitation, answer, language);
   try {
     await getOutboundQueue().add('send', {
       messageId: `invitation-${crypto.randomUUID()}`, from: reply.from, to: [reply.to], senderUserId: userId, rawMessage: reply.raw.toString('base64'),

@@ -34,6 +34,8 @@ export function InvitationBar({ msg }: { msg: Message }) {
     },
   });
   if (!inv) return null;
+  // a date whose series is not in the calendar can only be declined
+  const offered = !inv.problem ? ANSWERS : inv.problem === 'single-occurrence' ? ANSWERS.filter((a) => a.answer === 'DECLINED') : [];
   const details = [invitationWhen(inv, regional), inv.recurring ? t('mlx_inv_series') : '', inv.location].filter(Boolean).join(' · ');
 
   return (
@@ -47,9 +49,9 @@ export function InvitationBar({ msg }: { msg: Message }) {
             : fmt(t('mlx_inv_reply_to'), { organizer: inv.organizer })}
         </p>
       </div>
-      {!inv.problem && (
+      {offered.length > 0 && (
         <div className="flex flex-wrap gap-2" role="group" aria-label={t('mlx_inv_answer')}>
-          {ANSWERS.map(({ answer, label }) => (
+          {offered.map(({ answer, label }) => (
             <button
               key={answer}
               type="button"

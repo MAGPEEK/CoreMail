@@ -148,7 +148,23 @@ function decodeBody(body: string, cte: string): string {
 
 /** Pure: all text/calendar (and application/ics) parts of a raw message, decoded; none above MAX_CALENDAR_PART_CHARS. */
 export function extractCalendarParts(raw: string, depth = 0): string[] {
-  return calendarParts(raw, depth).filter((p) => p.length <= MAX_CALENDAR_PART_CHARS);
+  return calendarParts(raw, depth).filter((p) => p.length <= MAX_CALENDAR_PART_CHARS && !tooManyDates(p));
+}
+
+/** Date values and components a calendar part of a mail may have. */
+const MAX_CALENDAR_DATES = 1000;
+
+/**
+ * Every date of an own VTIMEZONE is compared with every date of the event, so a crafted part of a
+ * few hundred KB would block the process for many seconds: such a part is not read at all.
+ */
+function tooManyDates(part: string): boolean {
+  let n = 0;
+  for (const [line] of part.replace(/\r?\n[ \t]/g, '').matchAll(/^[ \t]*(?:EXDATE|RDATE|RRULE|BEGIN)\b.*$/gim)) {
+    n += line.split(',').length;
+    if (n > MAX_CALENDAR_DATES) return true;
+  }
+  return false;
 }
 
 function calendarParts(raw: string, depth: number): string[] {
