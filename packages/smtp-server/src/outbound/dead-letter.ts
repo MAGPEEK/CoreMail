@@ -121,7 +121,7 @@ export async function cleanQueueOnce(queue: Pick<Queue, 'clean' | 'getJobs'>): P
 }
 
 /** Starts the periodic cleaner; returns a stop function. */
-export function startQueueMaintenance(queue: Pick<Queue, 'clean' | 'getJobs' | 'getRanges' | 'getJob'>): () => void {
+export function startQueueMaintenance(queue: Pick<Queue, 'clean' | 'getJobs' | 'getRanges' | 'getJob' | 'toKey' | 'client'>): () => void {
   const run = () => { void cleanQueueOnce(queue).catch((err: unknown) => log.warn({ err }, 'Queue cleaner failed')); };
   const sweep = () => {
     void sweepOutboundObjects(queue).then((n) => { if (n) log.info({ deleted: n }, 'Stored messages without a queue job removed'); })

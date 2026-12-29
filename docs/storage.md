@@ -68,6 +68,8 @@ Guarantees:
   `quarantine/` after 90 days — the same rules as the S3 lifecycle policy.
 - **Queue objects without a job** (12.8, every driver) — the smtp-server deletes objects in `outbound-queue/` that
   are older than a day and belong to no waiting, scheduled or failed message (every 6 h, first a minute after the start).
+  It deletes nothing while Redis holds no trace of the queue. If you restore Redis from a backup, still do it before the
+  first start: a new message creates the queue again, and older stored messages then count as left over.
 - **Backups are not covered.** The lifecycle policy also has a 365-day rule for the prefix
   `backups/` of the mail object store, but nothing writes there. The built-in backups live in their
   own bucket (`BACKUP_S3_BUCKET` in a compose installation, `minio.backupBucket` in the chart; the service reads it

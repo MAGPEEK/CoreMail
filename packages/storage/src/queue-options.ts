@@ -271,7 +271,7 @@ const LIVE_STATES = ['waiting', 'active', 'delayed', 'prioritized', 'paused', 'w
  * text. Any error ends the run before something is deleted that a job may need.
  */
 export async function sweepOutboundObjects(
-  queue: { getRanges(states: Array<(typeof LIVE_STATES)[number]>, start: number, end: number): Promise<string[]>; getJob(id: string): Promise<{ data?: unknown } | undefined> },
+  queue: { getRanges(states: Array<(typeof LIVE_STATES)[number]>, start: number, end: number): Promise<string[]>; getJob(id: string): Promise<{ data?: unknown } | undefined>; toKey(type: string): string; client: Promise<{ exists(key: string): Promise<number> }> },
   now = Date.now(),
 ): Promise<number> {
   const old = new Set<string>();
@@ -279,6 +279,8 @@ export async function sweepOutboundObjects(
   if (old.size === 0) return 0;
   // after the objects, and all states in one call: a job on its way from one state to the next is not missed
   const ids = await queue.getRanges([...LIVE_STATES], 0, -1);
+  // a queue that never had a job: Redis is new and its data may still be restored
+  if (ids.length === 0 && !(await (await queue.client).exists(queue.toKey('id')))) return 0;
   for (let i = 0; i < ids.length && old.size > 0; i += 20) { // a job may hold 128 KB itself
     const jobs = await Promise.all(ids.slice(i, i + 20).map((id) => queue.getJob(id)));
     for (const job of jobs) for (const key of objectsOf(job?.data as OutboundJobDataLike)) old.delete(key);

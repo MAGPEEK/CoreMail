@@ -15,6 +15,7 @@ const { addOutboundJob, cleanJobsWithAttachments, deleteOutboundAttachments, swe
 interface Data { messageId: string; to: string[]; rawMessage?: string; rawKey?: string }
 const objects = new Map<string, Buffer>();
 const added: Data[] = [];
+let usedBefore = true;
 const queue = { add: async (_name: 'send', data: Data, _opts: object) => { added.push(data); return data; } };
 
 before(() => {
@@ -79,11 +80,22 @@ test('sweep: only old objects no job needs; never when the queue cannot be read'
   const queue = {
     getRanges: async (s: string[], start: number, end: number) => { states.push([...s, String(start), String(end)]); return [...Object.keys(data), 'removed-meanwhile']; },
     getJob: async (id: string) => (data[id] ? { data: data[id] } : undefined),
+    toKey: (type: string) => `bull:q:${type}`, client: Promise.resolve({ exists: async (key: string) => (key === 'bull:q:id' && usedBefore ? 1 : 0) }),
   };
   fill();
   assert.equal(await sweepOutboundObjects(queue), 2);
   assert.deepEqual([...objects.keys()].sort(), ['attachments/other', 'outbound-queue/dead/0', 'outbound-queue/delayed/message-b', 'outbound-queue/fresh/message-d', 'outbound-queue/m1/0', 'outbound-queue/m1/message-a']);
   assert.deepEqual(states, [['waiting', 'active', 'delayed', 'prioritized', 'paused', 'waiting-children', 'failed', '0', '-1']], 'one look at all states');
+
+  // Redis came back empty (not restored yet): nothing goes; an idle queue that was in use is cleaned
+  const idle = { ...queue, getRanges: async () => [] };
+  fill();
+  const all = objects.size;
+  usedBefore = false;
+  assert.equal(await sweepOutboundObjects(idle), 0);
+  assert.equal(objects.size, all);
+  usedBefore = true;
+  assert.ok(await sweepOutboundObjects(idle) > 2);
 
   for (const broken of [
     { ...queue, getRanges: async () => { throw new Error('down'); } }, { ...queue, getJob: async () => { throw new Error('down'); } },
