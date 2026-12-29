@@ -91,9 +91,9 @@ export function MailboxAliasesSection({
     <div className="space-y-3">
       <div className="flex items-center gap-2">
         <AtSign size={14} className="text-fg-subtle" />
-        <p className="text-xs font-semibold text-fg-muted">
+        <h3 className="text-base font-semibold text-fg">
           {t('alias_title')}
-        </p>
+        </h3>
         <span className="text-xs text-fg-subtle">({aliases.length})</span>
       </div>
 
@@ -155,9 +155,9 @@ export function MailboxAliasesSection({
 
       {/* Add new alias */}
       <div className="border-t border-line pt-3 space-y-2">
-        <p className="text-xs font-semibold text-fg-subtle">
+        <h4 className="text-sm font-semibold text-fg">
           {t('alias_add_title')}
-        </p>
+        </h4>
         <div className="flex items-stretch gap-0">
           <input
             type="text"

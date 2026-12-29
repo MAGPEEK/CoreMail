@@ -63,7 +63,7 @@ export function ComplianceInfoPage() {
 
       {/* Links */}
       <div className="card p-5 space-y-3">
-        <p className="text-sm font-semibold text-fg-muted">Ressourcen</p>
+        <h2 className="text-base font-semibold text-fg">Ressourcen</h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <a
             href={GITHUB_URL}
@@ -134,7 +134,7 @@ export function ComplianceInfoPage() {
 
       {/* Recent changelog */}
       <div className="card p-5 space-y-4">
-        <p className="text-sm font-semibold text-fg-muted">Letzte Versionen</p>
+        <h2 className="text-base font-semibold text-fg">Letzte Versionen</h2>
         <div className="space-y-4">
           {changelogError && <p className="text-sm text-fg-subtle">Release-Notes sind gerade nicht abrufbar.</p>}
           {recent.map((h, i, arr) => (
@@ -177,7 +177,7 @@ export function ComplianceInfoPage() {
 
       {/* Stack */}
       <div className="card p-5 space-y-3">
-        <p className="text-sm font-semibold text-fg-muted">Technologie-Stack</p>
+        <h2 className="text-base font-semibold text-fg">Technologie-Stack</h2>
         <div className="flex flex-wrap gap-2">
           {[
             'Node.js 22', 'TypeScript 5.5', 'React 19', 'Vite', 'TailwindCSS',

@@ -131,7 +131,7 @@ export function SenderListsSection() {
       </div>
 
       <div className="card p-4 space-y-3">
-        <p className="text-sm font-semibold text-fg-muted">Neuer Eintrag ({LIST_TYPE_LABEL[tab]})</p>
+        <h3 className="text-base font-semibold text-fg">Neuer Eintrag ({LIST_TYPE_LABEL[tab]})</h3>
         <div className="grid grid-cols-2 gap-2">
           <label className="text-xs text-fg-muted flex flex-col gap-1">
             Geltungsbereich
