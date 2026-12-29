@@ -13,6 +13,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [12.6.1] — 2026-12-29 — Certificate groups start closed
+
+### Changed
+
+- Admin panel, certificates: the domain groups start closed. A click opens one; a search opens every match.
+
+---
+
 ## [12.6.0] — 2026-12-28 — Backup schedules, server status, sign-in and protection pages
 
 ### Added

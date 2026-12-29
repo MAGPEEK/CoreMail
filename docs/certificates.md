@@ -50,7 +50,8 @@ Rules:
 The BCP lists the certificates grouped by the domain of their first name (Organizational Domain,
 Public Suffix List; `groupDomains` in `GET /api/v1/admin/certificates`). Failed and expired groups come
 first, then expiring ones, then running issuances, then the rest; a certificate for several domains
-sits under the first one with a note. **Zertifikat hinzufügen** offers Let's Encrypt, upload and
+sits under the first one with a note. The groups start closed, their line shows the state; a search
+opens every match. **Zertifikat hinzufügen** offers Let's Encrypt, upload and
 self-signed; renew, edit and delete are in the menu of each row.
 
 A row names the protocols the certificate really serves (**SMTP**, **IMAP**, **POP3**, **HTTPS**, as

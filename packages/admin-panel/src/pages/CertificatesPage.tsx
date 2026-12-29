@@ -304,8 +304,8 @@ export function CertificatesPage() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [editingCert, setEditingCert] = useState<Certificate | null>(null);
   const [query, setQuery] = useState('');
-  // collapsed, not open: a new domain starts open
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  // every domain starts closed: its line already tells the state
+  const [openDomains, setOpenDomains] = useState<ReadonlySet<string>>(new Set());
 
   const { data: certs = [], isLoading, isError, refetch } = useQuery<Certificate[]>({
     queryKey: ['admin-certificates'],
@@ -337,7 +337,7 @@ export function CertificatesPage() {
 
   const openLetsEncrypt = (prefill: AcmePrefill | null) => { setLePrefill(prefill); setModal('letsencrypt'); };
   // while searching every match shows open; the choice stays as it was
-  const toggleDomain = (domain: string) => !searching && setCollapsed((prev) => {
+  const toggleDomain = (domain: string) => !searching && setOpenDomains((prev) => {
     const next = new Set(prev);
     if (!next.delete(domain)) next.add(domain);
     return next;
@@ -380,7 +380,7 @@ export function CertificatesPage() {
             {t(certs.length === 0 ? 'cox_cert_empty' : 'certg_no_match')}
           </p>
         ) : groups.map((group) => {
-          const open = searching || !collapsed.has(group.domain);
+          const open = searching || openDomains.has(group.domain);
           return (
             <section key={group.domain}
               className="border-t border-line first:border-t-0 first:[&>h2>button]:rounded-t-xl last:[&>h2>button[aria-expanded=false]]:rounded-b-xl last:[&>ul>li:last-child>div:last-child]:rounded-b-xl">

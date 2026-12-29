@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v12.6.1** — Certificates: the domain groups start closed ([release notes](releases/v12.6.1.md)).
 - **v12.6.0** — Backup schedules and retention: clearer pages, a fixed local time in summer and winter, backups missed while the server was off are made up for; server status, multi-factor sign-in, LDAP, attack protection and global settings: clearer pages; password reset mails to outside addresses are delivered ([release notes](releases/v12.6.0.md)).
 - **v12.5.0** — Protocols & clients: clearer page that also checks the ports; webmail policies: clearer page, exceptions of domains and mailboxes visible, blocked file types also blocked inside a saved message ([release notes](releases/v12.5.0.md)).
 - **v12.4.0** — Clearer pages for permissions, queues, certificates, backup, MCP and self-registration; role and area saved together; queue fixes; new MCP revision ([release notes](releases/v12.4.0.md)).
