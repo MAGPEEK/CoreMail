@@ -13,6 +13,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [12.6.4] — 2026-12-29 — Signature settings: save button at the end
+
+### Changed
+
+- Webmail, signature settings: the save button stands at the end of the page, below the default signatures.
+
+---
+
 ## [12.6.3] — 2026-12-29 — Settings folders of the desktop client hidden
 
 ### Fixed

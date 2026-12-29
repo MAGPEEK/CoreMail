@@ -54,6 +54,11 @@ test('12.6.2: nothing selected — no empty content card, open drafts keep their
   assert.match(page, /\{contentStrip && <section aria-label=\{t\('mail_region_content'\)\} className=\{PANE_CARD_CLASS\}>\{contentStrip\}<\/section>\}/);
 });
 
+test('12.6.4: signature settings — the save button stands below the default signatures', () => {
+  assert.match(read('components/SignatureSection.tsx'), /\{children\}\s*\{\/\* Save \*\/\}\s*<button/);
+  assert.match(read('components/settings/SignatureSettings.tsx'), /\{defaults\}\s*<\/SignatureEditor>/);
+});
+
 test('shared / delegated mailboxes open in the mail view (no separate page)', () => {
   assert.equal(existsSync(join(src, 'pages/SharedMailboxPage.tsx')), false);
   const app = read('App.tsx');

@@ -58,6 +58,41 @@ export function SignatureSettings() {
     qc.setQueryData<SignaturesResponse>(SIGNATURES_KEY, (d) => (d ? { ...d, defaults: { ...d.defaults, [identity]: next } } : d));
   };
 
+  const defaults = signatures.length > 0 && (
+    <Group title={t('stg_sig_defaults')}>
+      <div role="region" aria-label={t('stg_sig_defaults_scroll')} tabIndex={0} className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="text-left text-fg-muted">
+            <th className="font-medium py-1 pr-2">{t('stg_sig_sender')}</th>
+            <th className="font-medium py-1 pr-2">{t('stg_sig_new_messages')}</th>
+            <th className="font-medium py-1">{t('stg_sig_replies')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {identities.map((idn) => {
+            const d = data.defaults[idn.key];
+            return (
+              <tr key={idn.key} className="border-t border-line">
+                <td className="py-2 pr-2 text-fg break-all">{idn.label}</td>
+                {(['newId', 'replyId'] as const).map((field) => (
+                  <td key={field} className="py-2 pr-2">
+                    <select className="input w-full" aria-label={`${idn.label}: ${field === 'newId' ? t('stg_sig_new_messages') : t('stg_sig_replies_short')}`}
+                      value={d?.[field] ?? ''} onChange={(e) => setDefault(idn.key, field, e.target.value)}>
+                      <option value="">{t('stg_none')}</option>
+                      {signatures.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                    </select>
+                  </td>
+                ))}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      </div>
+    </Group>
+  );
+
   return (
     <section className="space-y-8">
       <SectionHeader title={t('stg_sig_title')} description={t('stg_sig_desc')} />
@@ -84,43 +119,10 @@ export function SignatureSettings() {
 
       {current
         ? <SignatureEditor key={current.id ?? 'new'} signature={current}
-            onSaved={(id) => { setEditing(id); void qc.invalidateQueries({ queryKey: SIGNATURES_KEY }); }} />
+            onSaved={(id) => { setEditing(id); void qc.invalidateQueries({ queryKey: SIGNATURES_KEY }); }}>
+            {defaults}
+          </SignatureEditor>
         : <p className="text-sm text-fg-subtle">{t('stg_sig_none_yet')}</p>}
-
-      {signatures.length > 0 && (
-        <Group title={t('stg_sig_defaults')}>
-          <div role="region" aria-label={t('stg_sig_defaults_scroll')} tabIndex={0} className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-left text-fg-muted">
-                <th className="font-medium py-1 pr-2">{t('stg_sig_sender')}</th>
-                <th className="font-medium py-1 pr-2">{t('stg_sig_new_messages')}</th>
-                <th className="font-medium py-1">{t('stg_sig_replies')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {identities.map((idn) => {
-                const d = data.defaults[idn.key];
-                return (
-                  <tr key={idn.key} className="border-t border-line">
-                    <td className="py-2 pr-2 text-fg break-all">{idn.label}</td>
-                    {(['newId', 'replyId'] as const).map((field) => (
-                      <td key={field} className="py-2 pr-2">
-                        <select className="input w-full" aria-label={`${idn.label}: ${field === 'newId' ? t('stg_sig_new_messages') : t('stg_sig_replies_short')}`}
-                          value={d?.[field] ?? ''} onChange={(e) => setDefault(idn.key, field, e.target.value)}>
-                          <option value="">{t('stg_none')}</option>
-                          {signatures.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                        </select>
-                      </td>
-                    ))}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          </div>
-        </Group>
-      )}
     </section>
   );
 }

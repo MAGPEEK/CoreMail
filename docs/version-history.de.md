@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v12.6.4** — Webmail: Der Speichern-Knopf der Signatur-Einstellungen steht am Ende der Seite ([Release Notes](releases/v12.6.4.md)).
 - **v12.6.3** — Webmail und IMAP zeigen die Einstellungsordner eines Desktop-MAPI-Programms nicht mehr an ([Release Notes](releases/v12.6.3.md)).
 - **v12.6.2** — Webmail: Browser-Benachrichtigungen funktionieren ohne Einrichtung; keine leere rechte Spalte, solange keine Nachricht ausgewählt ist ([Release Notes](releases/v12.6.2.md)).
 - **v12.6.1** — Zertifikate: Die Gruppen je Domain sind beim Öffnen eingeklappt; deutlichere Überschriften im Admin-Panel, Webmail-Richtlinien ausgerichtet; Zugriffsrechte eines Postfachs nicht mehr abgeschnitten ([Release Notes](releases/v12.6.1.md)).

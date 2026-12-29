@@ -204,8 +204,9 @@ function FontDropdown({
  * 9.4: editor for one named signature (name + rich text). The list, the
  * defaults per identity and new/delete live in SignatureSettings.tsx; mount it
  * with `key={signature.id}` so switching signatures starts a fresh editor.
+ * `children` stand above the save button, which is always last on the page.
  */
-export function SignatureEditor({ signature, onSaved }: { signature: SignatureDraft; onSaved: (id: string) => void }) {
+export function SignatureEditor({ signature, onSaved, children }: { signature: SignatureDraft; onSaved: (id: string) => void; children?: React.ReactNode }) {
   const t = useT();
   const [name, setName] = useState(signature.name);
   const [showPreview, setShowPreview] = useState(false);
@@ -570,6 +571,8 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
           </>
         )}
       </div>
+
+      {children}
 
       {/* Save */}
       <button
