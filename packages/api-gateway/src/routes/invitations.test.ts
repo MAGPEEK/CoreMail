@@ -166,6 +166,19 @@ test('a date of a series that is not in the calendar can only be declined; an im
   assert.equal(events.length, 1);
 });
 
+test('a changed date of a series: an older mail with the same times changes only the answer', async () => {
+  raw = RAW.replace('SUMMARY:', 'RRULE:FREQ=WEEKLY;COUNT=5\r\nSUMMARY:');
+  await call('POST', 'ACCEPTED');
+  const one = (room: string, stamp: string) => RAW.replace('SUMMARY:', 'RECURRENCE-ID:20270118T100000Z\r\nSUMMARY:').replaceAll('20270111T10', '20270118T12').replace('Raum 1', room).replace('T090000Z', stamp);
+  raw = one('Raum 3', 'T110000Z');
+  assert.equal((await call('POST', 'ACCEPTED')).status, 200);
+  raw = one('Raum 2', 'T100000Z');
+  assert.equal((await call('POST', 'TENTATIVE')).status, 200);
+  assert.equal((await shown())!['answer'], 'TENTATIVE');
+  assert.match(String(events[0]!['icalData']), /Raum 3/);
+  assert.doesNotMatch(String(events[0]!['icalData']), /Raum 2/);
+});
+
 test('answering an older mail keeps the attendees of the newer version', async () => {
   await call('POST', 'ACCEPTED');
   Object.assign(events[0]!, { icalData: String(events[0]!['icalData']).replace('SEQUENCE:0', 'SEQUENCE:1').replace('END:VEVENT', 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:carl@ex.com\r\nEND:VEVENT') });

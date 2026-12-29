@@ -25,14 +25,15 @@ export interface ITipRequest {
 
 const METHOD_LINE = /^METHOD:[^\r\n]*\r?\n/im;
 
-/** Characters of time zone rules times date values: about a quarter of a second to read. */
+/** What the calendar parts of one mail may take together: date values, and those times the characters of time zone rules (about a quarter of a second). */
+const MAX_DATES = 1000;
 const MAX_DATE_WORK = 2_000_000;
 
 /**
  * Every date in an own VTIMEZONE is worked out from all of the zone's rules, so a crafted part of a
  * few hundred KB would block the process for many seconds. Such a part is not read as an invitation.
  */
-function tooCostly(vcal: string): boolean {
+function tooCostly(vcal: string, spent: { dates: number; work: number }): boolean {
   const root = parseIcal(vcal);
   if (!root) return false;
   let dates = 0;
@@ -48,18 +49,22 @@ function tooCostly(vcal: string): boolean {
     for (const sub of c.components) visit(sub, zone || sub.name === 'VTIMEZONE');
   };
   visit(root, false);
-  return dates * (rules + tzid) > MAX_DATE_WORK;
+  spent.dates += dates;
+  spent.work += dates * (rules + tzid);
+  return spent.dates > MAX_DATES || spent.work > MAX_DATE_WORK;
 }
 
 /** Pure: the first METHOD:REQUEST calendar part of a raw message (null when none). */
 export function findITipRequest(raw: Buffer | string): ITipRequest | null {
   const text = typeof raw === 'string' ? raw : raw.toString('utf8');
+  const spent = { dates: 0, work: 0 };
   for (const part of extractCalendarParts(text)) {
     const unfolded = part.replace(/\r?\n[ \t]/g, '');
     const method = /^METHOD:(\S+)/im.exec(unfolded)?.[1]?.toUpperCase();
     if (method !== 'REQUEST') continue;
     const vcal = findVCalendar(part);
-    if (!vcal || tooCostly(vcal)) continue;
+    if (!vcal) continue;
+    if (tooCostly(vcal, spent)) return null;
     const parsed = parseCalendarObject(vcal);
     // RFC 5546 §3.2.2: a REQUEST names its ORGANIZER — the REPLY is addressed to it
     if (!parsed?.main.uid || !parsed.main.organizer) continue;

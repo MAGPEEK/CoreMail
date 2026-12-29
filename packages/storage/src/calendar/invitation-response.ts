@@ -36,8 +36,8 @@ interface StoredEvent {
   classification: string | null; showAs: string | null; icalData: string; updatedAt: Date;
 }
 
-/** What an answer does to the stored event: write the request's object, only the own answer, or one occurrence. */
-type Change = 'replace' | 'answer-only' | 'occurrence';
+/** What an answer does to the stored event: write the request's object, only the own answer, one occurrence, or only the answer for it. */
+type Change = 'replace' | 'answer-only' | 'occurrence' | 'occurrence-answer';
 
 export interface Invitation {
   request: ITipRequest;
@@ -89,8 +89,11 @@ export function compareInvitation(request: ITipRequest, storedIcal: string, resp
     const current = stored.overrides.find((o) => o.recurrenceId!.date.getTime() === askedId.getTime());
     const same = !!current && sameTimes(ev, current);
     const order = (ev.sequence ?? 0) - (current?.sequence ?? stored.main.sequence ?? 0);
-    const older = order < 0 || (order === 0 && asked < (stampOf(storedIcal, REQUEST_STAMP, askedId) ?? 0));
-    return { problem: older && !same ? 'outdated' : null, answer: same ? ownPartstat(current, responder) : null, change: 'occurrence' };
+    const known = stampOf(storedIcal, REQUEST_STAMP, askedId) ?? 0;
+    const older = order < 0 || (order === 0 && asked < known);
+    // that version or a newer one is already there: its texts stay
+    const change = same && (older || asked === known) ? 'occurrence-answer' : 'occurrence';
+    return { problem: older && !same ? 'outdated' : null, answer: same ? ownPartstat(current, responder) : null, change };
   }
   // the whole series now, only one occurrence of it so far
   if (!askedId && storedId !== undefined) return { problem: null, answer: null, change: 'replace' };
@@ -160,8 +163,17 @@ export async function storeInvitationAnswer(inv: Invitation, partstat: ITipParts
   const changeKey = Date.now().toString(36);
   const attendees = attendeesWithResponse(ev, responder.email, partstat);
 
-  if (existing && inv.change === 'occurrence') {
+  if (existing && (inv.change === 'occurrence' || inv.change === 'occurrence-answer')) {
     const id = ev.recurrenceId!.date;
+    const held = inv.change === 'occurrence-answer' && partstat !== 'DECLINED'
+      ? parseCalendarObject(existing.icalData)?.overrides.find((o) => o.recurrenceId!.date.getTime() === id.getTime()) : undefined;
+    if (held) {
+      const icalData = upsertOccurrence(existing.icalData, id, {
+        attendees: attendeesWithResponse(held, responder.email, partstat),
+        ...(partstat === 'TENTATIVE' ? { showAs: 'TENTATIVE' } : held.showAs === 'TENTATIVE' ? { showAs: ev.showAs } : {}),
+      });
+      return icalData ? written(await saveCalendarEvent({ event: existing, icalData, keepColumns: true, overrides: { changeKey }, ...at })) : { ok: false, reason: 'invalid' };
+    }
     const icalData = partstat === 'DECLINED'
       ? excludeOccurrence(existing.icalData, id)
       : upsertOccurrence(restoreOccurrence(existing.icalData, id) ?? existing.icalData, id, {

@@ -58,6 +58,9 @@ test('a crafted time zone is not read, whatever its spelling; a normal one is', 
     [`\u00a0RDATE:${many}`, `\u00a0EXDATE;TZID=own:${many}`],
     [`RDATE:\u2028${many}`, `EXDATE;TZID=own:\u2028${many}`],
   ] as const) findITipRequest(mail(zone, exdate));
+  const part = mail(`RDATE:${dates(40)}`, `EXDATE;TZID=own:${dates(900)}`).replace(/ORGANIZER.*\r\n/, '');
+  findITipRequest(['Content-Type: multipart/mixed; boundary=b', '', ...Array.from({ length: 60 }, () => `--b\r\n${part}`), '--b--', ''].join('\r\n'));
+  assert.equal(findITipRequest(mail('', `EXDATE;TZID=W. Europe Standard Time:${dates(30_000)}`)), null);
   assert.ok(performance.now() - t0 < 2000, `${performance.now() - t0} ms`);
 });
 
@@ -69,6 +72,9 @@ test('an older mail never moves a changed occurrence back (same SEQUENCE)', () =
   const stored = withRequestStamp(upsertOccurrence(series, id, { start: newer.event.start, end: newer.event.end, sequence: 0 })!, newer.vcal, id);
   assert.equal(compareInvitation(at('12', '20260101T093000Z'), stored, ME).problem, 'outdated');
   assert.equal(compareInvitation(at('16', '20260101T110000Z'), stored, ME).problem, null);
+  // same times: an older mail only changes the answer, a newer one brings its texts
+  assert.equal(compareInvitation(at('15', '20260101T093000Z'), stored, ME).change, 'occurrence-answer');
+  assert.equal(compareInvitation(at('15', '20260101T110000Z'), stored, ME).change, 'occurrence');
 });
 
 test('one occurrence changes only itself; without its series it is refused', () => {
