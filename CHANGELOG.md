@@ -18,7 +18,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ### Changed
 
 - Webmail, Settings → Security → Mail certificate: each file (.p12, .cer, .crt) now says what it is for, and the page
-  says that the webmail itself needs no download. The section on contacts says how to get their certificate.
+  says that the webmail itself needs no download. The section on contacts says how to get their certificate. An expired certificate is named as expired.
 
 ---
 
