@@ -110,15 +110,14 @@ same source as Autodiscover and the MWA page **Settings → External clients**.
 
 ## S/MIME
 
-Signing, encrypting and decrypting happen in the mail program, with a certificate installed there;
-the server holds no S/MIME private keys.
+The webmail signs, encrypts and opens S/MIME mail with the key kept on the server ([smime.md](smime.md)). Every other
+program does it itself, with a certificate and key installed there: the user exports them as a `.p12` file in
+Settings → Security → "Mail certificate (S/MIME)". The server never signs or encrypts mail sent by these programs.
 
 * **IMAP / POP3 + SMTP submission** programs with S/MIME support work: a message the program signed or
   encrypted is sent as submitted, and received mail reaches the program with its S/MIME parts unchanged.
 * **MAPI over HTTP**: sending signed or encrypted mail is not supported. The server builds the sent
   message from the fields of the submitted one, so the signature or encryption is lost.
-* **Webmail**: cannot sign, encrypt or decrypt. It shows that a received mail is encrypted and the result
-  of the signature check; open encrypted mail in a mail program that has the certificate.
 
 ## DNS records
 

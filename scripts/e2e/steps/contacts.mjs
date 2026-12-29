@@ -1,8 +1,9 @@
 // Step contacts (9.5): structured contacts and contact groups — CardDAV PUT of a
 // multi-value vCard and a group, read back over REST; a REST edit keeps the
 // CardDAV-only properties; the group expands to recipients; notes categories.
+// 12.8: .vcf preview, import with duplicates, export, a contact sent as an attachment.
 import { randomUUID } from 'node:crypto';
-import { check, assert, creds, http, basic, session } from '../lib.mjs';
+import { check, assert, creds, http, basic, session, waitFor } from '../lib.mjs';
 
 export async function run(state) {
   const c = creds();
@@ -110,6 +111,52 @@ export async function run(state) {
     assert(!/^EMAIL/m.test(g.text), `injected property:\n${g.text}`);
     await http('DELETE', `/api/v1/contacts/groups/${evilId}`, { token: t });
     return 'unsafe member dropped';
+  });
+
+  await check('contacts: .vcf preview, import without and with duplicates, export; sent as an attachment and imported by the recipient', async () => {
+    const t = await tok(), tA = await session(state, 'a', state.users.a.email, c.userA);
+    const run = randomUUID().slice(0, 8), [anna, bert] = [`anna-${run}@vcf-e2e.test`, `bert-${run}@vcf-e2e.test`];
+    const person = (name, email, ...more) => vcf('VERSION:3.0', `UID:vcf-${email}`, `N:${name};;;;`, `FN:${name}`, `EMAIL;TYPE=INTERNET:${email}`, ...more);
+    const upload = async (path, text, token = t) => {
+      const body = new FormData();
+      body.append('file', new Blob([text], { type: 'text/vcard' }), 'people.vcf');
+      const r = await http('POST', `/api/v1/contacts/import${path}`, { token, body });
+      assert(r.status === 200, `import${path} ${r.status} ${r.text.slice(0, 200)}`);
+      return r.json;
+    };
+    const mine = async (token, email) => (await http('GET', `/api/v1/contacts?q=${encodeURIComponent(email)}`, { token })).json.filter((x) => x.kind !== 'user' && x.email === email);
+    const counts = (r) => `${r.created}/${r.updated}/${r.unchanged}/${r.failed}`;
+    try {
+      assert(counts(await upload('?duplicates=update', person('Anna', anna))) === '1/0/0/0', 'first import');
+      const both = person('Anna', anna, 'TEL;TYPE=CELL:+49 170 5550777') + person('Bert', bert);
+      const p = await upload('/preview', both);
+      assert(p.cards.map((x) => `${x.name}:${x.duplicate}`).join() === 'Anna:true,Bert:false' && p.unreadable === 0, JSON.stringify(p));
+      assert((await mine(t, bert)).length === 0, 'the preview stored something');
+      const update = counts(await upload('?duplicates=update', both));
+      const again = counts(await upload('?duplicates=update', both));
+      const second = counts(await upload('?duplicates=create', person('Bert', bert)));
+      assert(update === '1/1/0/0' && again === '0/0/2/0' && second === '1/0/0/0', `created/updated/unchanged/failed: ${update}, ${again}, ${second}`);
+      const [a] = await mine(t, anna);
+      assert(a?.mobile === '+49 170 5550777' && (await mine(t, bert)).length === 2, `Anna ${JSON.stringify(a)}`);
+
+      const file = await http('GET', `/api/v1/contacts/${a.id}/vcf`, { token: t });
+      assert(file.status === 200 && /^text\/vcard/.test(file.headers.get('content-type')) && file.text.includes(anna), `export ${file.status}`);
+      const subject = `E2E contact ${run}`, mail = new FormData();
+      for (const [k, v] of Object.entries({ to: state.users.a.email, subject, bodyText: 'a contact' })) mail.append(k, v);
+      mail.append('attachments', new Blob([file.text], { type: 'text/vcard' }), 'Anna.vcf');
+      const sent = await http('POST', '/api/v1/mail/send', { token: t, body: mail });
+      assert(sent.status === 200, `send ${sent.status} ${sent.text.slice(0, 200)}`);
+      const m = await waitFor(async () => (await http('GET', `/api/v1/mail/search?q=${encodeURIComponent(run)}`, { token: tA })).json?.messages?.[0], { timeout: 30_000, what: 'mail with the contact' });
+      const att = (await http('GET', `/api/v1/mail/messages/${m.id}?markRead=false`, { token: tA })).json.attachments[0];
+      assert(att?.filename === 'Anna.vcf', JSON.stringify(att));
+      const foreign = await http('POST', '/api/v1/contacts/import/preview', { token: t, body: { attachmentId: att.id } });
+      assert(foreign.status === 404, `B imports from A's mail: ${foreign.status}`);
+      const r = await http('POST', '/api/v1/contacts/import?duplicates=update', { token: tA, body: { attachmentId: att.id } });
+      assert(r.status === 200 && counts(r.json) === '1/0/0/0' && (await mine(tA, anna))[0]?.mobile === '+49 170 5550777', `A: ${r.status} ${r.text.slice(0, 200)}`);
+      return `created/updated/unchanged/failed: ${update}, repeated ${again}, as new ${second}; phone number arrives with the mail`;
+    } finally {
+      for (const token of [t, tA]) for (const email of [anna, bert]) for (const x of await mine(token, email)) await http('DELETE', `/api/v1/contacts/${x.id}`, { token });
+    }
   });
 
   await check('notes: categories are stored and filterable; colours are case-insensitive', async () => {

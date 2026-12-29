@@ -55,6 +55,7 @@ Nicht gedacht ist CoreMail für große Anbieter mit Tausenden Postfächern auf e
 - **Webmail:** Mail, Kalender mit Serienterminen, Kontakte und Kontaktlisten, Aufgaben mit Nachverfolgungs-Flags, Notizen, freigegebene Postfächer, Ordnerberechtigungen, Regeln, Abwesenheitsnotiz, Suche.
 - **Mail-Sicherheit:** SPF, DKIM (Signieren und Prüfen), DMARC, ARC, DNSBL, Greylisting, Anhangfilter, Quarantäne; rspamd-Spambewertung und ClamAV-Virenscan als optionale Container.
 - **Anmeldung:** Zwei-Faktor-Authentifizierung (TOTP, WebAuthn, Backup-Codes), App-Passwörter für Mail-Apps, SSO über OIDC, LDAP / Active Directory, Sperre bei Brute-Force-Versuchen.
+- **S/MIME:** Die Webmail signiert, verschlüsselt und öffnet Mails; jedes Postfach bekommt ein Zertifikat von einer CA der eigenen Organisation ([docs/smime.md](docs/smime.md)).
 - **Zertifikate:** Let's Encrypt eingebaut, mit automatischer Verlängerung und eingebautem HTTPS-Proxy.
 - **Sicherungen:** verschlüsselte Postfach- und Datenbanksicherungen mit Wiederherstellung im Admin-Panel.
 - **Verwaltung:** Admin-Rollen, die sich auf Domains beschränken lassen, Audit-Log, Nachrichtenablaufverfolgung, Warteschlangen, Protokollschalter pro Domain und Postfach, Admin-CLI `coremail` und eine MCP-Schnittstelle für KI-Assistenten und MCP-Clients (ab Werk aus, [docs/mcp.md](docs/mcp.md)).
@@ -121,6 +122,7 @@ Upgrade von einer älteren Version: lies vorher die [Versionshistorie](docs/vers
 - [Docker-Betrieb](docs/deployment-docker.md) und [Sicherheitshärtung](docs/deployment-security.md)
 - [Client-Einrichtung](docs/clients.md): Desktop-Clients ([MAPI over HTTP](docs/mapi.md)), Telefone ([ActiveSync](docs/activesync.md)), Thunderbird und Apple
 - [Zertifikate und Let's Encrypt](docs/certificates.md)
+- [S/MIME](docs/smime.md): signierte und verschlüsselte Mails, Austausch von Zertifikaten (englisch)
 - [Sicherung und Wiederherstellung](docs/backup.md)
 - [Admin-Rollen](docs/rbac.md), [Branding](docs/branding.md), [Admin-CLI](docs/cli.md)
 - [Selbstregistrierung](docs/self-registration.md): Benutzer legen ihr Postfach selbst an (standardmäßig aus)

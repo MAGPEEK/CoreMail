@@ -1,0 +1,116 @@
+# S/MIME: signed and encrypted mail
+
+Since 12.8.0 the webmail signs, encrypts and opens S/MIME mail. Every mailbox gets a certificate from a
+certificate authority (CA) of your own organisation; nobody has to install anything for mail inside the
+organisation. This page is for users and administrators. Threat model, rules and data model:
+[plans/smime-security.md](plans/smime-security.md).
+
+**The keys are on the mail server. The server can read encrypted mail.** Encryption protects mail on the
+way, at the recipient's provider, and in a stolen copy of the database or a backup without the master
+key. It does not protect against whoever runs this server.
+
+## For users
+
+Settings → Security → "Mail certificate (S/MIME)".
+
+| Setting | Meaning |
+|---|---|
+| Sign my mail | Default of the organisation, never, inside the organisation, always |
+| Encrypt when every recipient has a certificate | Off by default. When one certificate is missing, the mail goes out unencrypted to everybody |
+| Verify signatures of incoming messages | On by default |
+| Certificates of contacts | People outside whose certificate you accepted |
+
+In the compose window "Protection" selects "Not protected", "Signed" or "Signed and encrypted" for one mail.
+Encrypted mail is always signed too.
+
+A mail is **not sent**, and the draft stays, when:
+
+- a recipient has no valid certificate and you chose encryption (the addresses are listed);
+- there is a Bcc recipient: the encrypted mail would reveal the address;
+- you answer or forward an encrypted mail without encryption. You can confirm this; the quoted text then
+  leaves unencrypted;
+- your mailbox has no certificate.
+
+### Exchange certificates with somebody outside
+
+1. **They get yours.** Send a signed mail, or send the file from "Download certificate" (`.cer`).
+2. **You get theirs.** Ask for a signed mail and choose "Accept certificate…" above the text. Or ask for a
+   `.cer`, `.crt` or `.p7b` file and use "Use as certificate of a contact…" on the attachment, or
+   "Import certificate file…" in the settings.
+3. **Compare the fingerprint** with the person, for example by phone, before you accept. Nobody else
+   confirmed that the certificate belongs to this address.
+4. Now you can encrypt to each other. An answer to an encrypted mail is encrypted by itself.
+
+When a contact signs with another certificate, the webmail says so and keeps using the old one until you
+accept the new one. An expired certificate counts as missing. Accepted certificates are yours alone; other
+users and administrators do not see them.
+
+People outside do not know your organisation's CA. Their mail program shows a **warning** on your signature
+until they import the CA certificate ("Download CA certificate") or accept your certificate; some programs
+also refuse to encrypt before that. For this reason mail to the outside is not signed by default.
+
+### Limits
+
+- **The subject stays readable**, and so do sender, recipients and date.
+- The search finds an encrypted mail by its subject and addresses, not by its text.
+- **Drafts are not encrypted** on the server, nor are their attachments.
+- Rules and forwarding move the original. The new recipient cannot open it without your key.
+- Only the outer layer of a mail is opened. An encrypted mail attached to another mail stays a file.
+- Remote images in encrypted mail are never loaded.
+- Attachments of encrypted mail are checked for malware when the mail is opened, not when it arrives.
+- Only certificates of your organisation read as confirmed. No public CA is trusted for signatures yet; accept such
+  certificates like any other.
+- **Phones and desktop programs** get the original and need your key: "Export for other mail programs…"
+  gives a `.p12` file with certificate and key. Whoever has the file and its password can read your
+  encrypted mail and sign as you. Mail these programs send is not signed or encrypted by the server.
+  Export again after a renewal, and keep the old key in the program for old mail.
+
+## For administrators
+
+Admin panel → Infrastructure → "Mail certificates (S/MIME)", and the tab "Mail certificate" of a mailbox or shared
+mailbox. Roles: [rbac.md](rbac.md). Creating, renewing and deleting the CA and exporting keys need the role
+Organization Management and a sign-in with a second factor.
+
+- **Create the CA** with the name of the organisation. Every active mailbox and shared mailbox then gets a
+  certificate (RSA-3072, two years), new ones within minutes. The CA is valid ten years and only for
+  mail addresses of your domains.
+- **A domain added later** is not covered. The page lists it; "Renew CA certificate" adds it. The key stays the
+  same and existing certificates stay valid.
+- **Renewal** is automatic 30 days before the end. The old key stays for old mail.
+- **Import** a `.p12` when you have a certificate of a public CA for a mailbox. People outside then see no
+  warning. It replaces the issued certificate; its renewal is yours.
+- **Revoke** when a device with an exported key is lost. The server stops using the certificate at once and
+  puts it on the revocation list. Old mail stays readable. With automatic issue on, the mailbox gets a new certificate.
+- **Export** of a mailbox key notifies its owner and is in the audit log, like every other step (`smime.*`).
+- **Delete the CA**: every issued certificate ends, the revocation list disappears, old mail stays readable.
+- A certificate of a **shared mailbox** works for everybody who may read it or send as it.
+
+The CA certificate and the revocation list are public, without sign-in and over plain HTTP:
+
+```
+http://<public host name>/pki/mail-ca.crt
+http://<public host name>/pki/mail-ca.crl
+```
+
+Certificates contain the second address. Keep port 80 reachable from outside when partners check revocation;
+only people who imported the CA certificate do.
+
+### Keys, backup and restore
+
+- Private keys are in the database, encrypted with the master key: `MFA_ENCRYPTION_KEY`, or `JWT_SECRET` +
+  `PEPPER` without it. Database **and** master key together open every encrypted mail.
+- The database backup contains the keys in this form; a mailbox backup contains the encrypted originals and
+  no key. **To read old mail after a restore you need the database backup and the master key.** Keep the
+  master key off the server ([backup.md](backup.md)).
+- With another master key the page says that the keys cannot be read, encrypted mail stays closed, signing and
+  encrypting are refused and nothing is issued. Start with the right key again; do not delete the CA.
+- Setting `MFA_ENCRYPTION_KEY` later is safe: the keys are encrypted again with it at the next start.
+
+## API
+
+Webmail: `/api/v1/smime` (`settings`, `certificate`, `certificate.cer`, `certificate/export`, `recipients`, `contacts`,
+`contacts/inspect`). `POST /api/v1/mail/send` takes `smime: none | sign | encrypt` and answers 409 with
+`SMIME_NO_OWN_CERT`, `SMIME_RECIPIENT_CERT_MISSING` (`missing`: addresses), `SMIME_BCC`, `SMIME_REPLY_PLAIN`
+(repeat with `confirmPlain: true`) or `SMIME_KEYS_UNREADABLE`. A message detail has the result in `smime`.
+Administration: `/api/v1/admin/smime`. Fields: [plans/smime-security.md](plans/smime-security.md) section 9.3.
+E2E steps: `smime` and `smime-keys` ([e2e.md](e2e.md)).

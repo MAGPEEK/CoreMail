@@ -256,6 +256,7 @@ export async function run() {
       const insert = (id, user, fingerprint) => psql(db, `SET session_replication_role = replica; INSERT INTO user_certificates(id,"userId",fingerprint,subject,issuer,"notBefore","notAfter","storagePath")
         VALUES ('${id}','${user}','${fingerprint}','CN=x','CN=y',now(),now(),'smime/${id}')`);
       const fails = (fn) => { try { fn(); return false; } catch (err) { return /duplicate key/.test(String(err.stderr ?? err.message)); } };
+      psql(db, `SET session_replication_role = replica; INSERT INTO smime_settings(id,"userId","autoSign","autoEncrypt","updatedAt") VALUES ('s1','user1',true,true,now())`);
       insert('c1', 'user1', 'aa'); insert('c2', 'user1', 'bb'); insert('c3', 'user2', 'cc');
       assert(fails(() => insert('c4', 'user2', 'aa')), 'control: the 12.7.0 fingerprint is not unique for all users');
       const r = schemaSync(db);   // without COREMAIL_ALLOW_SCHEMA_DATA_LOSS
@@ -263,11 +264,13 @@ export async function run() {
       const idx = indexes(db, 'user_certificates');
       assert(idx.includes('user_certificates_userId_fingerprint_key') && !idx.includes('user_certificates_fingerprint_key'), `indexes ${idx}`);
       assert(psql(db, `SELECT string_agg(id, ',' ORDER BY id) FROM user_certificates`) === 'c1,c2,c3', 'certificates lost');
+      const old = psql(db, `SELECT "autoSign", "autoEncrypt", "verifyIncoming", sign IS NULL FROM smime_settings`);
+      assert(old === 't|t|t|t', `S/MIME settings of 12.7.0: ${old}`);
       insert('c4', 'user2', 'aa');
       assert(fails(() => insert('c5', 'user1', 'aa')), 'the same user can store a fingerprint twice');
       const again = schemaSync(db);
       assert(again.code === 0 && /Schema applied \(attempt 1/.test(again.out), `re-run: ${again.out.slice(-300)}`);
-      return 'applied, 3 certificates kept, a second user may store the same fingerprint';
+      return 'applied, 3 certificates and the S/MIME settings kept, a second user may store the same fingerprint';
     });
   } finally {
     for (const db of DBS) { try { psql('postgres', `DROP DATABASE IF EXISTS ${db}`); } catch { /* ignore */ } }

@@ -124,15 +124,14 @@ the outbound queue job (`OutboundJob.dsn`).
 - Junk (spam verdict or the user's junk sender list) is never forwarded by an
   admin forwarding or an inbox-rule forward/redirect; it stays in the Junk
   folder (a "forward and delete" rule keeps the local copy then).
-- S/MIME: an encrypted message is stored as received; the server never decrypts,
-  and it never signs or encrypts mail it sends. The delivery records in
+- S/MIME: an encrypted message is stored as received and relayed mail is never signed, encrypted or decrypted;
+  the webmail does this when it sends and opens a message ([smime.md](smime.md)). The delivery records in
   `Message.smimeMeta` that a message is encrypted (enveloped or
   authenticated-enveloped data) and the result of the signature check, for user
   and shared mailboxes. Only the root of the message counts, checked are the
   octets as stored (after the transport rules), and the certificate is judged at
-  the arrival. No certification authority is trusted for mail yet, so a correct
-  signature reads "not confirmed". Opaque signed mail is recorded as signed, but
-  not checked. A user can switch the signature check off for the own mailbox. The malware checks cannot look into encrypted content. OpenPGP
+  the arrival. Only certificates of the organisation's own mailboxes are trusted; another
+  correct signature reads "not confirmed" or, after the user accepted the certificate, "accepted by you". A user can switch the signature check off for the own mailbox. The malware checks at delivery cannot look into encrypted content. OpenPGP
   signatures are not checked.
 - **relayed**: after an external delivery to a next hop that does not
   advertise DSN. When the next hop does advertise DSN, nodemailer passes
