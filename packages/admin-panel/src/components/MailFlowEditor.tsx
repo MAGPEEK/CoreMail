@@ -51,7 +51,7 @@ export function MailFlowEditor({ path, kind }: {
     <section aria-labelledby={field('h')} className="space-y-3">
       <div className="flex items-center gap-2">
         <Waypoints size={14} className="text-fg-subtle" aria-hidden="true" />
-        <h3 id={field('h')} className="text-xs font-semibold text-fg-muted">{t('mflow_title')}</h3>
+        <h3 id={field('h')} className="text-base font-semibold text-fg">{t('mflow_title')}</h3>
       </div>
       <p className="text-xs text-fg-subtle">{t('mflow_hint')}</p>
       <WriteGuard area="recipients" className="space-y-3">

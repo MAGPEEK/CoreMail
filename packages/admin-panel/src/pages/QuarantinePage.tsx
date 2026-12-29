@@ -106,7 +106,7 @@ function DetailPanel({ id, onClose, onRelease, onDelete }: {
         <div className="flex items-center justify-between px-5 py-4 border-b border-line bg-surface-2 shrink-0">
           <div className="flex items-center gap-2">
             <Eye size={16} className="text-fg-subtle" aria-hidden="true" />
-            <h2 id={titleId} className="font-semibold text-fg text-sm">{t('quar_detail_title')}</h2>
+            <h2 id={titleId} className="text-base font-semibold text-fg">{t('quar_detail_title')}</h2>
           </div>
           <button type="button" onClick={onClose} aria-label={t('action_close')} className="btn-icon">
             <X size={16} aria-hidden="true" />

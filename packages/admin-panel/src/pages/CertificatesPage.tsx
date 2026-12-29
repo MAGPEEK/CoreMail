@@ -393,7 +393,7 @@ export function CertificatesPage() {
                   <GroupSummary group={group} />
                   {/* what only the rows tell; one sign is enough */}
                   {!open && (
-                    <span className="[&>*+*]:hidden">
+                    <span className="empty:hidden [&>*+*]:hidden">
                       {group.certs.map((cert) => <CertWarningSign key={cert.id} cert={cert} allCerts={certs} />)}
                     </span>
                   )}

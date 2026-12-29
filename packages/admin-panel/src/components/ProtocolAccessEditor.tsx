@@ -78,7 +78,7 @@ export function ProtocolAccessEditor({ path, area }: {
     <section aria-labelledby={headingId} className="space-y-3">
       <div className="flex items-center gap-2">
         <Network size={14} className="text-fg-subtle" aria-hidden="true" />
-        <h3 id={headingId} className="text-xs font-semibold text-fg-muted">{t('proto_title')}</h3>
+        <h3 id={headingId} className="text-base font-semibold text-fg">{t('proto_title')}</h3>
       </div>
       <p className="text-xs text-fg-subtle">{t(HINT_KEYS[view.level])}</p>
       <WriteGuard area={area}>

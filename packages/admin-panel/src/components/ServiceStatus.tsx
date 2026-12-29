@@ -101,7 +101,7 @@ export function ServiceStatus() {
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(290px,100%),1fr))] gap-3">
         {groups.map((g) => (
           <section key={g.titleKey} className="rounded-xl border border-line bg-surface px-4 py-3">
-            <h3 className="mb-1 text-sm text-fg-muted">{t(g.titleKey)}</h3>
+            <h3 className="mb-1 text-base font-semibold text-fg">{t(g.titleKey)}</h3>
             <ul>{g.rows.map((row) => <Row key={row.id} row={row} />)}</ul>
           </section>
         ))}

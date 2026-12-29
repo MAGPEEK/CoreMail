@@ -334,7 +334,7 @@ function QueueSettingsView() {
   const steps = retrySteps(vals?.retryBackoffDelaySec ?? 60);
   const set = (k: keyof QueueSettings, v: number | boolean) => setVals((prev) => (prev ? { ...prev, [k]: v } : prev));
   const card = 'card divide-y divide-line px-4';
-  const heading = 'mb-2 text-sm font-semibold text-fg-muted';
+  const heading = 'mb-2 text-base font-semibold text-fg';
 
   return (
     <div className={PAGE_CLASS}>

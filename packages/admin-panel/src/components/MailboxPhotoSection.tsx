@@ -50,7 +50,7 @@ export function MailboxPhotoSection({ userId, email, photo }: { userId: string; 
           : <Loader2 size={16} className="animate-spin text-fg-subtle" aria-hidden="true" />}
       </div>
       <div className="space-y-1">
-        <h3 className="text-xs font-medium text-fg-subtle">{t('mbox_photo_title')}</h3>
+        <h3 className="text-base font-semibold text-fg">{t('mbox_photo_title')}</h3>
         <Can area="recipients" access="write">
           <button type="button" className="btn-secondary text-xs flex items-center gap-1 text-danger-fg" disabled={remove.isPending}
             onClick={async () => {

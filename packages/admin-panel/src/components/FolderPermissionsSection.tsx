@@ -58,7 +58,7 @@ export function FolderPermissionsSection({ basePath, ownerUserId }: {
     <section aria-labelledby={headingId} className="space-y-3">
       <div className="flex items-center gap-2">
         <FolderLock size={14} className="text-fg-subtle" aria-hidden="true" />
-        <h3 id={headingId} className="text-xs font-semibold text-fg-muted">Ordnerberechtigungen</h3>
+        <h3 id={headingId} className="text-base font-semibold text-fg">Ordnerberechtigungen</h3>
       </div>
       <p className="text-xs text-fg-subtle">
         Rechte anderer Benutzer auf einzelne Ordner dieses Postfachs. „Standard" gilt für alle Benutzer ohne eigenen Eintrag.
@@ -166,7 +166,7 @@ function FolderPermissionsEditor({ path, overviewKey, ownerUserId, folderLabel, 
 
   return (
     <div role="group" aria-labelledby={headingId} className="border border-line rounded-lg p-3 space-y-3">
-      <h4 id={headingId} className="text-base font-semibold text-fg">Berechtigungen – {view.folderName}</h4>
+      <h4 id={headingId} className="text-sm font-semibold text-fg">Berechtigungen – {view.folderName}</h4>
       <WriteGuard area="recipients" className="space-y-3">
         <GranteeList
           entries={entries}

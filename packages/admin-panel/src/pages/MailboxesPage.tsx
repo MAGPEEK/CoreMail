@@ -562,7 +562,7 @@ export function MailboxesPage() {
 
             {/* Quota / usage */}
             <section aria-label={t('mbox_detail_total_storage')} className="space-y-2">
-              <h3 className="text-xs font-medium text-fg-subtle flex items-center gap-1.5">
+              <h3 className="text-base font-semibold text-fg flex items-center gap-1.5">
                 <HardDrive size={12} className="text-accent-fg" aria-hidden="true" /> {t('mbox_detail_total_storage')}
               </h3>
               <QuotaBar used={detail?.id === active.id ? detail.usedBytes : active.usedBytes}

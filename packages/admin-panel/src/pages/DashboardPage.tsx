@@ -175,7 +175,7 @@ function SectionTitle({ icon: Icon, title, action }: { icon: React.ElementType; 
   return (
     <div className="flex items-center gap-2 mb-3">
       <Icon size={15} className="text-fg-subtle" />
-      <h2 className="text-sm font-semibold text-fg-muted">{title}</h2>
+      <h2 className="text-base font-semibold text-fg">{title}</h2>
       {action && <div className="ml-auto">{action}</div>}
     </div>
   );
