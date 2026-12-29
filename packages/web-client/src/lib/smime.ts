@@ -100,11 +100,11 @@ export function smimeStopOf(err: unknown): SmimeStop | null {
 
 export type StopAction = 'signOnly' | 'removeMissing' | 'sendPlain' | 'sendEncrypted' | 'sendUnprotected';
 
-/** What the stop dialog offers besides "Cancel": the less protected way first, the safe one last. */
-export function stopActions(stop: SmimeStop): StopAction[] {
+/** What the stop dialog offers besides "Cancel": the less protected way first, the safe one last. `othersLeft`: a recipient stays when the missing ones are removed. */
+export function stopActions(stop: SmimeStop, othersLeft: boolean): StopAction[] {
   switch (stop.code) {
     case 'SMIME_NO_OWN_CERT': return ['sendUnprotected'];
-    case 'SMIME_RECIPIENT_CERT_MISSING': return stop.missing.length ? ['signOnly', 'removeMissing'] : ['signOnly'];
+    case 'SMIME_RECIPIENT_CERT_MISSING': return stop.missing.length && othersLeft ? ['signOnly', 'removeMissing'] : ['signOnly'];
     case 'SMIME_BCC': return ['signOnly'];
     case 'SMIME_REPLY_PLAIN': return ['sendPlain', 'sendEncrypted'];
     case 'SMIME_KEYS_UNREADABLE': return [];

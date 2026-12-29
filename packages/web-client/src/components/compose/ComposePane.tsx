@@ -948,7 +948,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
       )}
       {templates.element}
       {/* only once the draft is there: loading it would undo the choice */}
-      {stop && !busy && draftLoaded.current && <SmimeStopDialog stop={stop} onAction={onStopAction} onClose={() => { confirmPlain.current = false; setStop(null); }} />}
+      {stop && !busy && draftLoaded.current && <SmimeStopDialog stop={stop} othersLeft={[to, cc, bcc].some((v) => withoutAddresses(v.entries, stop.missing).length > 0)} onAction={onStopAction} onClose={() => { confirmPlain.current = false; setStop(null); }} />}
       {dialog?.kind === 'a11y' && (
         <AccessibilityDialog issues={dialog.issues} onShow={showIssue} onApplyAlt={applyImageAlt} onClose={() => setDialog(null)} />
       )}

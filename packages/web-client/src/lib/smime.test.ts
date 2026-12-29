@@ -52,14 +52,15 @@ test('recipient marks: only a known certificate is positive', () => {
 
 test('stops: every 409 code of the contract and its choices', () => {
   const stop = (code: string, extra = {}) => smimeStopOf({ code, status: 409, ...extra });
-  assert.deepEqual(stopActions(stop('SMIME_NO_OWN_CERT')!), ['sendUnprotected']);
-  assert.deepEqual(stopActions(stop('SMIME_RECIPIENT_CERT_MISSING', { missing: ['a@b.test', 3] })!), ['signOnly', 'removeMissing']);
+  assert.deepEqual(stopActions(stop('SMIME_NO_OWN_CERT')!, true), ['sendUnprotected']);
+  assert.deepEqual(stopActions(stop('SMIME_RECIPIENT_CERT_MISSING', { missing: ['a@b.test', 3] })!, true), ['signOnly', 'removeMissing']);
+  assert.deepEqual(stopActions(stop('SMIME_RECIPIENT_CERT_MISSING', { missing: ['a@b.test'] })!, false), ['signOnly'], 'nobody would be left');
   assert.deepEqual(stop('SMIME_RECIPIENT_CERT_MISSING', { missing: ['a@b.test', 3] })!.missing, ['a@b.test']);
-  assert.deepEqual(stopActions(stop('SMIME_BCC')!), ['signOnly']);
-  assert.deepEqual(stopActions(stop('SMIME_REPLY_PLAIN')!), ['sendPlain', 'sendEncrypted']);
+  assert.deepEqual(stopActions(stop('SMIME_BCC')!, true), ['signOnly']);
+  assert.deepEqual(stopActions(stop('SMIME_REPLY_PLAIN')!, true), ['sendPlain', 'sendEncrypted']);
   // the highlighted button is never one that lowers the protection
   assert.deepEqual((['signOnly', 'removeMissing', 'sendPlain', 'sendEncrypted', 'sendUnprotected'] as const).filter(isSafeStopAction), ['removeMissing', 'sendEncrypted']);
-  assert.deepEqual(stopActions(stop('SMIME_KEYS_UNREADABLE')!), []);
+  assert.deepEqual(stopActions(stop('SMIME_KEYS_UNREADABLE')!, true), []);
   assert.equal(smimeStopOf({ code: 'SMIME_BCC', status: 500 }), null);
   assert.equal(smimeStopOf({ code: 'OTHER', status: 409 }), null);
   assert.equal(smimeStopOf(null), null);
