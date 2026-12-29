@@ -50,6 +50,7 @@ import { followUpStatusOf } from '../lib/followUp.js';
 import { useFollowUp } from '../hooks/useFollowUp.js';
 import { conversationKey, sortParams } from '../lib/conversationOrder.js';
 import { cardStack, listCommandTargets, participantsLabel, showCount, singleMessageFolder, threadActionBody, threadIdsInFolder, toConversationPage, type ConversationPage, type ThreadCommand } from '../lib/conversationView.js';
+import { listNeighbour, neighbourOf } from '../lib/openAfterRemoval.js';
 import { threadQuery, useThread } from '../hooks/useThread.js';
 import { useOwnEmail } from '../hooks/useOwnEmail.js';
 import { listTarget, tabStopIndex } from '../lib/rovingFocus.js';
@@ -777,23 +778,24 @@ export function MessageList({ folderId, leading }: Props) {
   /** After the open mail leaves the list, the next one opens. */
   const selectAfterRemoval = (removed: string[]) => {
     const gone = new Set(removed);
-    const neighbourOf = (id: string) => {
-      const idx = orderedIds.indexOf(id);
-      return orderedIds.slice(idx + 1).find((o) => !gone.has(o))
-        ?? orderedIds.slice(0, Math.max(idx, 0)).reverse().find((o) => !gone.has(o))
-        ?? null;
-    };
     // Focus inside the list must not fall to <body> when its row disappears
     const focusRowId = rowWithFocus();
     if (focusRowId && gone.has(focusRowId)) {
-      const neighbour = neighbourOf(focusRowId);
+      const neighbour = neighbourOf(orderedIds, focusRowId, gone);
       if (neighbour) focusRow(neighbour);
     }
     if (selectedMessageId && gone.has(selectedMessageId)) {
-      openRow(neighbourOf(selectedMessageId));
+      openRow(neighbourOf(orderedIds, selectedMessageId, gone));
     }
     clearSelection();
   };
+  useEffect(() => {
+    listNeighbour.current = (id) => {
+      const next = neighbourOf(orderedIds, id, new Set([id]));
+      return () => openRow(next);
+    };
+    return () => { listNeighbour.current = null; };
+  });
 
   // ── 10.10: collapsed conversation rows act on their whole thread in this folder ──
   const threadOf = (item: Target) => (item.single ? undefined : threadRow(item.id));

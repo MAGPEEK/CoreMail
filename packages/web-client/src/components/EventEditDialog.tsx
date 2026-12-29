@@ -18,7 +18,7 @@ import { usePhotoForAddress } from '../hooks/useUserPhoto.js';
 import { fmt, useT } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
 import { confirmDialog } from '../lib/confirm.js';
-import { deleteAlreadyDone } from '../lib/calendarDelete.js';
+import { deleteAlreadyDone, deleteConfirmKeys, type DeletedEvent } from '../lib/calendarDelete.js';
 import { toastError } from '../lib/errors.js';
 
 /**
@@ -214,7 +214,7 @@ export function EventEditDialog({
       setAllDay(existing.allDay ?? false);
       setLocation(existing.location ?? '');
       setDescription(existing.description ?? '');
-      setNotesFormatted(hasFormattedEventText(existing.description ?? ''));
+      setNotesFormatted(!!existing.descriptionHtml || hasFormattedEventText(existing.description ?? ''));
       setClassification(existing.classification ?? 'PUBLIC');
       setAttendees(existing.attendees ?? []);
       setShowAs(existing.showAs ?? 'BUSY');
@@ -336,10 +336,11 @@ export function EventEditDialog({
 
   const deleteMut = useMutation({
     // 10.14.0: a 404 means the event is already gone — done from the user's view
-    mutationFn: () => api.delete(`/calendar/events/${eventId}${occurrenceQuery}`)
-      .catch((e: unknown) => { if (!deleteAlreadyDone(e)) throw e; }),
-    onSuccess: () => {
-      toast.success(t(isOccurrence ? 'dlg_ev_occ_deleted' : 'dlg_ev_deleted'));
+    mutationFn: () => api.delete<DeletedEvent>(`/calendar/events/${eventId}${occurrenceQuery}`)
+      .catch((e: unknown) => { if (!deleteAlreadyDone(e)) throw e; return null; }),
+    onSuccess: (deleted) => {
+      if (deleted?.organizerInformed === false) toast.error(t('dlg_ev_deleted_uninformed'), { duration: 8000 });
+      else toast.success(t(isOccurrence ? 'dlg_ev_occ_deleted' : 'dlg_ev_deleted'));
       // Drop (not invalidate) the open dialog's own detail query: a refetch would GET the
       // deleted event, get 404 and toast "Event not found" through the global QueryCache.
       const own = ['event', eventId, occurrence];
@@ -669,7 +670,7 @@ export function EventEditDialog({
             <AlignLeft size={18} className="text-fg-subtle mt-2 shrink-0" />
             {notesFormatted ? (
               <div className="flex-1 min-w-0 pt-1.5">
-                <EventNotes text={description} label={t('dlg_ev_notes')} />
+                <EventNotes text={description} html={existing?.descriptionHtml} label={t('dlg_ev_notes')} />
                 {!readOnly && (
                   <button type="button" className="mt-2 text-xs text-accent-fg hover:underline" onClick={() => setNotesFormatted(false)}>
                     {t('dlg_ev_notes_edit')}
@@ -707,13 +708,11 @@ export function EventEditDialog({
             {isEdit && !readOnly && (
               <button
                 onClick={async () => {
-                  const ok = await confirmDialog(isOccurrence
-                    ? { title: t('confirm_occurrence_delete_title'), message: t('confirm_occurrence_delete_body'), confirmLabel: t('confirm_delete') }
-                    : {
-                        title: fmt(t('confirm_event_delete_title'), { name: summary }),
-                        message: t(attendees.length > 0 ? 'confirm_event_delete_attendees' : 'confirm_event_delete_body'),
-                        confirmLabel: t('confirm_delete'),
-                      });
+                  const ok = await confirmDialog({
+                    title: isOccurrence ? t('confirm_occurrence_delete_title') : fmt(t('confirm_event_delete_title'), { name: summary }),
+                    message: deleteConfirmKeys(isOccurrence ? 'occurrence' : 'event', existing?.deleteInforms).map((k) => t(k)).join(' '),
+                    confirmLabel: t('confirm_delete'),
+                  });
                   if (ok) deleteMut.mutate();
                 }}
                 disabled={deleteMut.isPending}

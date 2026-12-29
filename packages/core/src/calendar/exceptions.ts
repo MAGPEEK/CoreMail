@@ -13,6 +13,7 @@
  * correct across DST changes), UTC otherwise.
  */
 import {
+  componentDescriptionHtml,
   findMainVEvent,
   formatDateOnly,
   formatUtcDateTime,
@@ -24,8 +25,10 @@ import {
   parseVEventComponent,
   patchComponent,
   resolveTzid,
+  sameEventText,
   serializeComponent,
   toIsoDate,
+  unescapeText,
   utcToWallClockMs,
   type IcalComponent,
   type IcalProperty,
@@ -99,6 +102,51 @@ export function isSeriesOccurrence(icalText: string, recurrenceId: Date): boolea
     new Date(recurrenceId.getTime() + duration + DAY_MS),
   );
   return occ.some((o) => sameInstance(o.recurrenceId, recurrenceId, main.allDay));
+}
+
+/** 12.7.1: the formatted text of an event, or of one occurrence (a changed occurrence only has its own). */
+export function eventDescriptionHtml(icalText: string, recurrenceId?: Date): string | null {
+  const series = recurrenceId ? loadSeries(icalText) : null;
+  const own = series ? series.root.components[overrideIndex(series, recurrenceId!)] : undefined;
+  const root = series?.root ?? parseIcal(icalText);
+  const ev = own ?? (root ? findMainVEvent(root) : null);
+  return ev ? componentDescriptionHtml(ev) : null;
+}
+
+/**
+ * 12.7.1: an object a client sent (CalDAV PUT) with only the formatted texts that fit it: a client that does
+ * not know X-ALT-DESC sends it back as it was while the user changed DESCRIPTION. `hidden`: the writer was not
+ * shown the formatted texts (granteeView), so those of unchanged descriptions stay. Unchanged input when none.
+ */
+export function withKnownDescriptionHtml(storedText: string, sentText: string, hidden = false): string {
+  if (!/^X-ALT-DESC\b/im.test(hidden ? storedText : sentText)) return sentText;
+  const stored = parseIcal(storedText);
+  const sent = parseIcal(sentText);
+  if (!stored || !sent) return sentText;
+  const events = (root: IcalComponent) => root.components.filter((c) => c.name === 'VEVENT');
+  const idOf = (c: IcalComponent, root: IcalComponent): number | undefined => {
+    const rid = getProperty(c, 'RECURRENCE-ID');
+    return rid ? parseDateProperty(rid, root)?.date.getTime() : undefined;
+  };
+  const textOf = (c: IcalComponent): string => unescapeText(getProperty(c, 'DESCRIPTION')?.value ?? '');
+  const before = new Map(events(stored).map((c) => [idOf(c, stored), c]));
+  let changed = false;
+  for (const ev of events(sent)) {
+    // a new override is a copy of the master
+    const old = before.get(idOf(ev, sent)) ?? before.get(undefined);
+    const html = componentDescriptionHtml(ev);
+    if (!old) continue;
+    const same = sameEventText(textOf(ev), textOf(old));
+    if (html === null) {
+      const kept = hidden && same ? getProperties(old, 'X-ALT-DESC') : [];
+      if (kept.length === 0) continue;
+      ev.properties.push(...kept);
+    } else if (!same && html === componentDescriptionHtml(old)) {
+      ev.properties = ev.properties.filter((p) => p.name !== 'X-ALT-DESC');
+    } else continue;
+    changed = true;
+  }
+  return changed ? serializeComponent(sent) + '\r\n' : sentText;
 }
 
 /** Remove one occurrence: EXDATE on the master, a stored override for it is dropped. Null when not a series. */

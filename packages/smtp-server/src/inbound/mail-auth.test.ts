@@ -105,6 +105,8 @@ test('queue jobs: only an authenticated user job (not rule forwards / redirects 
   const raw = Buffer.from('Subject: x\r\n\r\nb');
   assert.deepEqual(senderAuthForJob({ ...base, senderUserId: 'u1' }, raw), { senderAuth: { authenticatedSender: 'alice@corp.test' } });
   assert.deepEqual(senderAuthForJob(base, raw), {});
+  assert.deepEqual(senderAuthForJob({ ...base, calendarOrganizer: true }, raw), { senderAuth: { authenticatedSender: 'alice@corp.test' } }, '12.7.1: a cancellation sent by the calendar');
+  assert.deepEqual(senderAuthForJob({ ...base, calendarOrganizer: true, ruleRedirect: true }, raw), {});
   assert.deepEqual(senderAuthForJob({ ...base, senderUserId: 'u1', ruleRedirect: true }, raw), {});
   assert.deepEqual(senderAuthForJob({ ...base, senderUserId: 'u1', quarantineReleaseId: 'q' }, raw), {});
   assert.deepEqual(senderAuthForJob({ ...base, senderUserId: 'u1', ruleForward: true }, raw), {}, '9.4: rule forward job flag');

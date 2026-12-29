@@ -301,6 +301,7 @@ export async function enqueueInvitation(opts: QueueInvitationOpts): Promise<void
     from: opts.ev.organizer.email,
     to: opts.ev.attendees.map((a) => a.email),
     rawMessage: raw.toString('base64'),
+    calendarOrganizer: true,
   }, await getOutboundJobOptions());
 }
 

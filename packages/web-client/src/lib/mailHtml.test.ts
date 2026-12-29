@@ -78,3 +78,14 @@ test('data: images stay inline; data:text/html in a frame or link is dropped', (
   assert.match(html('<img src="data:image/png;base64,iVBORw0KGgo=">'), /src="data:image\/png/);
   assert.doesNotMatch(html('<iframe src="data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="></iframe>'), /iframe|data:text/i);
 });
+
+test('12.7.1: the formatted text of an event is untrusted like a mail: no script, no remote content, no overlay; its look stays', () => {
+  const out = html('<div style="position:fixed;inset:0;z-index:99"><script>x()</script><style>*{display:none}</style><iframe src="https://t.example.test"></iframe>'
+    + '<img src="https://t.example.test/p.gif" onerror="x()"><img src="cid:logo"><a href="javascript:x()" onclick="x()">a</a><form action="https://t.example.test"><input></form></div>'
+    + '<div style="font-size:20px; font-weight:700; color:#616161; max-width:1024px">Besprechung</div><a href="https://m.example.test/j" style="color:#5B5FC7">Teilnehmen</a>');
+  assert.doesNotMatch(out, /<script|<style|<iframe|<form|onerror|onclick|javascript:|position:\s*fixed/i);
+  assert.doesNotMatch(out, /\ssrc="(?:https?|cid):/i);
+  assert.match(out, /font-size:\s*20px/);
+  assert.match(out, /color:\s*#616161/);
+  assert.match(out, /href="https:\/\/m\.example\.test\/j"[^>]*rel="noopener noreferrer"|rel="noopener noreferrer"[^>]*href=/);
+});

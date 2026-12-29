@@ -20,6 +20,7 @@ process.env['STORAGE_PATH'] = storeDir;
 
 type Row = Record<string, unknown>;
 const events: Row[] = [];
+let mailHtml = '';
 const policies = noProtocolPolicies() as unknown as Record<string, Record<string, (...a: unknown[]) => unknown>>;
 installFakePrisma({
   ...policies,
@@ -49,6 +50,7 @@ installFakePrisma({
   },
   // alice's own attachment att1; att2 lives in a mailbox she cannot read (readableMailboxWhere filter)
   attachment: {
+    findUnique: () => ({ message: { bodyHtml: mailHtml } }),
     findFirst: (a) => {
       const where = (a as { where: { id: string; message: { folder?: unknown } } }).where;
       if (where.id !== 'att1' || !where.message.folder) return null;
@@ -156,4 +158,24 @@ test('VTIMEZONE padding referenced by 500 events is refused with 413, nothing st
   const r = await post(text, 'text/calendar');
   assert.equal(r.status, 413);
   assert.equal(events.length, before);
+});
+
+test('formatted text: X-ALT-DESC of the file; of an invitation taken from its mail, the HTML of the mail', async () => {
+  const { eventDescriptionHtml } = await import('@coremail/core/calendar-exceptions');
+  const htmlOf = (uid: string) => eventDescriptionHtml(String(events.find((e) => e['uid'] === uid)!['icalData']));
+  const file = (uid: string) => ics(`BEGIN:VEVENT\r\nUID:${uid}\r\nDTSTART:20270401T090000Z\r\nSUMMARY:S\r\nDESCRIPTION:Text\r\nX-ALT-DESC;FMTTYPE=text/html:<b>Text</b>\r\nEND:VEVENT`);
+  mailHtml = '<table><tr><td>Einladung</td></tr></table>';
+  await post(file('f-1'), 'text/calendar');
+  assert.equal(htmlOf('f-1'), '<b>Text</b>');
+  const attached = async (text: string) => {
+    await uploadBuffer('att/termine.ics', Buffer.from(text), 'text/calendar');
+    assert.equal((await post(JSON.stringify({ attachmentId: 'att1' }), 'application/json')).json.imported, 1);
+  };
+  await attached(file('f-2')); // METHOD:PUBLISH: a file, not the invitation of this mail
+  assert.equal(htmlOf('f-2'), '<b>Text</b>');
+  await attached(file('f-3').replace('METHOD:PUBLISH', 'METHOD:REQUEST'));
+  assert.equal(htmlOf('f-3'), mailHtml);
+  mailHtml = '';
+  await attached(file('f-4').replace('METHOD:PUBLISH', 'METHOD:REQUEST'));
+  assert.equal(htmlOf('f-4'), '<b>Text</b>');
 });

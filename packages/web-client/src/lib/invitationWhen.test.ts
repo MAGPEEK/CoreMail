@@ -9,3 +9,7 @@ test('12.7.0: time of an invitation in the user\'s zone; all-day shows the last 
   assert.equal(invitationWhen({ start: '2027-01-11T00:00:00Z', end: '2027-01-12T00:00:00Z', allDay: true }, { ...r, timeZone: 'America/New_York' }), '11.01.2027');
   assert.equal(invitationWhen({ start: '2027-01-11T00:00:00Z', end: '2027-01-14T00:00:00Z', allDay: true }, r), '11.01.2027 – 13.01.2027');
 });
+
+test('12.7.1: a cancellation may name no time', () => {
+  assert.equal(invitationWhen({ start: null, end: null, allDay: false }, r), '');
+});

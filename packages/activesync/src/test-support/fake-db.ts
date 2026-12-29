@@ -260,6 +260,8 @@ export function installFakeDb(tables: Tables) {
   process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
   const db = createFakeDb(tables);
   (globalThis as Record<string, unknown>)['__prisma'] = db;
+  // no known cancellation of a meeting (storage calendar/cancelled-meetings.ts)
+  (globalThis as Record<string, unknown>)['__authRedis'] ??= { get: async () => null };
   return db;
 }
 

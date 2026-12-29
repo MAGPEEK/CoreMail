@@ -770,3 +770,34 @@ test('calendar access: the CalDAV answer is the storage decision for owner / WRI
     db.calendarShare.rows.splice(db.calendarShare.rows.findIndex((r) => r['granteeId'] === 'erin'), 1);
   }
 });
+
+test('12.7.1: PUT keeps the formatted text of a client; an old one beside a changed description goes (no ETag then)', async () => {
+  const ics = (description: string, html = '<b>Alt</b>') => [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:uid-html@test', 'DTSTART:20260201T100000Z', 'DTEND:20260201T110000Z', 'SUMMARY:S',
+    `DESCRIPTION:${description}`, `X-ALT-DESC;FMTTYPE=text/html:${html}`, 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+  const put = async (body: string) => {
+    const r = await dav('PUT', `${CAL}/ev-html.ics`, { body, type: 'text/calendar' });
+    assert.ok(r.status === 201 || r.status === 204);
+    return [/X-ALT-DESC[^:]*:(.*)/.exec((await dav('GET', `${CAL}/ev-html.ics`)).text)?.[1]?.trim() ?? null, r.etag !== null];
+  };
+  assert.deepEqual(await put(ics('Alt')), ['<b>Alt</b>', true]);
+  assert.deepEqual(await put(ics('Alt').replace('SUMMARY:S', 'SUMMARY:T')), ['<b>Alt</b>', true]);
+  assert.deepEqual(await put(ics('Neu')), [null, false]);
+  assert.deepEqual(await put(ics('Neuer', '<b>Neuer</b>')), ['<b>Neuer</b>', true]);
+});
+
+test('12.7.1: a grantee does not get the formatted text; changing something else keeps it for the owner', async () => {
+  const body = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:uid-html2@test', 'DTSTART:20260201T100000Z', 'DTEND:20260201T110000Z', 'SUMMARY:S',
+    'DESCRIPTION:Text', 'X-ALT-DESC;FMTTYPE=text/html:<b>Text</b>', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+  assert.equal((await dav('PUT', `${CALW}/ev-html2.ics`, { body, type: 'text/calendar' })).status, 201);
+  const owner = async () => (await dav('GET', `${CALW}/ev-html2.ics`)).text;
+  const seen = (await dav('GET', `${CAROL}/ev-html2.ics`, { user: 'carol' })).text;
+  assert.match(seen, /DESCRIPTION:Text/);
+  assert.doesNotMatch(seen, /X-ALT-DESC/);
+  const put = (text: string) => dav('PUT', `${CAROL}/ev-html2.ics`, { user: 'carol', body: text, type: 'text/calendar' });
+  const kept = await put(seen.replace('SUMMARY:S', 'SUMMARY:Neu'));
+  assert.deepEqual([kept.status, kept.etag], [204, null], 'the stored object is not what was sent');
+  assert.match(await owner(), /SUMMARY:Neu[\s\S]*X-ALT-DESC;FMTTYPE=text\/html:<b>Text<\/b>/);
+  assert.equal((await put(seen.replace('DESCRIPTION:Text', 'DESCRIPTION:Neu'))).status, 204);
+  assert.doesNotMatch(await owner(), /X-ALT-DESC/);
+});

@@ -120,7 +120,11 @@ uses); it is updated together with the dependency.
   PARTSTAT is only updated when the attendee is authenticated — the message
   passed DMARC/SPF/DKIM for a domain aligned with the attendee's domain, or the
   envelope sender is the authenticated local user (SMTP submission, REST, JMAP,
-  ActiveSync). The mail itself is still delivered.
+  ActiveSync). `From` must be one field with exactly one address, the
+  attendee's (12.7.1). The mail itself is still delivered.
+* **iTIP CANCEL** (12.7.1, same place): an event is only removed when its
+  organizer is the only `From` address and authenticated in the same way, see
+  [calendar.md](calendar.md#cancellations-1271).
 * **Resource mailboxes**: removed in 10.0.0 — a former room address is an
   unknown recipient (550 5.1.1 at RCPT on port 25). A local recipient that does
   not exist (anymore) at delivery time is never dropped silently: the sender

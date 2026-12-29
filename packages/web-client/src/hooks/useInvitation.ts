@@ -5,9 +5,12 @@ import { useActiveMailbox } from './useActiveMailbox.js';
 
 export type InvitationAnswer = 'ACCEPTED' | 'TENTATIVE' | 'DECLINED';
 export interface Invitation {
-  summary: string; location: string; start: string; end: string; allDay: boolean; recurring: boolean;
+  summary: string; location: string; start: string | null; end: string | null; allDay: boolean; recurring: boolean;
   organizer: string; answer: InvitationAnswer | null;
   problem: 'other-organizer' | 'outdated' | 'single-occurrence' | null;
+  /** 12.7.1: the mail cancels the meeting (no answers); `inCalendar`: it can still be removed from the calendar. */
+  cancelled?: boolean;
+  inCalendar?: boolean;
 }
 
 export const invitationKey = (messageId: string) => ['invitation', messageId];

@@ -1,7 +1,8 @@
 import { formatDate, formatTime, type RegionalSettings } from './regionalFormat.ts';
 
 /** Date and time of an invitation: one day once; all-day ends are exclusive, dates without a time zone. */
-export function invitationWhen(inv: { start: string; end: string; allDay: boolean }, regional: RegionalSettings): string {
+export function invitationWhen(inv: { start: string | null; end: string | null; allDay: boolean }, regional: RegionalSettings): string {
+  if (!inv.start || !inv.end) return '';
   const start = new Date(inv.start);
   const end = new Date(inv.end);
   if (inv.allDay) {

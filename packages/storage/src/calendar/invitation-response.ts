@@ -6,16 +6,18 @@
  *  - `invitationReply()`       — the iTIP REPLY mail to the organizer (the caller queues it and counts the send rate)
  */
 import { createLogger } from '@coremail/core';
-import { getProperty, parseCalendarObject, parseDateProperty, parseIcal, type ParsedVEvent } from '@coremail/core/calendar';
-import { excludeOccurrence, isSeriesOccurrence, restoreOccurrence, upsertOccurrence } from '@coremail/core/calendar-exceptions';
-import { recurrenceRuleProblem } from '@coremail/core/recurrence';
+import { getProperty, parseCalendarObject, parseDateProperty, parseIcal, patchVEvent, sameEventText, type ParsedVEvent } from '@coremail/core/calendar';
+import { eventDescriptionHtml, excludeOccurrence, isSeriesOccurrence, restoreOccurrence, upsertOccurrence } from '@coremail/core/calendar-exceptions';
+import { eventOverlapsRange, recurrenceRuleProblem, type StoredEventLike } from '@coremail/core/recurrence';
 import { prisma } from '../prisma/index.js';
 import { applyReplyToIcal } from '../itip-inbound.js';
 import {
   attendeesWithResponse, buildITipReplyIcs, buildITipReplyMime, calendarObjectForInvitee, findITipRequest, findOwnAttendee, findVEvent, REQUEST_STAMP, withRequestStamp,
   type ITipPartstat, type ITipRequest,
 } from '../itip-reply.js';
+import { isCancelled } from './cancelled-meetings.js';
 import { insertCalendarEvent, removeCalendarEvent, saveCalendarEvent } from './event-store.js';
+import { descriptionHtmlOfMail } from './formatted-text.js';
 
 const log = createLogger('calendar-invitation');
 
@@ -24,7 +26,7 @@ export type InvitationProblem =
   | 'own-meeting'
   /** the calendar holds the UID from another organizer (iTIP spoofing) */
   | 'other-organizer'
-  /** the calendar already holds a newer version with other times */
+  /** the calendar already holds a newer version with other times, or the organizer cancelled the meeting since */
   | 'outdated'
   /** one occurrence of something the calendar does not hold as a series */
   | 'single-occurrence';
@@ -41,6 +43,8 @@ type Change = 'replace' | 'answer-only' | 'occurrence' | 'occurrence-answer';
 
 export interface Invitation {
   request: ITipRequest;
+  /** The mail (its HTML becomes the formatted text of the event). */
+  raw: Buffer;
   /** Bare address of the organizer (the REPLY goes there). */
   organizer: string;
   responder: { email: string; name?: string };
@@ -62,7 +66,7 @@ export function normalizeAddress(addr: string | null | undefined): string {
 const sameTimes = (a: ParsedVEvent, b: ParsedVEvent): boolean =>
   a.start.getTime() === b.start.getTime() && a.end.getTime() === b.end.getTime() && a.allDay === b.allDay && a.rrule === b.rrule;
 
-function stampOf(vcal: string, name = 'DTSTAMP', occurrence?: Date): number | undefined {
+export function stampOf(vcal: string, name = 'DTSTAMP', occurrence?: Date): number | undefined {
   const root = parseIcal(vcal);
   const event = root ? findVEvent(root, occurrence) : undefined;
   const stamp = event ? getProperty(event, name) : undefined;
@@ -111,21 +115,26 @@ export function compareInvitation(request: ITipRequest, storedIcal: string, resp
   return { problem: null, answer: null, change: 'replace' };
 }
 
+/** The user's own addresses (lower-case, primary first; none: no such user) and name. */
+async function ownIdentity(userId: string): Promise<{ own: string[]; name: string | null }> {
+  const [user, aliases] = await Promise.all([
+    prisma.user.findUnique({ where: { id: userId }, select: { email: true, displayName: true } }),
+    prisma.emailAlias.findMany({ where: { targetUserId: userId, active: true }, select: { address: true } }),
+  ]);
+  return user ? { own: [user.email, ...aliases.map((a) => a.address)].map((a) => a.toLowerCase()), name: user.displayName } : { own: [], name: null };
+}
+
 /** The invitation in a raw mail as this user sees it; null when the mail carries none. */
 export async function loadInvitation(userId: string, raw: Buffer): Promise<Invitation | null> {
   const request = findITipRequest(raw);
   if (!request) return null;
   const ev = request.event;
-  const [user, aliases] = await Promise.all([
-    prisma.user.findUnique({ where: { id: userId }, select: { email: true, displayName: true } }),
-    prisma.emailAlias.findMany({ where: { targetUserId: userId, active: true }, select: { address: true } }),
-  ]);
-  if (!user) return null;
-  const own = [user.email, ...aliases.map((a) => a.address)].map((a) => a.toLowerCase());
-  const email = findOwnAttendee(ev, own) ?? user.email.toLowerCase();
+  const { own, name } = await ownIdentity(userId);
+  if (own.length === 0) return null;
+  const email = findOwnAttendee(ev, own) ?? own[0]!;
   const organizer = normalizeAddress(ev.organizer);
   const base = {
-    request, organizer, userId, responder: { email, ...(user.displayName ? { name: user.displayName } : {}) },
+    request, raw, organizer, userId, responder: { email, ...(name ? { name } : {}) },
     existing: null, answer: null, change: 'replace' as const,
   };
   // 8.0.0 (iTIP spoofing): the user organizes that meeting, nobody can invite them to it
@@ -137,7 +146,10 @@ export async function loadInvitation(userId: string, raw: Buffer): Promise<Invit
       id: true, calendarId: true, sequence: true, organizer: true, classification: true, showAs: true, icalData: true, updatedAt: true,
     },
   });
-  if (!existing) return { ...base, problem: null };
+  if (!existing) {
+    const version = { uid: ev.uid, organizer, sequence: ev.sequence ?? 0, stamp: stampOf(request.vcal) };
+    return { ...base, problem: await isCancelled(userId, version) ? 'outdated' : null };
+  }
   // Only the same organizer may change an event. Otherwise anybody who learnt a UID (e.g. from an
   // invite the user sent) could overwrite or — via decline — delete the user's own event.
   // (a row of an older release may name the organizer only in its object)
@@ -147,7 +159,7 @@ export async function loadInvitation(userId: string, raw: Buffer): Promise<Invit
 
 /**
  * Write the answer into the user's calendar (decline: the event, or that occurrence, is removed).
- * shortcut: an old mail is only recognised against the calendar, not against a newer invitation still unread in the mailbox; upgrade when users report it.
+ * shortcut: an old mail is only recognised against the calendar and known cancellations, not against a newer invitation still unread in the mailbox; upgrade when users report it.
  */
 export async function storeInvitationAnswer(inv: Invitation, partstat: ITipPartstat): Promise<{ ok: true; eventId?: string } | { ok: false; reason: InvitationStoreError }> {
   const { request, existing, userId, responder } = inv;
@@ -163,6 +175,11 @@ export async function storeInvitationAnswer(inv: Invitation, partstat: ITipParts
   const at = existing ? { ifUpdatedAt: existing.updatedAt } : {};
   const changeKey = Date.now().toString(36);
   const attendees = attendeesWithResponse(ev, responder.email, partstat);
+  // without a plain text there is nothing the user could edit to get rid of the formatted one
+  const descriptionHtml = partstat === 'DECLINED' ? undefined : !ev.description.trim() ? null : (await descriptionHtmlOfMail(inv.raw)) ?? eventDescriptionHtml(request.vcal) ?? undefined;
+  // an event answered before 12.7.1 gets the formatted text now, unless its text was edited
+  const missingHtml = (held: ParsedVEvent, occurrence?: Date) =>
+    descriptionHtml && sameEventText(held.description, ev.description) && !eventDescriptionHtml(existing!.icalData, occurrence) ? { descriptionHtml } : {};
 
   if (existing && (inv.change === 'occurrence' || inv.change === 'occurrence-answer')) {
     const id = ev.recurrenceId!.date;
@@ -171,6 +188,7 @@ export async function storeInvitationAnswer(inv: Invitation, partstat: ITipParts
     if (held) {
       const icalData = upsertOccurrence(existing.icalData, id, {
         attendees: attendeesWithResponse(held, responder.email, partstat),
+        ...missingHtml(held, id),
         ...(partstat === 'TENTATIVE' ? { showAs: 'TENTATIVE' } : held.showAs === 'TENTATIVE' ? { showAs: ev.showAs } : {}),
       });
       return icalData ? written(await saveCalendarEvent({ event: existing, icalData, keepColumns: true, overrides: { changeKey }, ...at })) : { ok: false, reason: 'invalid' };
@@ -178,7 +196,7 @@ export async function storeInvitationAnswer(inv: Invitation, partstat: ITipParts
     const icalData = partstat === 'DECLINED'
       ? excludeOccurrence(existing.icalData, id)
       : upsertOccurrence(restoreOccurrence(existing.icalData, id) ?? existing.icalData, id, {
-        summary: ev.summary, description: ev.description, location: ev.location, start: ev.start, end: ev.end, allDay: ev.allDay,
+        summary: ev.summary, description: ev.description, descriptionHtml: descriptionHtml ?? null, location: ev.location, start: ev.start, end: ev.end, allDay: ev.allDay,
         sequence: ev.sequence ?? 0, attendees, showAs: partstat === 'TENTATIVE' ? 'TENTATIVE' : ev.showAs,
       });
     if (!icalData) return { ok: false, reason: 'single-occurrence' };
@@ -194,10 +212,13 @@ export async function storeInvitationAnswer(inv: Invitation, partstat: ITipParts
     changeKey,
   };
   if (existing && inv.change === 'answer-only') {
-    const icalData = applyReplyToIcal(existing.icalData, responder.email, partstat, null);
-    if (icalData) {
+    const answered = applyReplyToIcal(existing.icalData, responder.email, partstat, null);
+    if (answered) {
+      const { main } = parseCalendarObject(answered)!;
+      const html = missingHtml(main);
+      const icalData = html.descriptionHtml ? patchVEvent(answered, html) ?? answered : answered;
       // the list of the stored version, which may be newer than this mail
-      const held = attendeesWithResponse(parseCalendarObject(icalData)!.main, responder.email, partstat);
+      const held = attendeesWithResponse(main, responder.email, partstat);
       // a show-as the user chose stays; only the "tentative" of an earlier answer goes
       const showAs = partstat === 'TENTATIVE' ? { showAs: 'TENTATIVE' } : existing.showAs === 'TENTATIVE' ? { showAs: ev.showAs } : {};
       return written(await saveCalendarEvent({ event: existing, icalData, keepColumns: true, overrides: { ...answer, attendees: held as object[], ...showAs }, ...at }));
@@ -209,7 +230,7 @@ export async function storeInvitationAnswer(inv: Invitation, partstat: ITipParts
     log.warn({ userId, uid: ev.uid, ruleProblem }, 'invitation with an unsafe recurrence rule — refused');
     return { ok: false, reason: 'unsafe-rule' };
   }
-  const icalData = calendarObjectForInvitee(request, responder.email, partstat);
+  const icalData = calendarObjectForInvitee(request, responder.email, partstat, descriptionHtml);
   // the columns come from the stored object, except the user's answer (status / show-as) and a subject fallback
   const overrides = {
     ...answer,
@@ -232,8 +253,39 @@ function written(saved: Awaited<ReturnType<typeof saveCalendarEvent>>): { ok: tr
   return { ok: false, reason: saved.reason === 'invalid' ? 'invalid' : 'conflict' };
 }
 
+/**
+ * 12.7.1: what an invitee answers when they delete someone else's meeting from their calendar (`occurrence`:
+ * one date of it): the stored event as an invitation. Null when nobody is to be told: the meeting is over
+ * or cancelled, already declined, or the user is not one of its attendees.
+ */
+export async function declineOnDelete(
+  userId: string,
+  event: StoredEventLike & { sequence: number; organizer: string | null; status: string },
+  occurrence?: { id: Date; dtStart: Date; dtEnd: Date },
+  now = new Date(),
+): Promise<Pick<Invitation, 'request' | 'responder' | 'organizer' | 'existing'> | null> {
+  const stored = parseCalendarObject(event.icalData);
+  if (!stored?.main.uid) return null;
+  const change = occurrence && stored.overrides.find((o) => o.recurrenceId!.date.getTime() === occurrence.id.getTime());
+  const shown = change ?? stored.main;
+  if (shown.attendees.length === 0 || event.status === 'CANCELLED' || shown.status === 'CANCELLED') return null;
+  const { own, name } = await ownIdentity(userId);
+  const email = findOwnAttendee(shown, own);
+  const organizer = normalizeAddress(event.organizer ?? stored.main.organizer);
+  if (!email || !ADDRESS.test(organizer) || own.includes(organizer) || ownPartstat(shown, email) === 'DECLINED') return null;
+  if (occurrence ? occurrence.dtEnd <= now : !eventOverlapsRange(event, now, FAR_FUTURE)) return null;
+  const ev = {
+    ...shown, uid: stored.main.uid, organizer, sequence: Math.max(event.sequence, shown.sequence ?? 0),
+    ...(occurrence ? { start: occurrence.dtStart, end: occurrence.dtEnd, rrule: null, recurrenceId: { date: occurrence.id, dateOnly: stored.main.allDay, tzid: null } } : {}),
+  };
+  return { request: { vcal: event.icalData, event: ev }, organizer, responder: { email, ...(name ? { name } : {}) }, existing: null };
+}
+
+/** End of the search for a date still to come; every expansion is bounded by its occurrence limit. */
+const FAR_FUTURE = new Date(Date.UTC(2200, 0, 1));
+
 /** The REPLY mail to the organizer; `language`: of its subject and sentence. */
-export function invitationReply(inv: Invitation, partstat: ITipPartstat, language?: string): { from: string; to: string; raw: Buffer } {
+export function invitationReply(inv: Pick<Invitation, 'request' | 'responder' | 'organizer' | 'existing'>, partstat: ITipPartstat, language?: string): { from: string; to: string; raw: Buffer } {
   const { responder, organizer } = inv;
   // an answer to an older copy of the same version names the newer SEQUENCE: organizers ignore lower ones
   const event = { ...inv.request.event, sequence: Math.max(inv.request.event.sequence ?? 0, inv.existing?.sequence ?? 0) };

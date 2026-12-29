@@ -20,7 +20,7 @@
  *    texts/schedule; it lives until the scheduled end (+1 day), for an
  *    open-ended OOF for OOF_REPLY_MEMORY_DAYS (default 366)
  *  - reply headers: `Auto-Submitted: auto-replied`, `In-Reply-To`,
- *    `References`, `Subject: Auto: …` (§3.1.5–3.1.7); envelope MAIL FROM is
+ *    `References`, `Subject: Automatische Antwort: …` (§3.1.5–3.1.7); envelope MAIL FROM is
  *    the null path (§3.3) so that a bounce cannot loop; DKIM-signed with the
  *    recipient domain's key; sent via the outbound queue
  *  - honours the time range (oofUseTimeRange/oofStart/oofEnd) and the
@@ -46,6 +46,8 @@ export interface OofSettings {
   oofEnd: Date | null;
   /** v8.1: current OOF period ('' for rows written before 8.1). */
   oofPeriodId?: string;
+  /** Webmail preferences; their language decides the subject prefix. */
+  preferences?: unknown;
 }
 
 /**
@@ -188,6 +190,12 @@ function htmlToText(html: string): string {
     .replace(/\n{3,}/g, '\n\n').trim();
 }
 
+/** Pure: German unless the user chose another webmail language (default: German). */
+export function repliesInGerman(preferences: unknown): boolean {
+  const language = (preferences as { regional?: { language?: unknown } } | null | undefined)?.regional?.language;
+  return language === undefined || language === 'de';
+}
+
 /** Pure-ish: build the RFC 3834 reply message. */
 export async function buildAutoReply(opts: {
   fromAddress: string;
@@ -196,16 +204,18 @@ export async function buildAutoReply(opts: {
   originalHeaders: HeaderMap;
   body: string;
   hostname: string;
+  german?: boolean;
 }): Promise<Buffer> {
   const first = (n: string) => opts.originalHeaders.get(n)?.[0];
   const origSubject = (first('subject') ?? '').replace(/[\r\n]+/g, ' ').trim();
   const msgId = first('message-id')?.trim();
   const refs = [...(first('references')?.split(/\s+/).filter(Boolean) ?? []), ...(msgId ? [msgId] : [])];
+  const [prefix, noSubject] = opts.german === false ? ['Automatic reply', '(no subject)'] : ['Automatische Antwort', '(kein Betreff)'];
   const isHtml = /<[a-z][\s\S]*>/i.test(opts.body);
   return buildCrlfMime({
     from: opts.fromName ? { name: opts.fromName, address: opts.fromAddress } : opts.fromAddress,
     to: opts.to,
-    subject: `Auto: ${origSubject || '(no subject)'}`,
+    subject: `${prefix}: ${origSubject || noSubject}`,
     messageId: `<${randomUUID()}@${opts.hostname}>`,
     date: new Date(),
     ...(msgId ? { inReplyTo: msgId } : {}),
@@ -281,6 +291,7 @@ export async function sendAutoReplyIfNeeded(ctx: AutoReplyContext, deps: AutoRep
       originalHeaders: headers,
       body: decision.body,
       hostname: await deps.hostname(),
+      german: repliesInGerman(settings.preferences),
     });
     await deps.enqueue({ from: ctx.userEmail, to: sender, raw });
     log.info({ userId: ctx.userId, to: sender, audience: decision.audience }, 'Out-of-office reply enqueued');
@@ -296,7 +307,7 @@ const defaultDeps: AutoReplyDeps = {
     where: { userId },
     select: {
       oofEnabled: true, oofInternal: true, oofExternal: true, oofExternalEnabled: true,
-      oofExternalOnlyContacts: true, oofUseTimeRange: true, oofStart: true, oofEnd: true, oofPeriodId: true,
+      oofExternalOnlyContacts: true, oofUseTimeRange: true, oofStart: true, oofEnd: true, oofPeriodId: true, preferences: true,
     },
   }),
   ownAddresses: async (userId, email) => [

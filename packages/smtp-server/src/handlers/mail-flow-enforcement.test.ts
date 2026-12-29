@@ -180,9 +180,63 @@ test('a calendar REPLY rejected by a transport rule does not change the attendee
     await storeInboundMessage(reply, opts).catch(() => undefined);
     assert.equal(itipReads, 1);
     assert.equal(attendeePartstat, 'ACCEPTED');
+
+    // 12.7.1: a failing calendar never stops the mail — the delivery gets exactly as far as with a working one
+    const reached = () => storeInboundMessage(reply, opts).then(String, (e: Error) => e.message);
+    const working = await reached();
+    const lookup = db['calendarEvent']!['findFirst'];
+    let failed = 0;
+    db['calendarEvent']!['findFirst'] = async () => { failed++; throw new Error('calendar down'); };
+    try { assert.equal(await reached(), working); } finally { db['calendarEvent']!['findFirst'] = lookup; }
+    assert.equal(failed, 1);
   } finally {
     db['domain']!['findFirst'] = domainLookup;
     delete (globalThis as unknown as { __objectStore?: unknown }).__objectStore;
+  }
+});
+
+// 12.7.1: the event never vanishes without a mail the user sees
+test('a calendar CANCEL that ends in Junk, Trash or nowhere leaves the event alone', async () => {
+  const db = (globalThis as unknown as { __prisma: Record<string, W> }).__prisma;
+  const g = globalThis as unknown as { __objectStore?: unknown; __authRedis?: unknown };
+  const objects = new Map<string, Buffer>();
+  g.__objectStore = {
+    driver: 'memory', location: 'memory', exists: async (k: string) => objects.has(k),
+    get: async (k: string) => objects.get(k) ?? Buffer.alloc(0), put: async (k: string, b: Buffer) => { objects.set(k, b); },
+  };
+  g.__authRedis = { get: none, setex: none };
+  const vevent = ['BEGIN:VEVENT', 'UID:ev1', 'SEQUENCE:0', 'DTSTAMP:20261202T100000Z', 'DTSTART:20270111T100000Z', 'DTEND:20270111T110000Z',
+    'ORGANIZER:mailto:carol@ext.test', 'ATTENDEE:mailto:bob@corp.test', 'END:VEVENT', 'END:VCALENDAR', ''];
+  const cancel = Buffer.from(['From: carol@ext.test', 'To: bob@corp.test', 'Subject: Abgesagt', 'MIME-Version: 1.0', 'Content-Type: text/calendar; method=CANCEL', '',
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'METHOD:CANCEL', ...vevent].join('\r\n'));
+  const event = { id: 'e1', calendarId: 'c1', uid: 'ev1', classification: 'PUBLIC', sequence: 0, organizer: 'carol@ext.test', updatedAt: new Date(0), icalData: ['BEGIN:VCALENDAR', 'VERSION:2.0', ...vevent].join('\r\n') };
+  let removed = 0;
+  let inboxRules: W[] = [];
+  const before = { ...db };
+  const folders = mailbox.folders;
+  db['calendarEvent'] = { findFirst: async () => ({ ...event }), deleteMany: async () => { removed++; return { count: 1 }; } };
+  db['calendar'] = { findMany: async () => [] };
+  db['calendarShare'] = { findMany: async () => [] };
+  db['davTombstone'] = { createMany: async () => ({ count: 1 }), deleteMany: async () => ({ count: 0 }) };
+  db['mailRule'] = { findMany: async () => inboxRules };
+  mailbox.folders = [...folders, { id: 'f-trash', name: 'Trash' }];
+  const opts = { fromAddr: 'carol@ext.test', rcptTo: 'bob@corp.test', toJunk: false, senderAuth: { verifiedDomains: ['ext.test'] } };
+  // the store after it is not faked here
+  const removes = async (over: object = {}): Promise<number> => { removed = 0; await storeInboundMessage(cancel, { ...opts, ...over }).catch(() => undefined); return removed; };
+  const rule = (type: string): W[] => [{ id: 'r', name: 'r', enabled: true, priority: 0, matchAll: true, conditions: [], exceptions: [], actions: [{ type }], stopProcessing: false }];
+  try {
+    assert.equal(await removes({ toJunk: true }), 0, 'Junk');
+    for (const type of ['markJunk', 'delete', 'hardDelete']) { inboxRules = rule(type); assert.equal(await removes(), 0, type); }
+    inboxRules = rule('markRead');
+    assert.equal(await removes(), 1, 'another rule');
+    inboxRules = [];
+    assert.equal(await removes(), 1, 'control: the inbox');
+  } finally {
+    for (const k of Object.keys(db)) if (!(k in before)) delete db[k];
+    Object.assign(db, before);
+    mailbox.folders = folders;
+    delete g.__objectStore;
+    delete g.__authRedis;
   }
 });
 

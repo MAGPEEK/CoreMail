@@ -117,7 +117,7 @@ export async function run(state) {
   await submit(A, passA, B, buildMime({ from: A, to: B, subject: `${o1} second`, text: 'again' }));
   await check('oof: A receives exactly one auto-reply (RFC 3834 headers)', async () => {
     const got = await waitFor(async () => {
-      const r = await findSubject(A, passA, `Auto: ${o1}`, { wantRaw: true });
+      const r = await findSubject(A, passA, `Automatische Antwort: ${o1}`, { wantRaw: true });
       return r.ids?.length ? r : null;
     }, { timeout: 40000, what: 'auto-reply at A' });
     await sleep(8000);

@@ -64,7 +64,7 @@ let ratePolicy: Row | null = null;
     findUnique: async (a: { where: Row }) => (a.where['id'] === 'bob' ? { email: 'bob@example.com', displayName: 'Bob' } : { email: 'alice@example.com', displayName: 'Alice' }),
     findFirst: async (a: { where: Row }) => { notified.push(a.where); return null; },
   },
-  emailAlias: { findFirst: async () => null },
+  emailAlias: { findFirst: async () => null, findMany: async () => [{ address: 'alice.alias@example.com' }] },
   sharedMailbox: { findMany: async () => [] },
   serverSettings: { findUnique: async () => ({ publicHostname: 'mail.example.com' }) },
   userSettings: { findUnique: async () => ({ preferences: alicePrefs }) },
@@ -97,9 +97,21 @@ let ratePolicy: Row | null = null;
       Object.assign(row, a.data, { updatedAt: new Date() });
       return { count: 1 };
     },
+    deleteMany: async (a: { where: Row }) => {
+      const hook = beforeWrite;
+      beforeWrite = null;
+      hook?.();
+      const i = events.findIndex((e) => matches(e, a.where));
+      if (i >= 0) events.splice(i, 1);
+      return { count: i >= 0 ? 1 : 0 };
+    },
     delete: async (a: { where: Row }) => events.splice(events.findIndex((e) => matches(e, a.where)), 1)[0],
   },
 };
+
+const queued: Array<{ from: string; to: string[]; senderUserId?: string; rawMessage: string }> = [];
+let queueDown = false;
+(globalThis as Record<string, unknown>)['__outboundQueue'] = { add: async (_n: string, data: (typeof queued)[number]) => { if (queueDown) throw new Error('down'); queued.push(data); } };
 
 const express = (await import('express')).default;
 const { signAccessToken } = await import('@coremail/core');
@@ -854,4 +866,147 @@ test('10.24.11: an event whose object has no DTSTART can still be edited', async
   assert.equal((await call('PUT', '/events/no-start', { summary: 'Neu' })).status, 200);
   assert.equal(row['summary'], 'Neu');
   assert.equal((row['dtStart'] as Date).toISOString(), '2026-03-02T08:30:00.000Z');
+});
+
+const FUTURE = Date.now() + 30 * 86_400_000;
+/** The iTIP object of the last queued reply. */
+const lastReply = () => {
+  const mime = Buffer.from(queued.at(-1)!.rawMessage, 'base64').toString();
+  const part = /text\/calendar[\s\S]*?\r?\n\r?\n([\s\S]*?)\r?\n--/.exec(mime)![1]!;
+  return (part.includes('BEGIN:') ? part : Buffer.from(part, 'base64').toString()).replace(/\r?\n[ \t]/g, '');
+};
+
+test('12.7.1: deleting someone else\'s meeting declines it to the organizer', async () => {
+  const meeting = (id: string, people = ['alice@example.com', 'carl@ext.test'], start = FUTURE, calendarId = 'cal1') =>
+    storedMeeting(id, calendarId, 'olga@ext.test', people, new Date(start).toISOString());
+  const declines = async (id: string, query = '') => (await call('GET', `/events/${id}${query}`)).json.deleteInforms;
+  queued.length = 0;
+  meeting('d-1');
+  assert.equal(await declines('d-1'), 'organizer');
+  assert.equal((await call('DELETE', '/events/d-1')).status, 200);
+  assert.deepEqual(queued.map((q) => [q.from, q.to, q.senderUserId]), [['alice@example.com', ['olga@ext.test'], 'alice']]);
+  assert.match(lastReply(), /METHOD:REPLY[\s\S]*UID:d-1@ext\.test[\s\S]*PARTSTAT=DECLINED[^\r\n]*alice@example\.com/);
+  // invited under an alias: the answer comes from it
+  meeting('d-2', ['alice.alias@example.com']);
+  await call('DELETE', '/events/d-2');
+  assert.equal(queued.at(-1)!.from, 'alice.alias@example.com');
+
+  // nobody is told: over, cancelled, already declined, not invited, someone else's calendar, own meeting
+  queued.length = 0;
+  meeting('past', undefined, Date.now() - 7_200_000);
+  meeting('cancelled')['status'] = 'CANCELLED';
+  const declined = meeting('declined');
+  declined['icalData'] = String(declined['icalData']).replace('PARTSTAT=NEEDS-ACTION', 'PARTSTAT=DECLINED');
+  meeting('not-invited', ['carl@ext.test']);
+  meeting('shared', ['bob@example.com', 'alice@example.com'], FUTURE, 'calBob');
+  storedMeeting('own', 'cal1', 'alice@example.com', [], new Date(FUTURE).toISOString());
+  storedMeeting('own-guests', 'cal1', 'alice@example.com', ['carl@ext.test'], new Date(FUTURE).toISOString());
+  assert.equal(await declines('own-guests'), 'attendees');
+  events.pop();
+  for (const id of ['past', 'cancelled', 'declined', 'not-invited', 'shared', 'own']) {
+    assert.equal(await declines(id), null, id);
+    assert.equal((await call('DELETE', `/events/${id}`)).status, 200, id);
+    assert.equal(events.some((e) => e['id'] === id), false, id);
+  }
+  assert.deepEqual(queued, []);
+});
+
+test('12.7.1: a delegate who organizes a meeting: deleting the copy of an invitee cancels nothing, the only copy does', async () => {
+  const when = new Date(FUTURE).toISOString();
+  storedMeeting('inv-bob', 'calBob', 'alice@example.com', ['bob@example.com', 'carl@ext.test'], when);
+  storedMeeting('for-bob', 'calBob', 'alice@example.com', ['carl@ext.test'], when);
+  notified.length = 0;
+  queued.length = 0;
+  assert.equal((await call('GET', '/events/inv-bob')).json.deleteInforms, null);
+  assert.equal((await call('DELETE', '/events/inv-bob')).status, 200);
+  await notifiedSettled();
+  assert.deepEqual([notified.length, queued.length], [0, 0]);
+  assert.equal((await call('GET', '/events/for-bob')).json.deleteInforms, 'attendees');
+  assert.equal((await call('DELETE', '/events/for-bob')).status, 200);
+  await notifiedSettled();
+  assert.ok(notified.length > 0);
+});
+
+test('12.7.1: a series or one of its dates is declined while there is something to come', async () => {
+  queued.length = 0;
+  const series = (id: string, start: number, rrule: string) => {
+    const row = storedMeeting(id, 'cal1', 'olga@ext.test', ['alice@example.com'], new Date(start).toISOString()) as Row;
+    const s = row['dtStart'] as Date, e = row['dtEnd'] as Date;
+    Object.assign(row, { recurring: true, rrule, icalData: buildVCalendar({ uid: `${id}@ext.test`, summary: id, start: s, end: e, rrule, organizer: { email: 'olga@ext.test' }, attendees: [{ email: 'alice@example.com', partstat: 'ACCEPTED' }] }) });
+    return s;
+  };
+  const day = 86_400_000;
+  const start = series('s-1', Math.floor((Date.now() - 10 * day) / 1000) * 1000, 'FREQ=WEEKLY;COUNT=5');
+  const at = (n: number) => `?occurrence=${encodeURIComponent(new Date(start.getTime() + n * 7 * day).toISOString())}`;
+  assert.equal((await call('GET', `/events/s-1${at(0)}`)).json.deleteInforms, null, 'this date is over');
+  assert.equal((await call('GET', `/events/s-1${at(2)}`)).json.deleteInforms, 'organizer');
+  assert.equal((await call('DELETE', `/events/s-1${at(0)}`)).status, 200);
+  assert.equal(queued.length, 0);
+  assert.equal((await call('DELETE', `/events/s-1${at(2)}`)).status, 200);
+  assert.equal(queued.length, 1);
+  assert.match(lastReply(), /RECURRENCE-ID/);
+  assert.doesNotMatch(lastReply(), /RRULE/);
+  assert.equal((await call('DELETE', '/events/s-1')).status, 200);
+  assert.equal(queued.length, 2);
+  assert.doesNotMatch(lastReply(), /RECURRENCE-ID/);
+  series('s-old', Date.now() - 60 * day, 'FREQ=WEEKLY;COUNT=3');
+  await call('DELETE', '/events/s-old');
+  assert.equal(queued.length, 2, 'the series is over');
+});
+
+test('12.7.1: over the send limit nothing is deleted; a change in between is not declined; the queue may fail', async () => {
+  const storage = await import('@coremail/storage');
+  const when = new Date(FUTURE).toISOString();
+  queued.length = 0;
+  storage.resetSendRateState();
+  storage.setSendRateHooks({ onLimitHit: async () => undefined });
+  ratePolicy = { maxMessagesPerHour: 1, maxRecipientsPerHour: null };
+  try {
+    storedMeeting('r-1', 'cal1', 'olga@ext.test', ['alice@example.com'], when);
+    storedMeeting('r-2', 'cal1', 'olga@ext.test', ['alice@example.com'], when);
+    assert.deepEqual((await call('DELETE', '/events/r-1')).json, { ok: true });
+    const refused = await call('DELETE', '/events/r-2');
+    assert.deepEqual([refused.status, refused.json.code], [429, 'SEND_RATE_LIMITED']);
+    assert.ok(events.some((e) => e['id'] === 'r-2'));
+    assert.equal(queued.length, 1);
+  } finally {
+    ratePolicy = null;
+    storage.setSendRateHooks(null);
+    storage.resetSendRateState();
+  }
+  beforeWrite = () => { events.find((e) => e['id'] === 'r-2')!['updatedAt'] = new Date(1); };
+  assert.equal((await call('DELETE', '/events/r-2')).status, 409);
+  assert.equal(queued.length, 1);
+  queueDown = true;
+  const uninformed = await call('DELETE', '/events/r-2');
+  assert.deepEqual([uninformed.status, uninformed.json], [200, { ok: true, organizerInformed: false }]);
+  queueDown = false;
+  assert.ok(!events.some((e) => e['id'] === 'r-2'));
+});
+
+test('12.7.1: only the owner gets the formatted text (it may hold personal links); a grantee keeps it when changing something else', async () => {
+  const { patchVEvent } = await import('@coremail/core/calendar');
+  const html = '<p onclick="x()">Hallo</p>';
+  const row = storedMeeting('html-1', 'cal1', 'olga@ext.test', ['alice@example.com'], '2027-02-01T09:00:00Z');
+  row.icalData = patchVEvent(row.icalData, { descriptionHtml: html, description: 'Hallo' })!;
+  row.description = 'Hallo';
+  assert.equal((await call('GET', '/events/html-1')).json.descriptionHtml, html);
+  assert.equal((await call('PUT', '/events/html-1', { description: 'Hallo', location: 'Raum 2' })).status, 200);
+  assert.equal((await call('GET', '/events/html-1')).json.descriptionHtml, html, 'an unchanged text keeps it');
+  // bob's calendar, shared with alice (WRITE)
+  row.calendarId = 'calBob';
+  const seen = await call('GET', '/events/html-1');
+  assert.deepEqual([seen.json.description, seen.json.descriptionHtml], ['Hallo', null]);
+  const list = await call('GET', '/events?start=2027-02-01T00:00:00Z&end=2027-02-02T00:00:00Z');
+  const changed = await call('PUT', '/events/html-1', { description: 'Hallo', location: 'Raum 3' });
+  assert.equal(changed.status, 200);
+  assert.doesNotMatch(JSON.stringify([seen.json, list.json, changed.json]).replaceAll('\\r\\n ', ''), /onclick|X-ALT-DESC/);
+  row.classification = 'PRIVATE';
+  assert.doesNotMatch(JSON.stringify((await call('GET', '/events/html-1')).json), /onclick|descriptionHtml/);
+  row.classification = 'PUBLIC';
+  row.calendarId = 'cal1';
+  assert.equal((await call('GET', '/events/html-1')).json.descriptionHtml, html, 'the owner still has it');
+  assert.equal((await call('PUT', '/events/html-1', { description: 'Anders' })).status, 200);
+  assert.equal((await call('GET', '/events/html-1')).json.descriptionHtml, null);
+  events.splice(events.indexOf(row), 1);
 });

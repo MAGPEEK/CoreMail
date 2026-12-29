@@ -10,12 +10,12 @@ process.env['DATABASE_URL'] ??= 'postgresql://test:test@localhost:5432/test';
 process.env['JWT_SECRET'] ??= 'test-secret-test-secret-test-secret-1234';
 process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
 // imip.js imports the send-rate module (Prisma): a fake client, never a real connection
-(globalThis as Record<string, unknown>)['__prisma'] = { $on: () => undefined };
+(globalThis as Record<string, unknown>)['__prisma'] = { $on: () => undefined, queueSettings: { findUnique: async () => null } };
 
 import type { EventData } from './imip.js';
 // imip.js pulls in @coremail/core, which validates the env at import time
 const {
-  buildCancelIcs, buildRequestIcs, recurrenceLines, formatInvitationTime, formatInvitationRange, invitationRecipientCount,
+  buildCancelIcs, buildRequestIcs, recurrenceLines, formatInvitationTime, formatInvitationRange, invitationRecipientCount, enqueueInvitation,
 } = await import('./imip.js');
 
 const unfold = (ics: string): string => ics.replace(/\r?\n[ \t]/g, '');
@@ -73,6 +73,17 @@ test('formatInvitationRange: all-day end is exclusive (one day shown once)', () 
   assert.match(three, /10\. März 2026 – .*12\. März 2026/);
   const timed = formatInvitationRange({ dtStart: new Date('2026-03-10T08:00:00Z'), dtEnd: new Date('2026-03-10T09:00:00Z'), allDay: false, timeZone: 'Europe/Berlin' });
   assert.match(timed, /09:00.*– .*10:00/);
+});
+
+test('12.7.1: invitations and cancellations are queued as mail of the organizer\'s calendar; a cancellation names every attendee', async () => {
+  const jobs: Array<Record<string, unknown>> = [];
+  const queue = { add: async (_name: string, data: Record<string, unknown>) => { jobs.push(data); return {}; } };
+  const ev = { ...base, attendees: [{ email: 'bob@example.com' }, { email: 'carl@ext.test' }] };
+  for (const method of ['REQUEST', 'CANCEL'] as const) await enqueueInvitation({ queue, trackingId: method, ev, method } as unknown as Parameters<typeof enqueueInvitation>[0]);
+  assert.deepEqual(jobs.map((j) => [j['calendarOrganizer'], j['from'], j['to']]), Array(2).fill([true, 'alice@example.com', ['bob@example.com', 'carl@ext.test']]));
+  const cancel = unfold(buildCancelIcs(ev));
+  assert.match(cancel, /ATTENDEE[^\r\n]*bob@example\.com/i);
+  assert.match(cancel, /ATTENDEE[^\r\n]*carl@ext\.test/i);
 });
 
 test('invitationRecipientCount: only attendee entries with an address count', () => {

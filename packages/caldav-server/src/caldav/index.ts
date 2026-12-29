@@ -17,6 +17,7 @@ import {
   type EventView,
   type IcalComponent,
 } from '@coremail/core/calendar';
+import { withKnownDescriptionHtml } from '@coremail/core/calendar-exceptions';
 import { eventOverlapsRange, expandCalendarData, ExpansionLimitError, limitRecurrenceSet, recurrenceRuleProblem } from '@coremail/core/recurrence';
 import { create } from 'xmlbuilder2';
 import {
@@ -765,8 +766,10 @@ caldavRouter.put('/calendars/:userId/:calendarId/:eventId', asyncHandler(async (
 
   // 10.24.8: an update writes only the version the checks above (If-Match, calendar, masking)
   // were made on — a concurrent change or move in between answers 412 instead of being overwritten
+  // 12.7.1: most clients send a formatted text back unchanged beside the description they changed; a grantee never got it
+  const object = existing ? withKnownDescriptionHtml(existing.icalData, icalData, access.permission !== 'OWNER') : icalData;
   const saved = existing
-    ? await saveCalendarEvent({ event: existing, icalData, uid, ifUpdatedAt: existing.updatedAt })
+    ? await saveCalendarEvent({ event: existing, icalData: object, uid, ifUpdatedAt: existing.updatedAt })
     : await insertCalendarEvent({ id, calendarId, uid, icalData });
   if (!saved.ok) {
     // Concurrent PUT with the same UID (or resource name) — answer the precondition, not 500
@@ -776,7 +779,9 @@ caldavRouter.put('/calendars/:userId/:calendarId/:eventId', asyncHandler(async (
     return;
   }
   log.info({ userId, eventId: id, perm: access.permission }, existing ? 'CalDAV event updated' : 'CalDAV event created');
-  res.set('ETag', etagFor(saved.event.id, saved.event.updatedAt)).status(existing ? 204 : 201).send();
+  // RFC 4791 §5.3.4: no ETag when the stored object is not what was sent
+  if (object === icalData) res.set('ETag', etagFor(saved.event.id, saved.event.updatedAt));
+  res.status(existing ? 204 : 201).send();
 }));
 
 // DELETE /calendars/:userId/:calendarId/:eventId.ics — OWNER + WRITE grantees

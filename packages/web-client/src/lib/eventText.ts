@@ -12,6 +12,10 @@ const HTML_TAG = /<\/?(?:br|p|div|span|a|b|i|u|strong|em|ul|ol|li|table|h[1-6])(
 const RULE_LINE = /^[ \t]*(?:_{5,}|-{10,}|─{5,})[ \t]*$/;
 const LINK = /<((?:https?:\/\/|mailto:|tel:)[^<>\s]+)>|\bhttps?:\/\/[^\s<>"]+/gi;
 
+export function isRuleLine(line: string): boolean {
+  return RULE_LINE.test(line);
+}
+
 export function isHtmlEventText(text: string): boolean {
   return HTML_TAG.test(text);
 }
