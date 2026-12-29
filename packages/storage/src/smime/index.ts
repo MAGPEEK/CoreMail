@@ -1,6 +1,7 @@
 // S/MIME (docs/plans/smime-security.md 9.2)
 export * from './verify.js';
 export { parseTrustAnchors } from './trust-anchors.js';
+export { parseCert } from './cms-verify.js';
 export * from './key-crypto.js';
 export * from './keys.js';
 export * from './ca.js';

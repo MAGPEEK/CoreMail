@@ -191,6 +191,7 @@ test('ALWAYS_AUDIT covers the action names the middleware really writes', () => 
     assert.ok(ALWAYS_AUDIT.test(a), a);
   }
   assert.equal(ALWAYS_AUDIT.test('usermfa.x'), false, 'escaped dots');
+  for (const a of ['smime.key.export', 'smime.keys.export.post', 'smime.ca.delete']) assert.ok(ALWAYS_AUDIT.test(a), a); // 12.8
   assert.ok(ALWAYS_AUDIT.test('passkey.admin_recovery_issue') && ALWAYS_AUDIT.test('mailbox.mfa.reset'), 'existing alternatives kept');
 });
 

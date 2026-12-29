@@ -23,6 +23,7 @@ import { domainIdWhere } from '../../lib/admin-scope.js';
 import { audit, auditContext } from '../../lib/audit.js';
 import { revokeAllSessions } from '@coremail/storage/auth';
 import { ownerMailboxGrantees, publishPermissionChange } from '../../lib/permission-events.js';
+import { smimeMailboxesChanged } from '../../lib/smime-jobs.js';
 import {
   SELF_REGISTRATION_MODES, generateInviteCode, hashInviteCode, inviteStatus, settingsFromRow,
   type SelfRegistrationSettings,
@@ -235,6 +236,7 @@ adminSelfRegistrationRouter.post('/pending/:id/approve', async (req: Request, re
     action: 'auth.register.approve', targetType: 'mailbox', targetId: id, targetName: p.user.email,
     ...auditContext(req),
   });
+  smimeMailboxesChanged(); // its certificate
   res.json({ ok: true, status: 'approved' });
 });
 

@@ -23,6 +23,7 @@ import { generateStoredDkimKey } from '../../lib/dkim.js';
 import { invalidRegexConditionMessage } from '../../lib/rule-validation.js';
 import { addressCollision } from '../../lib/address-collision.js';
 import { quotaLevelPatchError } from '../../lib/quota-levels.js';
+import { smimeMailboxesChanged } from '../../lib/smime-jobs.js';
 import { ownerMailboxGrantees, publishPermissionChange } from '../../lib/permission-events.js';
 // 10.9.3: the cmdlet bridge enforces the same rules as the regular mailbox routes
 import { SELF_DELETE } from './mailboxes.js';
@@ -154,6 +155,7 @@ adminEmsRouter.post('/mailboxes', async (req: Request, res: Response) => {
     },
     include: { mailbox: { select: { id: true, uidNext: true } }, domain: { select: { name: true } } },
   });
+  smimeMailboxesChanged(); // its certificate
   res.status(201).json(formatMailbox(user));
 });
 
@@ -211,6 +213,7 @@ adminEmsRouter.delete('/mailboxes/:identity', async (req: Request, res: Response
   // the photo / background objects go with the account, as in DELETE /admin/mailboxes/:id
   await releaseProfilePhotoQuietly(user.photoKey);
   await releaseUserBackgroundQuietly(user.backgroundKey);
+  smimeMailboxesChanged(); // its certificate is revoked, its key wiped
   res.status(204).end();
 });
 

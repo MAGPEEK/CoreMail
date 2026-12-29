@@ -18,6 +18,13 @@ test('action codes in plain words, both spellings of one action alike', () => {
   assert.equal(auditActionLabel('tasks.list.share.leave', 'de'), 'Freigabe einer Aufgabenliste verlassen');
 });
 
+test('mail certificates: every code of the API and of the audit middleware has a text', () => {
+  const codes = ['ca.create', 'ca.renew', 'ca.delete', 'settings.update', 'key.issue', 'key.renew', 'key.import', 'key.revoke', 'key.export', 'key.delete', 'issue-all',
+    'ca.post', 'ca.renew.post', 'settings.put', 'issue-all.post', 'mailboxes.issue.post', 'shared-mailboxes.issue.post', 'mailboxes.import.post',
+    'shared-mailboxes.import.post', 'keys.revoke.post', 'keys.export.post', 'keys.key.delete'].map((c) => `smime.${c}`);
+  for (const c of codes) for (const lang of ['de', 'en'] as const) assert.notEqual(auditActionLabel(c, lang), c);
+});
+
 test('an unknown code is shown as it is', () => {
   for (const a of ['new.thing.put', 'mcp.tool.new_one', 'certificates.new', 'x', 'constructor.put']) assert.equal(auditActionLabel(a, 'de'), a);
 });

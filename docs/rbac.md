@@ -191,6 +191,11 @@ matrix already limits the route to ORGANIZATION_MANAGEMENT (never scoped) ·
 | `GET /mailboxes/:id/passkeys` (10.6, docs/passkeys.md) | 404 (`router.param('id')` of the passkey router); recipients read (HELP_DESK, VIEW_ONLY_ORG included) |
 | `DELETE /mailboxes/:id/passkeys`, `DELETE /:id/passkeys/:pid`, `PUT /:id/passkey-policy` (10.6) | 404; recipients write; admin accounts → `FORBIDDEN_ROLE` unless ORGANIZATION_MANAGEMENT; the acting session must be MFA-verified (`403 MFA_NOT_VERIFIED`, also without `requireMfaForAdmins`); always audited (`passkey.admin_*`, `mailbox.passkeys.remove-all`, `mailbox.passkey-policy.update`); remove-all ends every session of the user |
 | `POST /:id/mfa-reset`, `POST /:id/passkey-recovery` (10.6 review: account recovery) | 404 out of scope; **ORGANIZATION_MANAGEMENT only** (`403 FORBIDDEN_ROLE` for every other role, also for plain user accounts); the acting session MFA-verified (`403 MFA_NOT_VERIFIED`); **never the caller's own account** (`403 OWN_ACCOUNT`); security notice to the user's mailbox AND its confirmed recovery address; the reset ends every session of the user; always audited (`mailbox.mfa.reset`, `passkey.admin_*`) |
+| `GET /smime/mailboxes/:id`, `/smime/shared-mailboxes/:id` (12.8, docs/plans/smime-security.md) | 404; recipients read; aliases in other domains redacted |
+| `POST /smime/mailboxes/:id/issue`, `/import` and the same under `/smime/shared-mailboxes/:id` (12.8) | 404; recipients write; admin accounts → `FORBIDDEN_ROLE` unless ORGANIZATION_MANAGEMENT; `/import` needs an MFA-verified session (`403 MFA_NOT_VERIFIED`, also without `requireMfaForAdmins`); always audited (`smime.*`) |
+| `POST /smime/keys/:keyId/revoke` (12.8) | the mailbox of the certificate decides: 404 outside the scope, for an unknown id and for the certificate of a deleted mailbox; recipients write; admin accounts → `FORBIDDEN_ROLE` |
+| `POST /smime/keys/:keyId/export`, `DELETE /smime/keys/:keyId/key` (12.8) | **ORGANIZATION_MANAGEMENT only**, MFA-verified session; 404 for an unknown id or a deleted mailbox; an export is audited before the file is sent, a refused one too, and the mailbox gets a notice |
+| `POST /smime/issue-all` (12.8) | recipients write; a scoped admin only with a `domainId` of its scope, else OUT_OF_SCOPE |
 | `/ems/mailboxes…`, `/ems/mailbox-statistics` | org (cmdlet bridge addresses objects organisation-wide) |
 | `GET/PUT /self-registration/settings`, `GET/POST /self-registration/invites`, `DELETE /self-registration/invites/:inviteId` (10.6, docs/self-registration.md) | org (`requireUnscoped`: the switch, the allowed domains and the invite codes are server-wide); writes need recipients write |
 | `GET /self-registration/pending` (10.6) | filter (domain of the registered account); recipients read (HELP_DESK, VIEW_ONLY_ORG see the list) |
@@ -256,7 +261,10 @@ Every route of `/settings` (except the public `GET /settings/public`),
 `/storage`, `GET/PUT /protocol-access`, `/protocol-access/overview`,
 `GET/PUT /webmail-policies`, `GET /webmail-policies/exceptions` (mailboxes only for recipients readers), `PUT /mcp/settings`, `/setup-state` (10.4.2: the dashboard card
 "Zertifikat einrichten"; area servers — read for the state, which read-only roles always get
-without the card, write for "Später"): **org**.
+without the card, write for "Später"), `GET /smime`, `PUT /smime/settings` (12.8: mail CA, area servers): **org**.
+
+12.8: `POST /smime/ca`, `POST /smime/ca/renew` and `DELETE /smime/ca` (the mail CA itself) need
+ORGANIZATION_MANAGEMENT and an MFA-verified session (`403 MFA_NOT_VERIFIED`, also without `requireMfaForAdmins`).
 
 10.13: `POST /backups/mailbox/:userId` takes an optional `caseReference` (≤ 100 characters) and `GET /backups/download/:jobId` writes its own
 audit row `backup.job.download` (job owner, case reference, archive SHA-256).
@@ -396,6 +404,8 @@ certificate routes keep the admin-MFA rule.
 - `api-gateway/src/routes/admin/passkeys.test.ts` (10.6) — passkey policy (organisation,
   unscoped), mailbox passkey routes (recipients read / write, MFA-verified acting admin, admin
   accounts only by ORGANIZATION_MANAGEMENT); `permissions.test.ts` probes their areas.
+- `api-gateway/src/routes/admin/smime.test.ts` (12.8) — mail CA and mailbox certificates: role, scope,
+  MFA, unknown and foreign ids, admin accounts, audit.
 
 ## Addresses of other domains (redaction)
 

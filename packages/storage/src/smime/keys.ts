@@ -120,6 +120,12 @@ export async function listOwnCertificates(owner: SmimeOwner): Promise<OwnCertifi
   return (await prisma.smimeKey.findMany({ where: ownerWhere(owner), orderBy: { createdAt: 'desc' } })).map(toCertificate);
 }
 
+/** Also of a deleted mailbox (`owner: null`). */
+export async function getOwnCertificate(id: string): Promise<OwnCertificate | null> {
+  const row = await prisma.smimeKey.findUnique({ where: { id } });
+  return row && toCertificate(row);
+}
+
 /** The key the mailbox signs with as `from`: active, valid and made out to that address. */
 export async function signingKey(owner: SmimeOwner, from: string, at = new Date()): Promise<OwnKey | null> {
   const row = await prisma.smimeKey.findFirst({

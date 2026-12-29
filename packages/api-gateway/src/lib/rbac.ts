@@ -15,11 +15,14 @@
  *                /backups, /connectors, /smtp-config,
  *                /protocol-access, /protocol-access/domains/:id (9.4; the
  *                domain level is also readable by `domains` readers),
- *                /webmail-policies, /webmail-policies/domains/:id (9.4, same)
+ *                /webmail-policies, /webmail-policies/domains/:id (9.4, same),
+ *                /smime, /smime/settings (12.8; /smime/ca: ORGANIZATION_MANAGEMENT)
  *  recipients    /mailboxes, /shared-mailboxes, /mobile,                    RECIPIENT_MANAGEMENT  HELP_DESK, VIEW_ONLY_ORG
  *                aliases (/mailboxes/:id/aliases, /aliases, …),
  *                /ems/mailboxes, /ems/mailbox-statistics,
- *                /protocol-access/users/:id, /webmail-policies/users/:id (9.4)
+ *                /protocol-access/users/:id, /webmail-policies/users/:id (9.4),
+ *                /smime/issue-all, /smime/mailboxes/:id, /smime/shared-mailboxes/:id,
+ *                /smime/keys/:keyId/revoke (12.8; export and key deletion: ORGANIZATION_MANAGEMENT)
  *  domains       /domains, /ems/accepted-domains                            —                     RECIPIENT_MANAGEMENT, SERVER_MANAGEMENT, VIEW_ONLY_ORG
  *  hygiene       /security, /security/attacks, /quarantine,                 HYGIENE_MANAGEMENT    VIEW_ONLY_ORG
  *                /transport-rules, /ems/transport-rules

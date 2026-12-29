@@ -12,6 +12,7 @@
     "./mime/tree": "./dist/mime/tree.js",
     "./auth": "./dist/auth/index.js",
     "./auth/testing": "./dist/auth/testing.js",
+    "./smime/testing/*": "./dist/test-support/*.js",
     "./auth/webauthn": "./dist/auth/webauthn/index.js",
     "./auth/webauthn/testing": "./dist/auth/webauthn/soft-authenticator.js",
     "./queue-options": "./dist/queue-options.js",

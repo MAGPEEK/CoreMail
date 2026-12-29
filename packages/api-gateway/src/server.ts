@@ -80,6 +80,8 @@ import { ssoRouter } from './routes/sso.js';
 import { migrateLdapBindPasswords, startLdapSyncScheduler } from '@coremail/auth-ldap';
 import { registerLdapSyncNotifier } from './lib/ldap-sync-notify.js';
 import { retentionTagsRouter } from './routes/retention-tags.js';
+import { pkiRouter } from './routes/pki.js';
+import { startSmimeMaintenance } from './lib/smime-jobs.js';
 import { requireAuth, requireSseAuth } from './middleware/auth.js';
 import { eventTicketHandler } from './lib/event-tickets.js';
 import { createApiRateLimit } from './lib/api-rate-limit.js';
@@ -432,6 +434,8 @@ app.use('/branding/assets', brandingAssetsRouter);
 app.use('/branding/app-icons', brandingAppIconsRouter);
 // favicons derived from the light logo when no own favicon is set (lib/branding/favicon.ts)
 app.use('/branding/favicons', brandingFaviconsRouter);
+// 12.8: certificate and revocation list of the mail CA (S/MIME), public, also over plain HTTP
+app.use('/pki', pkiRouter);
 // 9.4: web app manifest of the webmail (installable PWA), from the branding
 app.get('/manifest.webmanifest', webManifestHandler);
 
@@ -568,7 +572,7 @@ if (existsSync(owaDir)) {
   // API/proxy route is an MWA route → return index.html.
   const API_PREFIXES = [
     '/api/', '/auth/', '/.well-known/', '/jmap', '/Autodiscover', '/autodiscover',
-    '/Microsoft-Server-ActiveSync', '/dav', '/bcp', '/branding/', '/mapi', '/mcp',
+    '/Microsoft-Server-ActiveSync', '/dav', '/bcp', '/branding/', '/mapi', '/mcp', '/pki/',
   ];
   app.get('*', (req, res, next) => {
     if (API_PREFIXES.some((p) => req.path === p || req.path.startsWith(p))) {
@@ -749,6 +753,8 @@ async function start() {
   // 10.13: log retention (ServerSettings.*RetentionDays, 0 = keep) — daily, batched,
   // SystemLog / MAIL_FLOW / DnsblHit / AuditLog (storage log-retention.ts). Redis-locked.
   startLogRetentionPurger(getRedisClient() as unknown as LogPurgeRedis);
+  // 12.8: S/MIME certificates of the mailboxes and the revocation list — every 15 minutes, Redis-locked
+  startSmimeMaintenance();
   // 10.10.5: quarantine rows outlive their message file (object lifecycle) — they could not
   // be released and the list grew without end. Hourly, idempotent, indexed (createdAt).
   const quarantineDays = EXPIRY_RULES.find((r) => r.prefix === 'quarantine/')!.days;

@@ -19,6 +19,7 @@ import { prisma, announceUserEvent } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { requireArea } from '../../middleware/auth.js';
 import { ensureSharedMailboxProvisioned } from '../../lib/provision-mailbox.js';
+import { smimeMailboxesChanged } from '../../lib/smime-jobs.js';
 import { quotaLevelPatchError } from '../../lib/quota-levels.js';
 import { publishPermissionChange, sharedMailboxGrantees } from '../../lib/permission-events.js';
 import { addressCollision } from '../../lib/address-collision.js';
@@ -127,6 +128,7 @@ adminSharedMailboxesRouter.post('/', async (req: Request, res: Response) => {
       return null;
     });
     log.info({ id: item.id, email: item.email, foldersCreated: prov?.foldersCreated ?? 0 }, 'Shared mailbox created');
+    smimeMailboxesChanged(); // its certificate
     res.status(201).json(item);
   } catch (err) {
     const msg = String(err);
@@ -204,6 +206,7 @@ adminSharedMailboxesRouter.delete('/:id', async (req: Request, res: Response) =>
     const grantees = await sharedMailboxGrantees(id);
     await prisma.sharedMailbox.delete({ where: { id } });
     log.info({ id }, 'Shared mailbox deleted');
+    smimeMailboxesChanged(); // its certificate is revoked, its key wiped
     await publishPermissionChange(grantees);
     res.status(204).end();
   } catch { res.status(404).json({ error: 'Not found' }); }

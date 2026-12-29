@@ -44,6 +44,7 @@ import { adminSetupStateRouter } from './setup-state.js';
 import { adminUserMfaRouter, adminMfaStatusRouter } from './user-mfa.js';
 import { adminSelfRegistrationRouter } from './self-registration.js';
 import { adminPasskeyPolicyRouter, adminMailboxPasskeysRouter } from './passkeys.js';
+import { adminSmimeRouter } from './smime.js';
 
 export const ADMIN_PREFIX = '/api/v1/admin';
 
@@ -102,6 +103,8 @@ export const ADMIN_MOUNTS: ReadonlyArray<readonly [string, Router]> = [
   ['/self-registration',    adminSelfRegistrationRouter],
   // 10.6: passkey policy (area organisation, organisation-wide admins only)
   ['/authentication/passkeys', adminPasskeyPolicyRouter],
+  // 12.8: mail certificates — mail CA (servers, org-wide), certificates of the mailboxes (recipients, scoped)
+  ['/smime',                adminSmimeRouter],
 ];
 
 /** Admin endpoints that are intentionally public (no auth). */

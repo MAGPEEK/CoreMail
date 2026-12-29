@@ -123,6 +123,8 @@ const THINGS: Record<string, Text> = {
   'user-mfa.trusted-devices': ['Vertrauenswürdige Geräte', 'Trusted devices'],
   'user-mfa': ['Mehrstufige Anmeldung eines Kontos', 'Multi-factor sign-in of an account'],
   passkey: ['Passkey', 'Passkey'],
+  'smime.ca': ['Zertifizierungsstelle für E-Mail', 'Mail certificate authority'],
+  'smime.settings': ['Einstellungen für E-Mail-Zertifikate', 'Mail certificate settings'],
 };
 
 const EXACT: Record<string, Text> = {
@@ -186,6 +188,24 @@ const EXACT: Record<string, Text> = {
   'passkey.backup_eligibility_changed': ['Passkey abgelehnt: Eigenschaften geändert', 'Passkey refused: properties changed'],
   'passkey.migration_duplicate': ['Passkey bei der Übernahme doppelt', 'Passkey duplicated in the migration'],
   'passkey.migration_pending': ['Passkey noch nicht übernommen', 'Passkey not migrated yet'],
+  // mail certificates
+  'smime.ca.renew': ['CA-Zertifikat für E-Mail erneuert', 'Mail CA certificate renewed'],
+  'smime.ca.renew.post': ['CA-Zertifikat für E-Mail erneuert', 'Mail CA certificate renewed'],
+  'smime.issue-all': ['Fehlende E-Mail-Zertifikate ausgestellt', 'Missing mail certificates issued'],
+  'smime.issue-all.post': ['Fehlende E-Mail-Zertifikate ausgestellt', 'Missing mail certificates issued'],
+  'smime.key.issue': ['E-Mail-Zertifikat ausgestellt', 'Mail certificate issued'],
+  'smime.key.renew': ['E-Mail-Zertifikat erneuert', 'Mail certificate renewed'],
+  'smime.key.import': ['E-Mail-Zertifikat importiert', 'Mail certificate imported'],
+  'smime.key.revoke': ['E-Mail-Zertifikat widerrufen', 'Mail certificate revoked'],
+  'smime.key.export': ['E-Mail-Zertifikat mit Schlüssel exportiert', 'Mail certificate exported with its key'],
+  'smime.key.delete': ['Schlüssel eines E-Mail-Zertifikats gelöscht', 'Key of a mail certificate deleted'],
+  'smime.mailboxes.issue.post': ['E-Mail-Zertifikat ausgestellt', 'Mail certificate issued'],
+  'smime.shared-mailboxes.issue.post': ['E-Mail-Zertifikat ausgestellt', 'Mail certificate issued'],
+  'smime.mailboxes.import.post': ['E-Mail-Zertifikat importiert', 'Mail certificate imported'],
+  'smime.shared-mailboxes.import.post': ['E-Mail-Zertifikat importiert', 'Mail certificate imported'],
+  'smime.keys.revoke.post': ['E-Mail-Zertifikat widerrufen', 'Mail certificate revoked'],
+  'smime.keys.export.post': ['E-Mail-Zertifikat mit Schlüssel exportiert', 'Mail certificate exported with its key'],
+  'smime.keys.key.delete': ['Schlüssel eines E-Mail-Zertifikats gelöscht', 'Key of a mail certificate deleted'],
   // server
   'gateway.settings_updated': ['SMTP-Gateway geändert', 'SMTP gateway changed'],
   'settings.legacy-tls.enabled': ['Alte TLS-Versionen erlaubt', 'Old TLS versions allowed'],

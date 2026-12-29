@@ -215,6 +215,8 @@ const MOUNT_AREAS: Record<string, { area: AdminArea | null; get: string; write?:
   '/self-registration':    { area: 'recipients',   get: '/pending', write: ['PUT', '/settings'] },
   // 10.6: passkey policy (organisation area, organisation-wide admins only)
   '/authentication/passkeys': { area: 'organisation', get: '/', write: ['PUT', '/'] },
+  // 12.8: mail CA and settings (the mailboxes: recipients, below)
+  '/smime': { area: 'servers', get: '/', write: ['PUT', '/settings'] },
 };
 const EXTRA_PROBES: Array<{ area: AdminArea | null; method: string; path: string }> = [
   { area: 'domains', method: 'GET', path: '/ems/accepted-domains' },
@@ -238,6 +240,11 @@ const EXTRA_PROBES: Array<{ area: AdminArea | null; method: string; path: string
   { area: 'recipients', method: 'GET', path: '/mailboxes/c0000000000000000000000x1/passkeys' },
   { area: 'recipients', method: 'PUT', path: '/mailboxes/c0000000000000000000000x1/passkey-policy' },
   { area: 'recipients', method: 'POST', path: '/mailboxes/c0000000000000000000000x1/passkey-recovery' },
+  // 12.8: mail certificates of the mailboxes
+  { area: 'recipients', method: 'GET', path: '/smime/mailboxes/c0000000000000000000000x1' },
+  { area: 'recipients', method: 'POST', path: '/smime/shared-mailboxes/c0000000000000000000000x1/issue' },
+  { area: 'recipients', method: 'POST', path: '/smime/keys/c0000000000000000000000x1/revoke' },
+  { area: 'recipients', method: 'POST', path: '/smime/issue-all' },
 ];
 
 test('every admin mount is in the area table', () => {

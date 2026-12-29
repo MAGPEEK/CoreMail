@@ -66,6 +66,12 @@ test('with TRUST_PROXY: X-Forwarded-Proto=https passes, plain http is redirected
   assert.equal((await get(base, { 'X-Forwarded-Proto': 'http' })).status, 308);
 });
 
+test('12.8: certificate and revocation list of the mail CA stay on plain HTTP', async () => {
+  const base = await remoteApp({ trustProxy: false });
+  for (const file of ['mail-ca.crl', 'mail-ca.crt']) assert.equal((await fetch(`${base}/pki/${file}`, { headers: { host: 'mail.ex.com' }, redirect: 'manual' })).status, 200);
+  assert.equal((await fetch(`${base}/pkix`, { redirect: 'manual' })).status, 308);
+});
+
 test('redirect URL uses HTTPS_PUBLIC_PORT, not the internal listener port', async () => {
   const internal = await remoteApp({ trustProxy: false, publicPort: 443, state: () => ({ active: true, port: 8443, covers: () => true }) });
   assert.equal((await get(internal, {})).location, 'https://mail.ex.com/inbox', 'internal HTTPS_PORT is not leaked');

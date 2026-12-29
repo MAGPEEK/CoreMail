@@ -12,6 +12,7 @@ import {
 import { requireArea } from '../../middleware/auth.js';
 import { canAssignRole, canManageAccount, refuseManageAccount, hasAdminAction, mailboxUpdateFields, USER_ROLES } from '../../lib/rbac.js';
 import { ensureMailboxProvisioned } from '../../lib/provision-mailbox.js';
+import { smimeMailboxesChanged } from '../../lib/smime-jobs.js';
 import { audit, auditContext } from '../../lib/audit.js';
 import { LAST_ORG_ADMIN, auditRoleAndScope, lockAccount, removesLastOrgAdmin, unlessLastOrgAdmin } from '../../lib/role-assignment.js';
 import { quotaLevelError, quotaLevelPatchError } from '../../lib/quota-levels.js';
@@ -266,6 +267,7 @@ adminMailboxesRouter.post('/', async (req: Request, res: Response) => {
       },
       select: { id: true, email: true, displayName: true, role: true, createdAt: true },
     });
+    smimeMailboxesChanged(); // its certificate
     res.status(201).json(user);
   }
   // v6: no local catch that echoed err.message (Prisma messages contain query
@@ -437,6 +439,7 @@ adminMailboxesRouter.delete('/:id', async (req: Request, res: Response) => {
   await releaseProfilePhotoQuietly(user.photoKey);
   // 10.1: so does the uploaded webmail background
   await releaseUserBackgroundQuietly(user.backgroundKey);
+  smimeMailboxesChanged(); // its certificate is revoked, its key wiped
   res.json({ ok: true });
 });
 

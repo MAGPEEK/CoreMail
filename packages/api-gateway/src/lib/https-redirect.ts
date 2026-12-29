@@ -8,7 +8,8 @@
  * ServerSettings.publicHostname (never an arbitrary client-supplied host —
  * no open redirect).
  *
- * Not redirected: /.well-known/acme-challenge/* (HTTP-01 must stay on HTTP),
+ * Not redirected: /pki/* (the revocation list of the mail CA must not depend on
+ * a certificate), /.well-known/acme-challenge/* (HTTP-01 must stay on HTTP),
  * /healthz, /livez, loopback peers (raw socket address; container health
  * checks, internal services) and requests already on HTTPS (`req.secure`: TLS
  * socket, or X-Forwarded-Proto=https from a TRUST_PROXY-trusted proxy).
@@ -54,7 +55,7 @@ export interface HttpsRedirectOptions {
   warnUntrustedProxy?: () => void;
 }
 
-const EXEMPT = [/^\/\.well-known\/acme-challenge\//, /^\/healthz\/?$/, /^\/livez\/?$/];
+const EXEMPT = [/^\/pki\//, /^\/\.well-known\/acme-challenge\//, /^\/healthz\/?$/, /^\/livez\/?$/];
 
 /**
  * Autodiscover "HTTP redirect method" (MS-OXDSCLI §3.1.5.2): a client sends an
