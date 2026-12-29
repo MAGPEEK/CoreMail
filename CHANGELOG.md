@@ -13,6 +13,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [12.8.3] — 2026-12-29 — S/MIME settings that explain themselves
+
+### Changed
+
+- Webmail, Settings → Security → Mail certificate: each file (.p12, .cer, .crt) now says what it is for, and the page
+  says that the webmail itself needs no download. The section on contacts says how to get their certificate.
+
+---
+
 ## [12.8.2] — 2026-12-29 — Clearer message when a certificate is missing
 
 ### Fixed

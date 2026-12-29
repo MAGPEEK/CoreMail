@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v12.8.3** — Webmail: the S/MIME settings say what each file is for ([release notes](releases/v12.8.3.md)).
 - **v12.8.2** — Webmail: clearer message when a certificate for encryption is missing ([release notes](releases/v12.8.2.md)).
 - **v12.8.1** — Webmail: larger icons in the settings navigation ([release notes](releases/v12.8.1.md)).
 - **v12.8.0** — Signed and encrypted mail (S/MIME) with certificates from the admin panel, right-click menu of calendar events, contacts as vCard ([release notes](releases/v12.8.0.md)).
