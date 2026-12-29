@@ -32,7 +32,9 @@
  * Sent — it becomes the Sent copy. With an undo hold or scheduledAt it carries
  * scheduledStatus PENDING + the job id until the worker sends it, so the send
  * survives tab close and logout; /unsend removes the delayed job and moves it
- * back to Drafts. Own mailbox only (shared-mailbox drafts: use send-as from the
+ * back to Drafts. 12.8: signed or encrypted, the Sent copy is the finished message
+ * in a row of its own; the draft is hidden until the time of sending, so /unsend
+ * brings it back as it was. Own mailbox only (shared-mailbox drafts: use send-as from the
  * own Drafts folder).
  */
 import { Router, type Router as RouterType, type Request, type Response, type NextFunction } from 'express';
@@ -43,6 +45,7 @@ import {
   prisma, parseRawMessage, storeRawMessage, truncateBodyColumn, attachmentKey, uploadBuffer,
   downloadBuffer, deleteObject, loadRawMessage, createMessageInThread, threadForNewMessage, expunge, moveMessages, touchMessages,
   nextModSeq, parseDraftFields, draftSenderMode, encodeDraftPending, DRAFTS_FOLDER, DRAFT_FLAG, DRAFT_PENDING_HEADER,
+  DRAFT_SMIME_HEADER, DRAFT_FORWARD_HEADER, SUPERSEDED_DRAFT_FLAG, hideDraftUntilSent, restoreMessages, storeRawInFolder,
   supersedeDraftVersion, releaseUnreferencedObjects, checkReceiveQuota, importanceMailOption, sensitivityHeaders,
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
@@ -53,8 +56,9 @@ import { maxMessageBytes, maxRecipients, recipientAddress, MAX_SEND_FILES } from
 import { resolveReplyHeaders, parseClientReferences } from '../lib/reply-headers.js';
 import {
   performSend, resolveSender, buildRawMime, sendRateLimiter, sendUploadMiddleware, getOutboundQueue, writeSendResult,
-  replyLookup, MAX_SEND_HOLD_MS,
+  replyLookup, MAX_SEND_HOLD_MS, type EnqueuedSend,
 } from './mail.js';
+import { SMIME_MODES } from '../lib/smime-send.js';
 
 const log = createLogger('api:drafts');
 export const draftsRouter: RouterType = Router();
@@ -108,6 +112,9 @@ const DraftSchema = z.object({
   importance: z.enum(['high', 'normal', 'low']).default('normal'),
   /** 9.4: Sensitivity header of the draft (and of the mail sent from it). */
   sensitivity: z.enum(['normal', 'personal', 'private', 'confidential']).default('normal'),
+  /** 12.8: S/MIME choice and forwarded message; absent = as in the version it replaces. */
+  smime: z.enum(SMIME_MODES).optional(),
+  forwardOf: z.string().max(500).regex(/^[\x21-\x7e]+$/).optional(),
 });
 type DraftInput = z.infer<typeof DraftSchema>;
 
@@ -229,10 +236,13 @@ async function writeDraft(
   const replyRefs = reply.references ?? reply.inReplyTo;
 
   let messageId = `<${crypto.randomUUID()}@${user.domain.name}>`;
+  let { smime, forwardOf } = input;
   if (previous?.storagePath) {
     try {
       const prevFields = await parseDraftFields(await loadRawMessage(asRawSource(previous), { persist: false }));
       if (prevFields.messageId) messageId = prevFields.messageId;
+      smime ??= prevFields.smime ?? undefined;
+      forwardOf ??= prevFields.forwardOf ?? undefined;
     } catch { /* new Message-ID */ }
   }
 
@@ -257,6 +267,8 @@ async function writeDraft(
     ...(valid(bcc).length ? { bcc: valid(bcc) } : {}),     // drafts keep Bcc (stream transport keepBcc)
     headers: {
       ...(pendingHeader ? { [DRAFT_PENDING_HEADER]: pendingHeader } : {}),
+      ...(smime ? { [DRAFT_SMIME_HEADER]: smime } : {}),
+      ...(forwardOf ? { [DRAFT_FORWARD_HEADER]: forwardOf } : {}),
       ...sensitivityHeaders(input.sensitivity),
     },
     subject: input.subject,
@@ -408,6 +420,8 @@ draftsRouter.get('/:id', async (req: Request, res: Response) => {
     sendOnBehalfOf: mode.sendOnBehalfOf,
     importance: f.importance,
     sensitivity: f.sensitivity,
+    smime: f.smime,
+    forwardOf: f.forwardOf,
     attachments: draft.attachments.map(attachmentView),
   });
 });
@@ -453,6 +467,9 @@ const SendDraftSchema = z.object({
   requestReceipt: z.boolean().optional(),
   /** 9.4: ask for a delivery receipt (success DSN) */
   requestDeliveryReceipt: z.boolean().optional(),
+  /** 12.8: instead of the choice in the draft; the user's yes to a plain quote of an encrypted mail */
+  smime: z.enum(SMIME_MODES).optional(),
+  confirmPlain: z.boolean().optional(),
 });
 
 /**
@@ -491,6 +508,23 @@ async function markDraftQueued(draft: DraftRow, info: { sendAt: Date | null; que
       : { scheduledStatus: 'SENT', scheduledAt: null, scheduledJobId: info.queueJobId },
     { mailboxId: draft.folder.mailboxId },
   ));
+}
+
+/** The Sent copy of a signed or encrypted draft: the finished message; the draft goes. */
+async function storeFinished(draft: DraftRow, sent: { id: string; mailboxId: string } | null, flags: string[], info: EnqueuedSend, finished: Buffer): Promise<void> {
+  if (sent) {
+    await storeRawInFolder({
+      mailboxId: sent.mailboxId, folderId: sent.id, raw: finished, flags,
+      ...(info.sendAt ? { scheduled: { scheduledAt: info.sendAt, scheduledStatus: 'PENDING', scheduledJobId: info.queueJobId } } : {}),
+    });
+  }
+  const { id: folderId, mailboxId } = draft.folder;
+  if (sent && info.sendAt) {
+    const { sendAt } = info;
+    await prisma.$transaction((tx) => hideDraftUntilSent(tx, draft.id, sendAt, { mailboxId }));
+  } else {
+    await releaseUnreferencedObjects(await prisma.$transaction((tx) => supersedeDraftVersion(tx, [draft.id], { mailboxId, folderId })));
+  }
 }
 
 async function releaseDraft(draft: DraftRow): Promise<void> {
@@ -551,6 +585,9 @@ draftsRouter.post('/:id/send', sendRateLimiter.middleware, async (req: Request, 
       requestDeliveryReceipt: parsedBody.data.requestDeliveryReceipt === true,
       importance: f.importance,
       sensitivity: f.sensitivity,
+      smime: parsedBody.data.smime ?? f.smime ?? undefined,
+      confirmPlain: parsedBody.data.confirmPlain === true,
+      forwardOf: f.forwardOf ?? undefined,
       messageId: f.messageId,
       clientIp: req.ip,
       // 8.1: inline images keep their Content-ID (cid without angle brackets)
@@ -567,6 +604,7 @@ draftsRouter.post('/:id/send', sendRateLimiter.middleware, async (req: Request, 
           ? { scheduledAt: info.sendAt, scheduledStatus: 'PENDING', scheduledJobId: info.queueJobId }
           : { scheduledAt: null, scheduledStatus: null, scheduledJobId: null };
         try {
+          if (info.finished) { await storeFinished(draft, sent, flags, info, info.finished); return; }
           await prisma.$transaction(async (tx) => {
             if (sent) {
               await moveMessages(tx, [draft.id], sent.id, {
@@ -601,11 +639,19 @@ draftsRouter.post('/:id/send', sendRateLimiter.middleware, async (req: Request, 
 draftsRouter.post('/:id/unsend', async (req: Request, res: Response) => {
   const { id } = req.params as { id: string };
   const userId = req.apiUser!.userId;
-  // 8.1: also a held draft left in Drafts by the post-enqueue fallback
-  const msg = await prisma.message.findFirst({
-    where: { id, deletedAt: null, scheduledStatus: 'PENDING', folder: { name: { in: [SENT_FOLDER, DRAFTS_FOLDER] }, mailbox: { userId } } },
-    select: { id: true, flags: true, scheduledJobId: true, folderId: true, folder: { select: { mailboxId: true } } },
+  // 12.8: the draft hidden behind a signed or encrypted message (same Message-ID)
+  const hiddenDraft = (where: { id: string } | { messageId: string }) => prisma.message.findFirst({
+    where: { ...where, flags: { has: SUPERSEDED_DRAFT_FLAG }, storagePath: { not: null }, folder: { name: DRAFTS_FOLDER, mailbox: { userId } } },
+    select: { id: true, messageId: true },
   });
+  const pending = (where: { id: string } | { messageId: string }) => prisma.message.findFirst({
+    // 8.1: also a held draft left in Drafts by the post-enqueue fallback
+    where: { ...where, deletedAt: null, scheduledStatus: 'PENDING', folder: { name: { in: [SENT_FOLDER, DRAFTS_FOLDER] }, mailbox: { userId } } },
+    select: { id: true, messageId: true, flags: true, scheduledJobId: true, folderId: true, folder: { select: { mailboxId: true } } },
+  });
+  const byId = await pending({ id });
+  const hidden = await hiddenDraft(byId?.messageId ? { messageId: byId.messageId } : { id });
+  const msg = byId ?? (hidden?.messageId ? await pending({ messageId: hidden.messageId }) : null);
   if (!msg || !msg.scheduledJobId) { res.status(404).json({ error: 'Kein ausstehender Versand' }); return; }
   const drafts = await systemFolder(userId, DRAFTS_FOLDER);
   if (!drafts) { res.status(409).json({ error: 'Entwürfe-Ordner fehlt' }); return; }
@@ -618,6 +664,11 @@ draftsRouter.post('/:id/unsend', async (req: Request, res: Response) => {
     res.status(409).json({ error: 'Nachricht wird bereits gesendet', state });
     return;
   }
+  // finished without a draft behind it (POST /mail/send): nothing that could be edited again
+  if (!hidden && msg.folderId !== drafts.id && 'rawMessage' in job.data) {
+    res.status(409).json({ error: 'Eine signierte oder verschlüsselte Nachricht lässt sich nur abbrechen, nicht wieder bearbeiten', code: 'SMIME_NOT_EDITABLE' });
+    return;
+  }
   try {
     await job.remove();
   } catch (err) {
@@ -628,6 +679,18 @@ draftsRouter.post('/:id/unsend', async (req: Request, res: Response) => {
   // Outbound copies of the attachments are no longer needed
   const queued = (job.data as { message?: { attachments?: Array<{ minioPath: string }> } }).message?.attachments ?? [];
   await Promise.allSettled(queued.map((a) => deleteObject(a.minioPath)));
+
+  if (hidden && msg.id !== hidden.id) {
+    const released = await prisma.$transaction(async (tx) => {
+      await restoreMessages(tx, [hidden.id], drafts.id, { targetMailboxId: drafts.mailboxId });
+      await touchMessages(tx, [hidden.id], { flags: [DRAFT_FLAG, '\\Seen'], scheduledAt: null, scheduledStatus: null, scheduledJobId: null }, { mailboxId: drafts.mailboxId });
+      return supersedeDraftVersion(tx, [msg.id], { mailboxId: msg.folder.mailboxId, folderId: msg.folderId });
+    });
+    await releaseUnreferencedObjects(released);
+    await clearDraftState(userId, hidden.id);
+    res.json({ ok: true, id: hidden.id });
+    return;
+  }
 
   const flags = [...new Set([...msg.flags, DRAFT_FLAG])];
   const cleared = { flags, scheduledAt: null, scheduledStatus: null, scheduledJobId: null };

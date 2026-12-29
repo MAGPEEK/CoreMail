@@ -16,7 +16,7 @@
  * written (deferMailboxChanges). Also the writer of the Shared Mailbox Sent
  * copy (shared-sent-copy.ts storeRawInSentFolder).
  */
-import type { Message } from '@prisma/client';
+import type { Message, Prisma } from '@prisma/client';
 import { createLogger } from '@coremail/core';
 import { prisma } from './prisma/index.js';
 import { parseRawMessage } from './mime/index.js';
@@ -37,6 +37,8 @@ export interface StoreRawOptions {
   bccAddrs?: string[];
   /** Arrival time of the row (JMAP Email/import receivedAt); default now. */
   createdAt?: Date;
+  /** Schedule-send state of a Sent copy. */
+  scheduled?: Pick<Prisma.MessageUncheckedCreateInput, 'scheduledAt' | 'scheduledStatus' | 'scheduledJobId'>;
 }
 
 export function storeRawInFolder(opts: StoreRawOptions): Promise<Message> {
@@ -71,6 +73,7 @@ async function store(opts: StoreRawOptions): Promise<Message> {
       rawSize: opts.raw.length,
       storagePath,
       ...(opts.createdAt ? { createdAt: opts.createdAt } : {}),
+      ...opts.scheduled,
     }, thread);
     await tx.folder.update({
       where: { id: opts.folderId },

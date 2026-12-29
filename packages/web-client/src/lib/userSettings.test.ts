@@ -89,6 +89,9 @@ test('receiptAction: policy, own mailbox only, junk and answered never, always o
   assert.equal(receiptAction('never', ctx), 'none');
   assert.equal(receiptAction('always', ctx), 'sendAutomatically');
   assert.equal(receiptAction('always', { ...ctx, requestedBy: 'tracker@other.example' }), 'ask');
+  for (const [signer, action] of [['A@ext.example', 'sendAutomatically'], ['b@ext.example', 'ask'], [null, 'ask']] as const) {
+    assert.equal(receiptAction('always', { ...ctx, signer }), action);
+  }
   assert.equal(receiptAction('ask', { ...ctx, requestedBy: null }), 'none');
   assert.equal(receiptAction('ask', { ...ctx, flags: [MDN_SENT_FLAG] }), 'none');
   assert.equal(receiptAction('ask', { ...ctx, ownMailbox: false }), 'none');

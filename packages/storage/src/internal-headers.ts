@@ -25,9 +25,16 @@ export const RULE_FORWARDED_HEADER = 'X-CoreMail-RuleForwarded';
 /** Pending (not yet valid) recipients of a server draft (draft.ts). */
 export const DRAFT_PENDING_HEADER = 'X-CoreMail-Draft-Pending';
 
+/** S/MIME choice of a server draft: none, sign or encrypt (draft.ts, 12.8). */
+export const DRAFT_SMIME_HEADER = 'X-CoreMail-Smime';
+
+/** The message a server draft forwards: database id or Message-ID (draft.ts, 12.8). */
+export const DRAFT_FORWARD_HEADER = 'X-CoreMail-Forward-Of';
+
 /** Every internal header that must never be accepted from a sender. */
 export const INTERNAL_MAIL_HEADERS: readonly string[] = Object.freeze([
   QUARANTINE_RELEASE_HEADER, VIRUS_SCAN_HEADER, RULE_FORWARDED_HEADER, DRAFT_PENDING_HEADER,
+  DRAFT_SMIME_HEADER, DRAFT_FORWARD_HEADER,
 ]);
 
 /**

@@ -1,4 +1,3 @@
-import { inlineDataImages } from './inline-images.js';
 import { Queue, Worker, UnrecoverableError, type Job } from 'bullmq';
 import { Readable } from 'stream';
 import nodemailer, { type SendMailOptions } from 'nodemailer';
@@ -6,7 +5,7 @@ import { createBullMqConnection, createLogger } from '@coremail/core';
 import {
   prisma, downloadBuffer, deleteOutboundAttachments, buildOutboundJobOptions, getOutboundJobOptions, loadQueueSettings, isExpiredInQueue,
   outboundRetryDelay, queueStartMs, receiptAddressOf, afterForeignSend, importanceMailOption, normalizeImportance,
-  CRLF_STREAM_TRANSPORT, RULE_FORWARDED_HEADER,
+  CRLF_STREAM_TRANSPORT, RULE_FORWARDED_HEADER, inlineDataImages,
   normalizeSensitivity, sensitivityHeaders, createTraceRecorder, traceStage, recordMailFlow, headerFromAddress,
   type TraceRecorder, type TraceStage,
 } from '@coremail/storage';

@@ -193,7 +193,9 @@ export function createFake(db: FakeDb) {
       deleteMany: async ({ where }: { where: Row }) => {
         const keep = rows().filter((x) => !match(table, x, where));
         const n = rows().length - keep.length;
+        const gone = new Set(rows().filter((x) => !keep.includes(x)).map((x) => x['id']));
         db[table].splice(0, db[table].length, ...keep);
+        if (table === 'messages') db.attachments.splice(0, db.attachments.length, ...db.attachments.filter((a) => !gone.has(a['messageId']))); // onDelete: Cascade
         return { count: n };
       },
     };

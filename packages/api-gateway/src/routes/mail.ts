@@ -12,6 +12,7 @@ import {
   checkSendQuota, reservedFolderPrefix, reservedFolderNameError, isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR, RECOVERABLE_ITEMS_TARGET_ERROR, submissionLimitsForUser, consumeSendRate,
   importanceMailOption, normalizeImportance, type Importance,
   normalizeSensitivity, sensitivityHeaders, type Sensitivity,
+  inlineDataImages, storeRawInFolder, stripHeaders, type SmimeOwner,
 } from '@coremail/storage';
 import { getOutboundJobOptions } from '@coremail/storage/queue-options';
 import {
@@ -21,8 +22,8 @@ import {
 import { getRedisClient, createBullMqConnection, CHANNEL_MAIL_NEW, createLogger } from '@coremail/core';
 import { protocolSubject, requireAuth } from '../middleware/auth.js';
 import { announceFolderListChange, renewFolders, CRLF_STREAM_TRANSPORT, canonicalAddress, addressVariants, effectiveWebmailPolicy, MAILBOX_READ_PERMISSIONS } from '@coremail/storage';
-import { imageDecisionFor } from '../lib/webmail-features.js';
-import { withSmimeInfo } from '../lib/smime-info.js';
+import { sendMessageDetail, sendOpenedRaw, sendSmimePart } from '../lib/message-detail.js';
+import { applySmimePlan, planSmimeSend, SMIME_MODES, type SmimeMode } from '../lib/smime-send.js';
 import { checkFolderParent, type FolderLookup } from '../lib/folder-tree.js';
 import { withBodyLimit, checkRecipients, envelopeRecipients, deliveryReceiptDsn, maxRecipients, MAX_SEND_FILES } from '../lib/send-limits.js';
 import { createUserRateLimiter, envInt } from '../lib/user-rate-limit.js';
@@ -744,6 +745,8 @@ mailRouter.get('/messages/:id/raw', async (req: Request, res: Response) => {
   });
   if (!msg) { res.status(404).json({ error: 'Message not found' }); return; }
 
+  if (req.query['opened'] === '1') { await sendOpenedRaw(req, res, msg, attachmentPolicyDeps); return; }
+
   // The original RFC 5322 octets (legacy rows: deterministic, sanitized reconstruction).
   try {
     const raw = await loadRawMessage(msg);
@@ -846,8 +849,18 @@ mailRouter.get('/messages/:id', async (req: Request, res: Response) => {
     await prisma.$transaction((tx) => modifyFlags(tx, [id], (flags) => toggleFlag(flags, '\\Seen', true)));
   }
 
-  // 9.4: what the webmail does with external images (webmail policy + trusted senders)
-  res.json({ ...withThreadId(await withSmimeInfo(msg)), externalImages: await imageDecisionFor(protocolSubject(req.apiUser!), msg.fromAddr, (err) => log.warn({ err }, 'Webmail policy not readable — external images on request')) });
+  await sendMessageDetail(req, res, msg);
+});
+
+// GET /api/v1/mail/messages/:id/smime-parts/:index — attachment of an opened encrypted or opaque signed message
+mailRouter.get('/messages/:id/smime-parts/:index', async (req: Request, res: Response) => {
+  const { id } = req.params as { id: string };
+  const msg = await prisma.message.findFirst({
+    where: { id, deletedAt: null, folder: { mailbox: { userId: req.apiUser!.userId } } },
+    include: { attachments: true },
+  });
+  if (!msg) { res.status(404).json({ error: 'Message not found' }); return; }
+  await sendSmimePart(req, res, msg, attachmentPolicyDeps);
 });
 
 // PATCH /api/v1/mail/messages/:id — update flags / move
@@ -966,6 +979,9 @@ mailRouter.post(
     let importance: Importance = 'normal';       // 9.4: Importance / X-Priority
     let sensitivity: Sensitivity = 'normal';     // 9.4: Sensitivity header
     let requestDeliveryReceipt = false;          // 9.4: success DSN (NOTIFY=SUCCESS,FAILURE)
+    let smime: SmimeMode | undefined;            // 12.8: absent = the default
+    let confirmPlain = false;                    // 12.8: quote of an encrypted mail in plain text
+    let forwardOf: string | undefined;           // 12.8: the forwarded message
 
     const ct = req.headers['content-type'] ?? '';
     if (ct.startsWith('application/json')) {
@@ -985,6 +1001,9 @@ mailRouter.post(
         requestDeliveryReceipt: z.boolean().optional(),
         importance: z.enum(['high', 'normal', 'low']).optional(),
         sensitivity: z.enum(['normal', 'personal', 'private', 'confidential']).optional(),
+        smime: z.enum(SMIME_MODES).optional(),
+        confirmPlain: z.boolean().optional(),
+        forwardOf: z.string().max(1000).optional(),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) { res.status(400).json({ error: 'Invalid request' }); return; }
@@ -1003,6 +1022,9 @@ mailRouter.post(
       requestDeliveryReceipt = parsed.data.requestDeliveryReceipt === true;
       importance = normalizeImportance(parsed.data.importance);
       sensitivity = normalizeSensitivity(parsed.data.sensitivity);
+      smime = parsed.data.smime;
+      confirmPlain = parsed.data.confirmPlain === true;
+      forwardOf = parsed.data.forwardOf;
     } else {
       // multipart — fields arrive as strings (arrays as comma-separated list)
       to       = parseAddrs(req.body['to'] as unknown);
@@ -1023,12 +1045,21 @@ mailRouter.post(
       requestDeliveryReceipt = String(req.body['requestDeliveryReceipt'] ?? '') === 'true';
       importance = normalizeImportance(req.body['importance']);
       sensitivity = normalizeSensitivity(req.body['sensitivity']);
+      if (req.body['smime']) {
+        // an unknown choice must not become "unprotected"
+        const mode = z.enum(SMIME_MODES).safeParse(req.body['smime']);
+        if (!mode.success) { res.status(400).json({ error: 'Invalid request' }); return; }
+        smime = mode.data;
+      }
+      confirmPlain = String(req.body['confirmPlain'] ?? '') === 'true';
+      if (req.body['forwardOf']) forwardOf = String(req.body['forwardOf']);
     }
 
     const files = (req.files as Express.Multer.File[] | undefined) ?? [];
     const out = await performSend(req.apiUser!.userId, {
       to, cc, bcc, subject, bodyHtml, bodyText, inReplyTo, referencesRaw, scheduledAt,
       sendAs: sendAsAddress, sendOnBehalfOf, requestReceipt, requestDeliveryReceipt, importance, sensitivity,
+      smime, confirmPlain, forwardOf,
       attachments: files.map((f) => ({ filename: f.originalname, contentType: f.mimetype, size: f.size, buffer: f.buffer })),
       clientIp: req.ip,
     });
@@ -1064,6 +1095,8 @@ export interface EnqueuedSend {
   messageId: string;
   /** Time the worker sends (scheduledAt or the end of the undo hold), null = now. */
   sendAt: Date | null;
+  /** 12.8: the signed or encrypted message as it left (Bcc kept); null for ordinary mail. */
+  finished: Buffer | null;
 }
 
 export interface SendRequest {
@@ -1095,6 +1128,10 @@ export interface SendRequest {
    * next hop that supports DSN ("relayed" when it does not).
    */
   requestDeliveryReceipt?: boolean;
+  /** 12.8: S/MIME (lib/smime-send.ts): the choice (absent = the default), the user's yes to a plain quote, the forwarded message. */
+  smime?: SmimeMode | undefined;
+  confirmPlain?: boolean;
+  forwardOf?: string | undefined;
   attachments: SendAttachment[];
   /** Message-ID header to use (a draft keeps its own); default: a new one. */
   messageId?: string | null;
@@ -1121,7 +1158,7 @@ export function writeSendResult(res: Response, out: SendResult): void {
 export const MAX_SEND_HOLD_MS = 30_000;
 
 export type SenderResolution =
-  | { ok: true; fromEmail: string; fromName: string; onBehalfHeader: string | null }
+  | { ok: true; fromEmail: string; fromName: string; onBehalfHeader: string | null; owner: SmimeOwner }
   | { ok: false; status: 403; error: string };
 
 /**
@@ -1143,7 +1180,7 @@ export async function resolveSender(
       include: { sharedMailbox: { select: { email: true, displayName: true } } },
     });
     if (!sharedPerm) return { ok: false, status: 403, error: `Keine SEND_AS-Berechtigung für ${sendAsAddress}` };
-    return { ok: true, fromEmail: sharedPerm.sharedMailbox.email, fromName: sharedPerm.sharedMailbox.displayName, onBehalfHeader: null };
+    return { ok: true, fromEmail: sharedPerm.sharedMailbox.email, fromName: sharedPerm.sharedMailbox.displayName, onBehalfHeader: null, owner: { kind: 'shared', id: sharedPerm.sharedMailboxId } };
   }
   if (sendOnBehalfOf) {
     const sharedPerm = await prisma.sharedMailboxPerm.findFirst({
@@ -1162,9 +1199,10 @@ export async function resolveSender(
       fromEmail: sharedPerm.sharedMailbox.email,
       fromName: sharedPerm.sharedMailbox.displayName,
       onBehalfHeader: `${own ? `"${own}" ` : ''}<${user.email}>`,
+      owner: { kind: 'shared', id: sharedPerm.sharedMailboxId },
     };
   }
-  return { ok: true, fromEmail: user.email, fromName: (user.displayName ?? '').trim(), onBehalfHeader: null };
+  return { ok: true, fromEmail: user.email, fromName: (user.displayName ?? '').trim(), onBehalfHeader: null, owner: { kind: 'user', id: user.id } };
 }
 
 /**
@@ -1218,6 +1256,29 @@ export function sentCopyMailOptions(msg: OutgoingMessage, attachments: SendMailO
     ...(msg.sensitivity ? { headers: sensitivityHeaders(normalizeSensitivity(msg.sensitivity)) } : {}),
     ...(attachments && attachments.length ? { attachments } : {}),
   };
+}
+
+const mimeAttachments = (files: SendAttachment[]) => Promise.all(files.map(async (f) => ({
+  filename:    f.filename,
+  content:     f.buffer ?? await downloadBuffer(f.storagePath ?? ''),
+  contentType: f.contentType,
+  ...(f.cid ? { cid: f.cid.replace(/^<|>$/g, '') } : {}),
+  ...(f.inline ? { contentDisposition: 'inline' as const } : {}),
+})));
+
+/** 12.8: what the outbound worker builds from a job (buildRawFromMessage), here so that it can be signed; keeps Bcc. */
+async function buildFinishedMime(msg: OutgoingMessage, files: SendAttachment[]): Promise<Buffer> {
+  const inline = inlineDataImages(msg.html);
+  const options = sentCopyMailOptions({ ...msg, html: inline.html }, [
+    ...await mimeAttachments(files), ...inline.parts.map((p) => ({ ...p, contentDisposition: 'inline' as const })),
+  ]);
+  return buildRawMime({
+    ...options,
+    headers: {
+      ...options.headers as Record<string, string> | undefined,
+      ...(msg.dispositionNotificationTo ? { 'Disposition-Notification-To': msg.dispositionNotificationTo.toLowerCase() } : {}),
+    },
+  });
 }
 
 /** Pure (9.4): size estimate of an outgoing webmail message for the per-mailbox send limit. */
@@ -1305,6 +1366,51 @@ export async function performSend(userId: string, input: SendRequest): Promise<S
     // 9.4: the envelope carries bare addresses (a picked contact is "Name <a@b>";
     // as RCPT TO it was neither recognised as local nor a valid path)
     const smtpRecipients = envelopeRecipients([to, cc, bcc]);
+    // 12.8: may the mail be protected as asked for? Before anything is counted or stored
+    const planned = await planSmimeSend({
+      requested: input.smime, confirmPlain: input.confirmPlain === true, userId: user.id, from: effectiveFromEmail, fromOwner: sender.owner,
+      to: envelopeRecipients([to]), cc: envelopeRecipients([cc]), bcc: envelopeRecipients([bcc]), inReplyTo, forwardOf: input.forwardOf,
+    });
+    if (!planned.ok) return fail(planned.status, { ...planned.body });
+
+    const jobId       = crypto.randomUUID();
+    const msgId       = input.messageId || `<${crypto.randomUUID()}@${user.domain.name}>`;
+    const sendDate    = new Date();
+    const displayName = sender.fromName;
+    // The message as sent: the worker builds the MIME from it, and the sender's
+    // own Sent copy below is built from the same fields (sentCopyMailOptions).
+    const outgoing: OutgoingMessage = {
+      from:      effectiveFromEmail,
+      fromName:  displayName,          // empty → nodemailer omits the quoted string
+      ...(onBehalfHeader ? { sender: onBehalfHeader } : {}),  // RFC 5322 §3.6.2 „Sender:" header
+      to,
+      cc,
+      bcc,                             // only in the SMTP envelope, not in the header
+      subject,
+      html:      bodyHtml,
+      text:      bodyText,
+      messageId: msgId,
+      // For schedule-send: set the Date header to scheduledAt so that the
+      // recipient sees the scheduled send time (not the creation time)
+      date:      (scheduledAt ?? sendDate).toISOString(),
+      ...replyHeaders,
+      ...(input.requestReceipt ? { dispositionNotificationTo: effectiveFromEmail } : {}),
+      ...(input.importance && input.importance !== 'normal' ? { importance: input.importance } : {}),
+      ...(input.sensitivity && input.sensitivity !== 'normal' ? { sensitivity: input.sensitivity } : {}),
+    };
+    let finished: Buffer | null = null;
+    if (planned.plan.mode !== 'none') {
+      try {
+        finished = applySmimePlan(await buildFinishedMime(outgoing, files), planned.plan, sendDate);
+      } catch (err) {
+        log.error({ code: (err as { code?: unknown }).code ?? (err as Error).name, userId: user.id }, 'S/MIME message not built — not sent');
+        return fail(500, { error: 'Die Nachricht konnte nicht signiert oder verschlüsselt werden', code: 'SMIME_FAILED' });
+      }
+      if (finished.length > limits.maxBytes) {
+        return fail(413, { error: 'Die Nachricht überschreitet die Größenbeschränkung des Postfachs', maxBytes: limits.maxBytes });
+      }
+    }
+
     // 10.5: hourly send rate of the user (messages + recipients, shared with SMTP,
     // ActiveSync, JMAP and MAPI; storage submission-rate.ts) — counted here, after
     // every other check, once per message (draft send and undo hold included).
@@ -1321,17 +1427,13 @@ export async function performSend(userId: string, input: SendRequest): Promise<S
         code: 'SEND_RATE_LIMITED', reason: rate.reason, limit: rate.limit, retryAfter: rate.retryAfterSec,
       });
     }
-    const jobId       = crypto.randomUUID();
-    const msgId       = input.messageId || `<${crypto.randomUUID()}@${user.domain.name}>`;
-    const sendDate    = new Date();
-    const displayName = sender.fromName;
 
     // ── Upload attachments to MinIO (no base64 blob in the Redis job) ────────
     // This keeps the BullMQ job small; the worker downloads the attachments
     // from MinIO when building the RFC 5322 message. The worker deletes these
     // keys after delivery, so stored (draft) attachments are copied, not referenced.
     const queueAttachments = await Promise.all(
-      files.map(async (f, index) => {
+      (finished ? [] : files).map(async (f, index) => {
         // v7.1: index-based key — the user's file name (kept in `filename`) never
         // becomes a storage path (filesystem driver), and equal names do not collide.
         const minioPath = outboundAttachKey(jobId, String(index));
@@ -1368,27 +1470,6 @@ export async function performSend(userId: string, input: SendRequest): Promise<S
       jobOptions.delay = holdMs;
     }
     const sendAt = scheduledAt ?? (holdMs > 0 ? new Date(now + holdMs) : null);
-    // The message as sent: the worker builds the MIME from it, and the sender's
-    // own Sent copy below is built from the same fields (sentCopyMailOptions).
-    const outgoing: OutgoingMessage = {
-      from:      effectiveFromEmail,
-      fromName:  displayName,          // empty → nodemailer omits the quoted string
-      ...(onBehalfHeader ? { sender: onBehalfHeader } : {}),  // RFC 5322 §3.6.2 „Sender:" header
-      to,
-      cc,
-      bcc,                             // only in the SMTP envelope, not in the header
-      subject,
-      html:      bodyHtml,
-      text:      bodyText,
-      messageId: msgId,
-      // For schedule-send: set the Date header to scheduledAt so that the
-      // recipient sees the scheduled send time (not the creation time)
-      date:      (scheduledAt ?? sendDate).toISOString(),
-      ...replyHeaders,
-      ...(input.requestReceipt ? { dispositionNotificationTo: effectiveFromEmail } : {}),
-      ...(input.importance && input.importance !== 'normal' ? { importance: input.importance } : {}),
-      ...(input.sensitivity && input.sensitivity !== 'normal' ? { sensitivity: input.sensitivity } : {}),
-    };
     const traceId = newTraceId(); // 10.13: correlation id of this message (MAIL_FLOW trace.id)
     try {
       await getOutboundQueue().add('send', {
@@ -1401,7 +1482,10 @@ export async function performSend(userId: string, input: SendRequest): Promise<S
         ...(input.sendAs || input.sendOnBehalfOf ? { foreignSendSource: 'webmail' } : {}),
         ...(input.requestDeliveryReceipt ? { dsn: deliveryReceiptDsn(smtpRecipients) } : {}),
         // DKIM: the worker signs with the key of the From domain (smtp-server outbound/dkim.ts).
-        message: { ...outgoing, attachments: queueAttachments },
+        // 12.8: signed or encrypted mail waits finished; the worker sees no key and changes nothing
+        ...(finished
+          ? { rawMessage: stripHeaders(finished, ['Bcc']).toString('base64') }
+          : { message: { ...outgoing, attachments: queueAttachments } }),
       }, jobOptions);
     } catch (queueErr) {
       log.error({ err: queueErr }, 'Outbound queue add failed');
@@ -1427,7 +1511,7 @@ export async function performSend(userId: string, input: SendRequest): Promise<S
 
     if (input.afterEnqueue) {
       try {
-        await input.afterEnqueue({ userId: user.id, jobId, queueJobId, messageId: msgId, sendAt });
+        await input.afterEnqueue({ userId: user.id, jobId, queueJobId, messageId: msgId, sendAt, finished });
       } catch (e) {
         // 8.1: the mail IS queued, but its state could not be recorded. Not a
         // 200 (the client must know), and `queued: true` tells it not to resend.
@@ -1449,15 +1533,16 @@ export async function performSend(userId: string, input: SendRequest): Promise<S
         });
         const sentFolder = mailbox?.folders.find((f: { name: string }) => f.name === 'Sent');
         if (!sentFolder || !mailbox) return;
+        if (finished) {
+          await storeRawInFolder({
+            mailboxId: mailbox.id, folderId: sentFolder.id, raw: finished, flags: ['\\Seen'],
+            ...(scheduledAt ? { scheduled: { scheduledAt, scheduledStatus: 'PENDING', scheduledJobId: queueJobId } } : {}),
+          });
+          return;
+        }
 
         // Raw buffer for the Sent copy with in-memory attachments
-        const sentAttachments: SendMailOptions['attachments'] = await Promise.all(files.map(async (f) => ({
-          filename:    f.filename,
-          content:     f.buffer ?? await downloadBuffer(f.storagePath ?? ''),
-          contentType: f.contentType,
-          ...(f.cid ? { cid: f.cid.replace(/^<|>$/g, '') } : {}),
-          ...(f.inline ? { contentDisposition: 'inline' as const } : {}),
-        })));
+        const sentAttachments = await mimeAttachments(files);
         // 9.4: From / Sender / Date as sent (send as / on behalf of a Shared
         // Mailbox shows the box, not the user's own address), plus Bcc.
         const rawBuffer = await buildRawMime(sentCopyMailOptions(outgoing, sentAttachments));
@@ -1514,6 +1599,7 @@ export async function performSend(userId: string, input: SendRequest): Promise<S
       body: {
         ok: true,
         jobId,
+        smime: planned.plan.mode,
         ...(scheduledAt ? { scheduledAt: scheduledAt.toISOString(), scheduled: true } : { scheduled: false }),
         ...(holdMs > 0 && sendAt ? { sendAt: sendAt.toISOString() } : {}),
       },

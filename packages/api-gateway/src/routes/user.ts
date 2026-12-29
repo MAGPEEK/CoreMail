@@ -941,7 +941,9 @@ userRouter.get('/shared-mailboxes/:id/messages/:messageId', async (req: Request,
     },
   });
   if (!message) { res.status(404).json({ error: 'Nachricht nicht gefunden' }); return; }
-  res.json(await withSmimeInfo(message));
+  const detail = await withSmimeInfo(message, req.apiUser!.userId);
+  if (detail.smime?.encrypted) res.setHeader('Cache-Control', 'no-store');
+  res.json(detail.smime?.encrypted ? { ...detail, externalImages: 'never' } : detail);
 });
 
 // ── Folder CRUD for shared mailboxes (FULL_ACCESS only) ──────────────────────

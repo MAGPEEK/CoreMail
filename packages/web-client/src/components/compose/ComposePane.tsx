@@ -179,7 +179,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
   const [dialog, setDialog] = useState<ComposeDialog | null>(null);
   const [linkDialog, setLinkDialog] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
-  const threading = useRef<{ inReplyTo?: string; references?: string }>(restore?.threading ?? {});
+  const threading = useRef<NonNullable<ComposeSnapshot['threading']>>(restore?.threading ?? {});
   const recipientsTouched = useRef(!!restore);
   const bodyBuilt = useRef(bodyFromSnapshot || loadFromServer);
   const draftLoaded = useRef(!loadFromServer);
@@ -195,7 +195,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
   const originalEncrypted = ctx.originalEncrypted === true || original?.smime?.encrypted === true;
   const noRemote = originalEncrypted || original?.externalImages === 'never';
   const smime = useComposeSmime({
-    initial: restore?.smime, originalEncrypted,
+    initial: restore?.smime, originalEncrypted, from: sender.selected?.address,
     entries: [...to.entries, ...cc.entries, ...bcc.entries], bcc: bcc.entries,
   });
   const [stop, setStop] = useState<(SmimeStop & { at?: Date }) | null>(ctx.smimeStop ?? null);
@@ -226,6 +226,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
     // Threading: the original's Message-ID (+ References); the internal id only when it has none / did not load
     let th = threading.current;
     if (isReplyMode(mode) && ctx.id) th = original ? replyThreading(original) : { inReplyTo: ctx.id };
+    if (mode === 'forward' && ctx.id) th = { forwardOf: ctx.id };
     return {
       to: recipientList(to),
       cc: recipientList(cc),
@@ -236,6 +237,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
       bodyText: editorText(),
       ...(th.inReplyTo ? { inReplyTo: th.inReplyTo } : {}),
       ...(th.references ? { references: th.references } : {}),
+      ...(th.forwardOf ? { forwardOf: th.forwardOf } : {}),
       ...senderDraftFields(sender.selected),
       importance,
       sensitivity,
@@ -268,6 +270,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
     threading.current = {
       ...(d.inReplyTo ? { inReplyTo: d.inReplyTo } : {}),
       ...(d.references.length ? { references: d.references.join(' ') } : {}),
+      ...(d.forwardOf ? { forwardOf: d.forwardOf } : {}),
     };
     // sender of the reopened draft (own address when it has none)
     const fromDraft = senderFromDraft(d.sendAs, d.sendOnBehalfOf, sender.ownEmail);
@@ -452,7 +455,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
       ...(f.smime ? { smime: f.smime } : {}), ...(f.confirmPlain ? { confirmPlain: true } : {}),
     };
   };
-  /** The server finds the answered mail only for replies: an unprotected forward of an encrypted one is asked here. */
+  /** An unprotected forward of an encrypted mail: asked before the window closes; the server asks as well. */
   const askPlainForward = (at?: Date): boolean => {
     if (isReplyMode(mode) || !originalEncrypted || confirmPlain.current || smime.forSend() === 'encrypt') return false;
     setStop({ code: 'SMIME_REPLY_PLAIN', missing: [], ...(at ? { at } : {}) });
@@ -552,7 +555,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
     }
     if (action === 'signOnly') smime.choose('sign');
     if (action === 'sendUnprotected') smime.choose('none');
-    if (action === 'sendPlain') confirmPlain.current = true;
+    if (action === 'sendPlain' || action === 'sendUnprotected') confirmPlain.current = true;
     touch();
     if (at) void schedule(at); else void send();
   };

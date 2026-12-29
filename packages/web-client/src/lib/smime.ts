@@ -35,7 +35,7 @@ export interface CertCandidate {
 }
 
 /** POST /smime/recipients */
-export interface RecipientStates { own: boolean; recipients: { address: string; state: string }[] }
+export interface RecipientStates { own: boolean; recipients: { address: string; state: string; internal: boolean }[] }
 
 export const MAX_STATE_ADDRESSES = 100;
 
@@ -54,11 +54,11 @@ export function presetMode(o: {
   if (o.replyToEncrypted) return 'encrypt';
   const { settings, states, addresses } = o;
   if (!settings || !states?.own || addresses.length === 0) return 'none';
-  const known = addresses.map((a) => states.recipients.find((r) => r.address.toLowerCase() === a)?.state);
-  if (settings.autoEncrypt && !o.noAutoEncrypt && known.every((s) => recipientMark(s) === 'ok')) return 'encrypt';
+  const known = addresses.map((a) => states.recipients.find((r) => r.address.toLowerCase() === a));
+  if (settings.autoEncrypt && !o.noAutoEncrypt && known.every((r) => recipientMark(r?.state) === 'ok')) return 'encrypt';
   const sign = signSetting(settings);
   if (sign === 'all') return 'sign';
-  return sign === 'internal' && known.every((s) => s === 'organisation') ? 'sign' : 'none';
+  return sign === 'internal' && known.every((r) => r?.internal) ? 'sign' : 'none';
 }
 
 /**

@@ -1,7 +1,7 @@
 /**
  * 10.23: the webmail editor keeps a pasted or inserted image as a `data:image/…;base64` source.
- * Many receiving systems treat a data URI in a mail body as a spam signal or drop it, so the
- * outbound builder turns every such image into an inline MIME part (RFC 2392 `cid:` reference,
+ * Many receiving systems treat a data URI in a mail body as a spam signal or drop it, so
+ * whoever builds the mail that leaves (smtp-server outbound, api-gateway for S/MIME) turns every such image into an inline MIME part (RFC 2392 `cid:` reference,
  * multipart/related) before sending. Pure — unit-tested.
  */
 import { randomBytes } from 'node:crypto';

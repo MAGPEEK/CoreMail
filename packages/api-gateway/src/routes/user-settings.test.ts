@@ -302,7 +302,7 @@ test('POST /mail/messages/:id/receipt: never for Junk; automatic only with "alwa
   messages = [{ id: 'm5', folderId: 'junk', folderName: 'Junk', flags: [], subject: 'x', messageId: '<j@ext.example>', storagePath: 'raw/m5' }];
   const junk = await call('POST', '/api/v1/mail/messages/m5/receipt', { token: tok('u2'), body: { action: 'send' } });
   assert.equal(junk.json['code'], 'RECEIPT_NOT_ALLOWED');
-  messages = [{ id: 'm6', folderId: 'f1', flags: [], subject: 'x', messageId: '<k@ext.example>', storagePath: 'raw/m6' }];
+  messages = [{ id: 'm6', folderId: 'f1', flags: [], subject: 'x', messageId: '<k@ext.example>', storagePath: 'raw/m6', attachments: [], bodyText: 'body', bodyHtml: '', fromAddr: 'a@ext.example' }];
   const auto = await call('POST', '/api/v1/mail/messages/m6/receipt', { token: tok('u2'), body: { action: 'send', mode: 'automatic' } });
   assert.equal(auto.json['code'], 'RECEIPT_NOT_AUTOMATIC');
   assert.equal(queued.length, 0);

@@ -170,7 +170,8 @@ function apply(row: Row, data: Row): void {
 const matchPerm = (want: unknown, have: string): boolean =>
   want === undefined ? true : typeof want === 'string' ? want === have : ((want as { in: string[] }).in ?? []).includes(have);
 
-installFakePrisma({
+/** The tables: a test can add its own. */
+export const { models: fakeModels } = installFakePrisma({
   sharedMailboxPerm: {
     findMany: (a) => {
       const w = (a as { where: Row }).where;

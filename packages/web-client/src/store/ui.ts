@@ -52,8 +52,8 @@ export interface ComposeSnapshot {
   quoteFolded?: boolean;
   /** Identity whose signature was placed, and the block as placed (undefined = unknown). */
   signature?: { forKey: string | null; inserted: string | null | undefined };
-  /** Threading headers of a reopened draft. */
-  threading?: { inReplyTo?: string; references?: string };
+  /** Threading headers of a reopened draft; 12.8: the message it forwards. */
+  threading?: { inReplyTo?: string; references?: string; forwardOf?: string };
   /** Left before the body was built (signature / original still loading): build it on reopen. */
   bodyPending?: boolean;
   /** Left before the forwarded original's attachments arrived: load them on reopen. */

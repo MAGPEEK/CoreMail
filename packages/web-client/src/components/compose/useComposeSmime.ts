@@ -14,7 +14,7 @@ import {
 const STATE_DEBOUNCE_MS = 400;
 
 export function useComposeSmime(o: {
-  initial: SmimeMode | undefined; originalEncrypted: boolean; entries: readonly string[]; bcc: readonly string[];
+  initial: SmimeMode | undefined; originalEncrypted: boolean; from: string | undefined; entries: readonly string[]; bcc: readonly string[];
 }) {
   const [chosen, setChosen] = useState(o.initial);
   // payload and send read it before the next render
@@ -32,8 +32,8 @@ export function useComposeSmime(o: {
   const { data: settings } = useQuery({ queryKey: ['smime-settings'], queryFn: () => api.get<SmimeSettings>('/smime/settings'), staleTime: 60_000 });
   const needed = needsRecipientStates(chosen, o.originalEncrypted, settings);
   const { data: states } = useQuery({
-    queryKey: ['smime-recipients', debounced],
-    queryFn: () => api.post<RecipientStates>('/smime/recipients', { addresses }),
+    queryKey: ['smime-recipients', o.from, debounced],
+    queryFn: () => api.post<RecipientStates>('/smime/recipients', { addresses, ...(o.from ? { from: o.from } : {}) }),
     enabled: needed && addresses.length > 0,
     staleTime: 60_000,
     retry: false,

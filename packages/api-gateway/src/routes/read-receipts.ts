@@ -10,17 +10,20 @@
  * (DKIM of the user's domain, ProhibitSendQuota respected) with a null envelope
  * sender, so a receipt never causes bounces. Never sent: for messages in Junk,
  * mailing-list / bulk / automatic mail (storage mdn.ts), and `mode: 'automatic'`
- * only when the user chose "always answer" (Settings → Lesen).
+ * only when the user chose "always answer" (Settings → Lesen) and, for signed or encrypted
+ * mail, the signer asked for it: anybody can send a copy of a signed mail with other headers.
  */
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
 import {
   prisma, modifyFlags, loadRawMessage, receiptAddressOfRaw, buildReadReceipt, checkSendQuota, consumeSendRate,
 } from '@coremail/storage';
+import { canonicalAddress } from '@coremail/storage/idn';
 import { getOutboundJobOptions } from '@coremail/storage/queue-options';
 import { createLogger } from '@coremail/core';
 import { requireAuth } from '../middleware/auth.js';
 import { loadPreferences } from '../lib/preferences-store.js';
+import { withSmimeInfo } from '../lib/smime-info.js';
 import { getOutboundQueue } from './mail.js';
 
 const log = createLogger('api:read-receipts');
@@ -81,6 +84,13 @@ readReceiptRouter.post('/messages/:id/receipt', requireAuth, async (req: Request
     return;
   }
   if (!to) { res.status(409).json({ error: 'Keine Lesebestätigung angefordert', code: 'NO_RECEIPT_REQUESTED' }); return; }
+  if (parsed.data.mode === 'automatic') {
+    const { smime } = await withSmimeInfo(msg, userId);
+    if (smime && (!smime.signerEmail || canonicalAddress(smime.signerEmail) !== canonicalAddress(to))) {
+      res.status(409).json({ error: 'Die Lesebestätigung geht nicht an den Unterzeichner der Nachricht', code: 'RECEIPT_NOT_AUTOMATIC' });
+      return;
+    }
+  }
 
   const user = await prisma.user.findUnique({ where: { id: userId }, include: { domain: true } });
   if (!user) { res.status(404).json({ error: 'Benutzer nicht gefunden' }); return; }

@@ -189,6 +189,9 @@ const EXACT: Record<string, Text> = {
   'passkey.migration_duplicate': ['Passkey bei der Übernahme doppelt', 'Passkey duplicated in the migration'],
   'passkey.migration_pending': ['Passkey noch nicht übernommen', 'Passkey not migrated yet'],
   // mail certificates
+  'smime.preferences.update': ['Eigene S/MIME-Einstellungen geändert', 'Own S/MIME settings changed'],
+  'smime.contact.accept': ['Zertifikat eines Kontakts angenommen', 'Certificate of a contact accepted'],
+  'smime.contact.delete': ['Zertifikat eines Kontakts entfernt', 'Certificate of a contact removed'],
   'smime.ca.renew': ['CA-Zertifikat für E-Mail erneuert', 'Mail CA certificate renewed'],
   'smime.ca.renew.post': ['CA-Zertifikat für E-Mail erneuert', 'Mail CA certificate renewed'],
   'smime.issue-all': ['Fehlende E-Mail-Zertifikate ausgestellt', 'Missing mail certificates issued'],

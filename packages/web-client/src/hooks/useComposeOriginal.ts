@@ -87,11 +87,12 @@ export function useOriginalAsAttachment(o: {
   useEffect(() => {
     if (!o.enabled || !o.original || attached.current) return;
     attached.current = true;
-    const { id, subject } = o.original;
+    const { id, subject, smime } = o.original;
     let cancelled = false;
     let done = false;
     setLoading(true);
-    fetchBlob(`${mailApiBase(o.mailbox)}/messages/${id}/raw`)
+    // 12.8: an encrypted mail as it was opened, the recipients have no key for it; sending that unencrypted is asked first
+    fetchBlob(`${mailApiBase(o.mailbox)}/messages/${id}/raw${smime?.decrypted ? '?opened=1' : ''}`)
       .then((blob) => {
         if (cancelled) return;
         done = true;

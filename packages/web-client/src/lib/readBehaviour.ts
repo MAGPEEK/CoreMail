@@ -31,6 +31,8 @@ export interface ReceiptContext {
   inJunk: boolean;
   /** Address the original came from (envelope / From). */
   fromAddr: string;
+  /** 12.8, signed or encrypted mail: the address of a correct signature, null without one. */
+  signer?: string | null | undefined;
 }
 
 export type ReceiptAction = 'none' | 'ask' | 'sendAutomatically';
@@ -44,12 +46,14 @@ function domainOf(addr: string): string {
  * What to do about a read-receipt request. "Always" answers automatically only
  * when the receipt goes back to the sender's own domain — a request pointing
  * somewhere else is asked about (it could be used to confirm addresses to a
- * third party).
+ * third party). So is one that the signer of a signed mail did not make: anybody
+ * can send a copy of it with other headers (the server refuses it as well).
  */
 export function receiptAction(policy: ReceiptPolicy, ctx: ReceiptContext): ReceiptAction {
   if (!ctx.requestedBy || !ctx.ownMailbox || ctx.inJunk || ctx.flags.includes(MDN_SENT_FLAG)) return 'none';
   if (policy === 'never') return 'none';
-  if (policy === 'always' && domainOf(ctx.requestedBy) !== '' && domainOf(ctx.requestedBy) === domainOf(ctx.fromAddr)) {
+  const signerAsks = ctx.signer === undefined || ctx.signer?.toLowerCase() === ctx.requestedBy.toLowerCase();
+  if (policy === 'always' && signerAsks && domainOf(ctx.requestedBy) !== '' && domainOf(ctx.requestedBy) === domainOf(ctx.fromAddr)) {
     return 'sendAutomatically';
   }
   return 'ask';

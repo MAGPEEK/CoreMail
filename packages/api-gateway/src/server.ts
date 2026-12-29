@@ -12,7 +12,7 @@ import {
   startDeletedItemsPurger, type PurgeRedis, startNoteTrashPurger, type NotePurgeRedis, startMailboxAccessAuditPurger, type AccessPurgeRedis, startLogRetentionPurger, type LogPurgeRedis,
   startReferencesBackfill, type BackfillRedis, startContactBackfill, type ContactBackfillRedis, startThreadBackfill, type ThreadBackfillRedis,
   migratePrivateKeysAtRestLocked, type PrivateKeyMigrationRedis,
-  startWebmailPolicySubscriber,
+  startWebmailPolicySubscriber, rsaV15SelfTest,
 } from '@coremail/storage';
 import {
   getRedisClient, createLogger, startAuthInvalidationSubscriber,
@@ -755,6 +755,7 @@ async function start() {
   startLogRetentionPurger(getRedisClient() as unknown as LogPurgeRedis);
   // 12.8: S/MIME certificates of the mailboxes and the revocation list — every 15 minutes, Redis-locked
   startSmimeMaintenance();
+  if (!rsaV15SelfTest()) log.warn('This runtime does not hide wrong RSA padding: mail encrypted that way is not opened');
   // 10.10.5: quarantine rows outlive their message file (object lifecycle) — they could not
   // be released and the list grew without end. Hourly, idempotent, indexed (createdAt).
   const quarantineDays = EXPIRY_RULES.find((r) => r.prefix === 'quarantine/')!.days;

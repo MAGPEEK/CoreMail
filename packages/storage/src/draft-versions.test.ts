@@ -85,3 +85,14 @@ test('superseded versions are never recoverable and are purged after a day', asy
   assert.equal(await r.purgeExpiredDeletedItems({ now: new Date(NOW.getTime() + 25 * HOUR), days: 0 }), 1);
   assert.ok(!db.messages.some((m) => m['id'] === 'v1'));
 });
+
+test('12.8: a draft hidden until its protected message is sent keeps everything, is no recoverable item and goes with its objects', async () => {
+  const sendAt = new Date(NOW.getTime() + 100 * HOUR);
+  await prisma.$transaction((tx) => v.hideDraftUntilSent(tx, 'v1', sendAt, { mailboxId: 'mb1' }));
+  const row = db.messages.find((m) => m['id'] === 'v1')!;
+  assert.deepEqual([row['deletedAt'], row['storagePath'], row['bodyText'], (row['modSeq'] as bigint) > 100n], [sendAt, 'raw/aa', 'body', true]);
+  assert.equal((await r.listRecoverableItems('mb1', { now: sendAt, days: 14 })).total, 0);
+  assert.equal(await v.purgeSupersededDraftTombstones(new Date(sendAt.getTime() + 23 * HOUR)), 0, 'also a send planned for later');
+  assert.equal(await v.purgeSupersededDraftTombstones(new Date(sendAt.getTime() + 25 * HOUR)), 1);
+  assert.deepEqual(deletedKeys.sort(), ['attachments/draft-x/0-own', 'raw/aa'], 'the unencrypted text does not stay in the object store');
+});

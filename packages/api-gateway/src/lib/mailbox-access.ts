@@ -121,3 +121,12 @@ export async function findReadableAttachment(id: string, userId: string) {
   const { message: _message, ...attachment } = row;
   return attachment;
 }
+
+/** 12.8: a message the user may read, by the same rule; for its certificate. */
+export async function findReadableMessage(id: string, userId: string) {
+  const include = { attachments: true } as const;
+  const viaMailbox = await prisma.message.findFirst({ where: { id, deletedAt: null, folder: { mailbox: readableMailboxWhere(userId) } }, include });
+  if (viaMailbox) return viaMailbox;
+  const row = await prisma.message.findFirst({ where: { id, deletedAt: null }, include });
+  return row && await canReadFolderOf(userId, row.folderId) ? row : null;
+}

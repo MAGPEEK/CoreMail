@@ -18,10 +18,13 @@ const P7M = att('application/pkcs7-mime', 'smime.p7m');
 const P7S = att('application/pkcs7-signature', 'smime.p7s');
 const PGP = att('application/pgp-signature', 'signature.asc');
 const AT = '2026-12-01T10:00:00.000Z';
-const NONE = { encrypted: false, signed: false, status: null, reason: null, signerEmail: null, signerName: null, fromMatches: null, checkedAt: null };
+const REST = { decrypted: null, decryptError: null, cert: null, attachmentsBlocked: false };
+const NONE = { encrypted: false, signed: false, status: null, reason: null, signerEmail: null, signerName: null, fromMatches: null, checkedAt: null, ...REST };
+/** encrypted, and not opened */
+const CLOSED = { ...NONE, encrypted: true, decrypted: false };
 const SIGNER = { signerEmail: 'alice@x.test', signerName: 'Alice', fromMatches: true, checkedAt: AT };
 const GOOD = { v: V, encrypted: false, signed: true, status: 'trusted', reason: null, ...SIGNER };
-const GOOD_INFO = { encrypted: false, signed: true, status: 'trusted', reason: null, ...SIGNER };
+const GOOD_INFO = { encrypted: false, signed: true, status: 'trusted', reason: null, ...SIGNER, ...REST };
 /** 'trusted' as stored before 12.8.0 */
 const OLD_GOOD = { signed: true, valid: true, status: 'trusted', emailProtectionEku: true, signerEmail: 'alice@x.test', signerName: 'Alice', fromMatches: true };
 
@@ -34,7 +37,7 @@ test('smimeInfo: ordinary mail and garbage in smimeMeta → null', () => {
 test('smimeInfo: every status and reason of the contract', () => {
   const info = (meta: Row) => smimeInfo(JSON.stringify({ ...GOOD, ...meta }), [P7S], null);
   assert.deepEqual(info({}), GOOD_INFO);
-  for (const reason of ['expired', 'not-yet-valid', 'weak', 'not-for-email', 'untrusted-issuer', 'address-mismatch']) {
+  for (const reason of ['expired', 'not-yet-valid', 'weak', 'not-for-email', 'untrusted-issuer', 'address-mismatch', 'revoked']) {
     const fromMatches = reason !== 'address-mismatch';
     assert.deepEqual(info({ status: 'valid-untrusted', reason, fromMatches }), { ...GOOD_INFO, status: 'valid-untrusted', reason, fromMatches, signerName: null }, 'the name only with trusted');
   }
@@ -43,7 +46,7 @@ test('smimeInfo: every status and reason of the contract', () => {
   }
   assert.deepEqual(info({ status: null, reason: 'unsupported' }), { ...NONE, signed: true, reason: 'unsupported', checkedAt: AT }, 'opaque signed');
   assert.deepEqual(info({ status: null, reason: null, checkedAt: undefined }), { ...NONE, signed: true }, 'check switched off');
-  assert.deepEqual(info({ encrypted: true, signed: false }), { ...NONE, encrypted: true });
+  assert.deepEqual(info({ encrypted: true, signed: false }), CLOSED);
 });
 
 test('smimeInfo: a verdict that contradicts itself is not answered as one', () => {
@@ -60,7 +63,7 @@ test('smimeInfo: rows of another version say what kind of mail it is, never a ve
     assert.deepEqual(smimeInfo(JSON.stringify({ ...OLD_GOOD, ...v }), [P7S], null), { ...NONE, signed: true });
   }
   assert.equal(smimeInfo(JSON.stringify({ signed: true, valid: false, status: 'invalid' }), [PGP], null), null, 'an OpenPGP signature stored as S/MIME');
-  assert.deepEqual(smimeInfo(null, [P7M], 'enveloped'), { ...NONE, encrypted: true });
+  assert.deepEqual(smimeInfo(null, [P7M], 'enveloped'), CLOSED);
   assert.deepEqual(smimeInfo(null, [P7M], 'signed'), { ...NONE, signed: true }, 'opaque signed is not encrypted');
   assert.equal(smimeInfo(null, [P7M], null), null);
   assert.equal(smimeInfo(null, [P7S], null), null, 'a stray smime.p7s is an attachment');
@@ -116,7 +119,8 @@ const SIG_ROW = { ...P7S, contentId: null, sha256: createHash('sha256').update(B
 const signedRow = (extra: Row = {}): Row => ({
   storagePath: 'raw-signed', rawSize: ORIGINAL.length, createdAt: IN_2020, modSeq: 5n, smimeMeta: null, fromAddr: 'alice@ext.test', bodyText: 'hello', attachments: [SIG_ROW], ...extra,
 });
-const VERDICT = { encrypted: false, signed: true, status: 'valid-untrusted', reason: 'untrusted-issuer', signerEmail: 'alice@ext.test', signerName: null, fromMatches: true, checkedAt: IN_2020.toISOString() };
+const VERDICT = { encrypted: false, signed: true, status: 'valid-untrusted', reason: 'untrusted-issuer', signerEmail: 'alice@ext.test', signerName: null, fromMatches: true, checkedAt: IN_2020.toISOString(),
+  ...REST, cert: { fingerprint: 'ce8f1c653f00717446275841ff1efc30569ad48df85dc6bc4434c56375006528', state: 'new' } };
 
 /** GET of the detail of a message with these columns; the row as it is afterwards. */
 async function detail(extra: Row, folder = 'f-alice-inbox', path = '/api/v1/mail/messages/m1?markRead=false', user = 'alice') {
@@ -205,7 +209,7 @@ test('an original that does not arrive: the mail opens after 5 s, the place is f
   mock.timers.enable({ apis: ['setTimeout'] });
   try {
     let answered = 0;
-    const hanging = ['h1', 'h2'].map((id) => withSmimeInfo(msg(id, { storagePath: 'raw-hangs' })).then((r) => { answered++; return r.smime; }));
+    const hanging = ['h1', 'h2'].map((id) => withSmimeInfo(msg(id, { storagePath: 'raw-hangs' }), 'alice').then((r) => { answered++; return r.smime; }));
     await settle();
     mock.timers.tick(4999);
     await settle();
@@ -214,19 +218,19 @@ test('an original that does not arrive: the mail opens after 5 s, the place is f
     await settle();
     assert.equal(answered, 2, 'does not wait any longer');
     assert.deepEqual(await Promise.all(hanging), [{ ...NONE, signed: true }, { ...NONE, signed: true }]);
-    assert.equal((await withSmimeInfo(msg('h3'))).smime!.status, null, 'both places are taken');
+    assert.equal((await withSmimeInfo(msg('h3'), 'alice')).smime!.status, null, 'both places are taken');
     mock.timers.tick(55_000);
     await settle();
-    assert.equal((await withSmimeInfo(msg('h4'))).smime!.status, 'valid-untrusted');
+    assert.equal((await withSmimeInfo(msg('h4'), 'alice')).smime!.status, 'valid-untrusted');
   } finally { mock.timers.reset(); onGet = () => undefined; }
 });
 
 test('many first reads at the same time: a few are checked, the others answer at once', async () => {
   const msg = addMessage('mx', 'f-alice-inbox', signedRow({ smimeMeta: JSON.stringify(OLD_GOOD) })) as unknown as Source;
-  const all = await Promise.all(Array.from({ length: 20 }, () => withSmimeInfo(msg)));
+  const all = await Promise.all(Array.from({ length: 20 }, () => withSmimeInfo(msg, 'alice')));
   assert.equal(all.filter((r) => r.smime!.status !== null).length, 2);
   assert.ok(all.every((r) => r.smime!.signed));
-  assert.equal((await withSmimeInfo(msg)).smime!.status, 'valid-untrusted', 'free again');
+  assert.equal((await withSmimeInfo(msg, 'alice')).smime!.status, 'valid-untrusted', 'free again');
 });
 
 // ── routes ───────────────────────────────────────────────────────────────────
@@ -244,12 +248,12 @@ test('detail routes: smime for own, shared, delegated and pre-9.3 paths; the raw
     assert.equal(await get({}), null, 'ordinary mail');
     assert.deepEqual(await get({ smimeMeta: JSON.stringify(GOOD), attachments: [P7S] }), GOOD_INFO);
     assert.deepEqual(await get(signedRow({ smimeMeta: JSON.stringify(OLD_GOOD) })), VERDICT, 'older row');
-    assert.deepEqual(await get(encryptedMail('k-env')), { ...NONE, encrypted: true }, 'no original: the first bytes decide');
-    assert.deepEqual(await get(encryptedMail('k-auth')), { ...NONE, encrypted: true });
+    assert.deepEqual(await get(encryptedMail('k-env')), CLOSED, 'no original: the first bytes decide');
+    assert.deepEqual(await get(encryptedMail('k-auth')), CLOSED);
     assert.deepEqual(await get(encryptedMail('k-sig')), { ...NONE, signed: true }, 'opaque signed');
     assert.equal(await get(encryptedMail('k-missing')), null, 'not readable: nothing is claimed, the mail still opens');
     read.length = 0;
-    assert.deepEqual(await get({ ...encryptedMail('k-env'), smimeMeta: `{"v":${V},"encrypted":true}` }), { ...NONE, encrypted: true });
+    assert.deepEqual(await get({ ...encryptedMail('k-env'), smimeMeta: `{"v":${V},"encrypted":true}` }), CLOSED);
     assert.deepEqual(read, [], 'a stored verdict costs no read');
   }
 });

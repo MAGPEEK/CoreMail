@@ -10,7 +10,7 @@
 import { simpleParser, type AddressObject, type ParsedMail } from 'mailparser';
 import { capHeaderSection } from './mime/index.js';
 import { importanceOfRaw, type Importance } from './importance.js';
-import { DRAFT_PENDING_HEADER } from './internal-headers.js';
+import { DRAFT_FORWARD_HEADER, DRAFT_PENDING_HEADER, DRAFT_SMIME_HEADER } from './internal-headers.js';
 import { sensitivityOfRaw, type Sensitivity } from './sensitivity.js';
 
 export const DRAFTS_FOLDER = 'Drafts';
@@ -35,6 +35,10 @@ export interface DraftFields {
   importance: Importance;
   /** 9.4: sensitivity chosen in compose (Sensitivity header). */
   sensitivity: Sensitivity;
+  /** 12.8: S/MIME choice of the user; null = the default at the time of sending. */
+  smime: 'none' | 'sign' | 'encrypt' | null;
+  /** 12.8: the forwarded message (database id or Message-ID). */
+  forwardOf: string | null;
 }
 
 /** `Name <a@b>` (display name kept when present), the bare address, or the name alone. */
@@ -74,7 +78,7 @@ function msgIdList(v: string | string[] | undefined): string[] {
  * nothing typed is lost. Sending such a draft fails the recipient check.
  * Internal header (internal-headers.ts): stripped from every received or submitted message.
  */
-export { DRAFT_PENDING_HEADER };
+export { DRAFT_PENDING_HEADER, DRAFT_SMIME_HEADER, DRAFT_FORWARD_HEADER };
 export const MAX_DRAFT_PENDING_BYTES = 16 * 1024;
 
 export interface PendingRecipients { to: string[]; cc: string[]; bcc: string[] }
@@ -104,6 +108,7 @@ export async function parseDraftFields(raw: Buffer): Promise<DraftFields> {
   const parsed = await simpleParser(capHeaderSection(raw));
   const from = parsed.from?.value[0];
   const sender = headerString(parsed, 'sender');
+  const smime = headerString(parsed, DRAFT_SMIME_HEADER.toLowerCase());
   const pending = decodeDraftPending(headerString(parsed, DRAFT_PENDING_HEADER.toLowerCase()));
   return {
     to: [...addressList(parsed.to), ...pending.to],
@@ -119,6 +124,8 @@ export async function parseDraftFields(raw: Buffer): Promise<DraftFields> {
     references: msgIdList(parsed.references),
     importance: importanceOfRaw(raw),
     sensitivity: sensitivityOfRaw(raw),
+    smime: smime === 'none' || smime === 'sign' || smime === 'encrypt' ? smime : null,
+    forwardOf: headerString(parsed, DRAFT_FORWARD_HEADER.toLowerCase()),
   };
 }
 

@@ -22,6 +22,8 @@ export interface DraftPayload {
   bodyText: string;
   inReplyTo?: string;
   references?: string;
+  /** 12.8: the forwarded message; the server asks before its decrypted text leaves unencrypted */
+  forwardOf?: string;
   /** 9.3: send as / on behalf of a shared mailbox (server checks the permission) */
   sendAs?: string;
   sendOnBehalfOf?: string;
@@ -61,6 +63,7 @@ export interface LoadedDraft {
   sensitivity?: Sensitivity;
   /** 12.8: protection stored in the draft (absent = none chosen) */
   smime?: string | null;
+  forwardOf?: string | null;
   attachments: DraftAttachmentRef[];
 }
 

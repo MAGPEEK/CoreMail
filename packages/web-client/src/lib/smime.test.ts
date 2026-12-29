@@ -6,7 +6,7 @@ import {
 } from './smime.ts';
 
 const settings: SmimeSettings = { sign: 'default', signDefault: 'internal', autoEncrypt: false, verifyIncoming: true };
-const states = (...s: string[]) => ({ own: true, recipients: s.map((state, i) => ({ address: `r${i}@x.test`, state })) });
+const states = (...s: string[]) => ({ own: true, recipients: s.map((state, i) => ({ address: `r${i}@x.test`, state, internal: state === 'organisation' })) });
 const preset = (o: Partial<Parameters<typeof presetMode>[0]>) =>
   presetMode({ replyToEncrypted: false, settings, addresses: ['r0@x.test'], states: states('organisation'), ...o });
 
@@ -14,6 +14,7 @@ test('preset: reply to encrypted, defaults, and "none" while something is unknow
   assert.equal(preset({ replyToEncrypted: true, settings: undefined, states: undefined }), 'encrypt');
   assert.equal(preset({}), 'sign');
   assert.equal(preset({ states: states('accepted') }), 'none', 'internal only: an outside recipient');
+  assert.equal(preset({ states: { own: true, recipients: [{ address: 'r0@x.test', state: 'missing', internal: true }] } }), 'sign', 'signing needs no certificate of a colleague');
   assert.equal(preset({ settings: { ...settings, sign: 'all' }, states: states('missing') }), 'sign');
   assert.equal(preset({ settings: { ...settings, sign: 'off' } }), 'none');
   assert.equal(preset({ settings: { ...settings, autoEncrypt: true }, states: states('verified') }), 'encrypt');

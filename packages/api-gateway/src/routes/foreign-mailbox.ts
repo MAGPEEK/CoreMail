@@ -67,8 +67,7 @@ import {
 import { createLogger } from '@coremail/core';
 import { protocolSubject, requireAuth } from '../middleware/auth.js';
 import { announceFolderListChange, renewFolders } from '@coremail/storage';
-import { imageDecisionFor } from '../lib/webmail-features.js';
-import { withSmimeInfo } from '../lib/smime-info.js';
+import { sendMessageDetail, sendOpenedRaw, sendSmimePart } from '../lib/message-detail.js';
 import { getForeignMailbox } from '../lib/mailbox-access.js';
 import { checkFolderParent, type FolderLookup } from '../lib/folder-tree.js';
 import { contentDisposition, refuseBlockedRaw } from '../lib/attachment-download.js';
@@ -554,8 +553,17 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
     if (canEditItem(accessOf(f, msg.folderId), ownItem(f, msg)) && markReadRequested(req.query) && !msg.flags.includes('\\Seen')) {
       await prisma.$transaction((tx) => modifyFlags(tx, [msg.id], (flags) => toggleFlag(flags, '\\Seen', true), { mailboxId: f.entry.mailboxId }));
     }
-    // 9.4: external images follow the reader's webmail policy and trusted senders
-    res.json({ ...withThreadId(await withSmimeInfo(msg)), externalImages: await imageDecisionFor(protocolSubject(req.apiUser!), msg.fromAddr, (err) => log.warn({ err }, 'Webmail policy not readable — external images on request')) });
+    await sendMessageDetail(req, res, msg);
+  });
+
+  r.get('/messages/:messageId/smime-parts/:index', auth, async (req: Request, res: Response) => {
+    const f = await resolve(kind, req, res, 'read');
+    if (!f) return;
+    const msg = await messageIn(f, await prisma.message.findFirst({
+      where: { id: String(req.params['messageId']), deletedAt: null, folder: { mailboxId: f.entry.mailboxId } },
+      include: { attachments: true },
+    }), res);
+    if (msg) await sendSmimePart(req, res, msg, attachmentPolicyDeps);
   });
 
   r.get('/messages/:messageId/raw', auth, async (req: Request, res: Response) => {
@@ -568,6 +576,7 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
       include: { attachments: true },
     }), res);
     if (!msg) return;
+    if (req.query['opened'] === '1') { await sendOpenedRaw(req, res, msg, attachmentPolicyDeps); return; }
     try {
       const raw = await loadRawMessage(msg, { persist: false });
       if (await refuseBlockedRaw(req, res, raw, attachmentPolicyDeps)) return;

@@ -95,10 +95,22 @@ export async function releaseUnreferencedObjects(keys: SupersededObjects): Promi
   return deleted;
 }
 
-/** Hard-deletes superseded-version tombstones older than the TTL. Returns the count. */
+/**
+ * Hides a draft whose signed or encrypted message waits for `sendAt` (12.8): the finished
+ * message is another row, and undoing the send needs the draft as it was. Marked like a
+ * superseded version, so it is no recoverable item, and purged with them after `sendAt`.
+ */
+export async function hideDraftUntilSent(tx: MessageStoreTx, id: string, sendAt: Date, opts: { mailboxId: string }): Promise<void> {
+  await touchMessages(tx, [id], { deletedAt: sendAt, flags: [DRAFT_FLAG, SUPERSEDED_DRAFT_FLAG] }, opts);
+}
+
+/** Hard-deletes superseded-version tombstones older than the TTL, hidden drafts with their objects. Returns the count. */
 export async function purgeSupersededDraftTombstones(now = new Date(), ttlMs = SUPERSEDED_TOMBSTONE_TTL_MS): Promise<number> {
-  const r = await prisma.message.deleteMany({
-    where: { deletedAt: { lt: new Date(now.getTime() - ttlMs) }, flags: { has: SUPERSEDED_DRAFT_FLAG } },
+  const where = { deletedAt: { lt: new Date(now.getTime() - ttlMs) }, flags: { has: SUPERSEDED_DRAFT_FLAG } };
+  const hidden = await prisma.message.findMany({
+    where: { ...where, storagePath: { not: null } }, select: { storagePath: true, attachments: { select: { storagePath: true } } },
   });
+  const r = await prisma.message.deleteMany({ where });
+  await releaseUnreferencedObjects({ rawKeys: hidden.map((m) => m.storagePath!), attachmentKeys: hidden.flatMap((m) => m.attachments.map((a) => a.storagePath)) });
   return r.count;
 }

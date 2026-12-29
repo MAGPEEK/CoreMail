@@ -51,6 +51,7 @@ export function useReadReceipt(msg: Message | undefined, opts: { ownMailbox: boo
     ? receiptAction(policy, {
       requestedBy: msg.dispositionNotificationTo, flags: msg.flags,
       ownMailbox: opts.ownMailbox, inJunk: opts.inJunk, fromAddr: msg.fromAddr,
+      signer: msg.smime ? msg.smime.signerEmail : undefined,
     })
     : 'none';
   const answer = useMutation({

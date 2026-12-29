@@ -6,6 +6,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createLogger, isBlockedAddress, normalizeIp } from '@coremail/core';
 import { prisma } from '@coremail/storage/prisma';
 import { hasDsnRequest, rcptDsn, type EnvelopeDsn } from '../core/dsn-params.js';
+import { signProtectedMail } from './dkim-sign.js';
 import { envelopeNeedsSmtputf8, toAsciiDomainAddress } from '../core/idn.js';
 
 const log = createLogger('smtp:relay');
@@ -24,7 +25,7 @@ const log = createLogger('smtp:relay');
 //  ✓  DMARC:       p=quarantine or p=reject recommended
 //
 // DKIM signing is done via nodemailer's built-in mechanism in the transport
-// (option `dkim` in createTransport) — no manual prepending of headers.
+// (option `dkim` in createTransport); signed and encrypted mail is signed in dkim-sign.ts.
 
 // ── Timeouts (ms) ─────────────────────────────────────────────────────────────
 const CONNECTION_TIMEOUT_MS = 30_000;
@@ -522,7 +523,7 @@ const defaultRelayDeps: RelayDeps = {
  * or in `failures` (permanent → bounce, transient → retry). A recipient that
  * the remote server rejects while others are accepted is never lost.
  *
- * @param rawBuffer  Complete RFC 5322 message (incl. From, Message-ID, Date).
+ * @param message    Complete RFC 5322 message (incl. From, Message-ID, Date).
  * @param from       SMTP envelope sender (MAIL FROM), '' = null sender
  * @param to         SMTP envelope recipients (RCPT TO) — external addresses only
  * @param dkim       Optional DKIM key data of the sender domain
@@ -535,7 +536,7 @@ const defaultRelayDeps: RelayDeps = {
  * next hop advertises DSN (`dsnPassedOn`).
  */
 export async function relayMessage(
-  rawBuffer: Buffer,
+  message: Buffer,
   from: string,
   to: string[],
   dkim: DkimOptions,
@@ -543,10 +544,13 @@ export async function relayMessage(
   opts: RelayOptions = {},
 ): Promise<RelayResult> {
   const cfg     = await deps.config();
-  const dkimCfg = buildDkim(dkim);
+  const dkimKey = buildDkim(dkim);
+  const signed  = dkimKey ? signProtectedMail(message, dkimKey) : null;
+  const rawBuffer = signed ?? message;
+  const dkimCfg = signed ? undefined : dkimKey; // signed once
 
-  if (dkimCfg) {
-    log.debug({ domain: dkimCfg.domainName, selector: dkimCfg.keySelector }, 'DKIM signing active');
+  if (dkimKey) {
+    log.debug({ domain: dkimKey.domainName, selector: dkimKey.keySelector }, 'DKIM signing active');
   } else {
     log.warn({ from }, 'No DKIM key configured — sending message unsigned');
   }
@@ -583,7 +587,7 @@ export async function relayMessage(
     if (cfg.mode === 'smarthost' && cfg.smarthostHost) {
       const r = await sendAndCollect(withCertificateHint(deps, cfg.smarthostHost), smarthostTransportOptions(cfg, dkimCfg), wireFrom, rcpts, rawBuffer, extra,
         { mode: 'smarthost', host: cfg.smarthostHost, port: cfg.smarthostPort });
-      log.info({ smarthost: cfg.smarthostHost, port: cfg.smarthostPort, dkim: !!dkimCfg, delivered: r.delivered, failed: r.failures.length },
+      log.info({ smarthost: cfg.smarthostHost, port: cfg.smarthostPort, dkim: !!dkimKey, delivered: r.delivered, failed: r.failures.length },
         'Delivered via smarthost');
       add(back(r));
       continue;
@@ -790,7 +794,7 @@ async function deliverToDomain(
     // 421 greeting, 4yz), the next MX is tried (§5.1).
     const tryNext = result.delivered.length === 0 && result.failures.every((f) => !f.permanent);
     if (!tryNext) {
-      log.info({ domain, mx: host, dkim: !!dkimCfg, delivered: result.delivered, failed: result.failures.length }, 'Delivered via MX');
+      log.info({ domain, mx: host, delivered: result.delivered, failed: result.failures.length }, 'Delivered via MX');
       return { ...result, hops };
     }
     log.warn({ domain, mx: host, reason: result.failures[0]?.message }, 'MX delivery failed — trying next MX');
