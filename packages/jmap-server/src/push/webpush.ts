@@ -11,10 +11,10 @@
 import https from 'node:https';
 import webPush from 'web-push';
 import { createLogger, assertPublicHttpsUrl, safeLookup } from '@coremail/core';
-import { prisma } from '@coremail/storage';
-import { VAPID } from '../capabilities.js';
+import { prisma, vapidKeys } from '@coremail/storage';
 
 const log = createLogger('jmap:webpush');
+export const VAPID = vapidKeys();
 const VAPID_SUBJECT = process.env['VAPID_SUBJECT'] ?? 'mailto:admin@coremail.local';
 let vapidReady = false;
 

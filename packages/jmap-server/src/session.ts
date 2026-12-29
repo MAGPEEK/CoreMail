@@ -7,8 +7,9 @@ import { LIMITS } from './settings.js';
 import { MAX_DELAYED_SEND_SEC } from './limits.js';
 import {
   CAP_BLOB, CAP_CORE, CAP_MAIL, CAP_PRINCIPALS, CAP_PRINCIPALS_OWNER, CAP_QUOTA,
-  CAP_SUBMISSION, CAP_VACATION, CAP_VAPID, CAP_WEBSOCKET, VAPID,
+  CAP_SUBMISSION, CAP_VACATION, CAP_VAPID, CAP_WEBSOCKET,
 } from './capabilities.js';
+import { VAPID } from './push/webpush.js';
 
 export function sessionStateFor(accounts: Map<string, AccountContext>): string {
   return hashState([...accounts.values()].map((a) => [a.accountId, a.name, a.readOnly, a.maySend]));

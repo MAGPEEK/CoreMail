@@ -1,5 +1,3 @@
-import { vapidKeys } from '@coremail/storage';
-
 /** Capability URNs of the implemented RFCs. */
 export const CAP_CORE = 'urn:ietf:params:jmap:core';                     // RFC 8620
 export const CAP_MAIL = 'urn:ietf:params:jmap:mail';                     // RFC 8621
@@ -15,5 +13,3 @@ export const CAP_VAPID = 'urn:ietf:params:jmap:webpush-vapid';           // RFC 
 export const ALL_CAPABILITIES = [
   CAP_CORE, CAP_MAIL, CAP_SUBMISSION, CAP_VACATION, CAP_WEBSOCKET, CAP_BLOB, CAP_QUOTA, CAP_PRINCIPALS, CAP_VAPID,
 ];
-
-export const VAPID = vapidKeys();
