@@ -109,14 +109,15 @@ function ExportDialog({ certId, onClose }: { certId: string; onClose: () => void
 }
 
 /** One file: what it is for on the left, its button on the right. */
-function FileRow({ title, why, children }: { title: string; why: string; children: ReactNode }) {
+function FileRow({ title, why, children }: { title: string; why: string; children: (describedBy: string) => ReactNode }) {
+  const whyId = useId();
   return (
     <li className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-6 py-3">
       <div className="flex-1 min-w-0">
         <p className="text-sm text-fg">{title}</p>
-        <p className="text-xs text-fg-subtle">{why}</p>
+        <p id={whyId} className="text-xs text-fg-subtle">{why}</p>
       </div>
-      {children}
+      {children(whyId)}
     </li>
   );
 }
@@ -156,31 +157,27 @@ export function SmimeSettingsPanel() {
     <Group title={t('stg_smime_title')}>
       {(settings.isError || own.isError) && <p role="alert" className="text-sm text-danger-fg">{t('stg_smime_load_error')}</p>}
       {own.data && (
+        <p className="text-sm text-fg">
+          {active ? fmt(t(new Date(active.notAfter) > new Date() ? 'stg_smime_own' : 'stg_smime_expired'), { date: date(active.notAfter) }) : t('stg_smime_no_own')}
+        </p>
+      )}
+      <p className="text-xs text-fg-subtle">{t('stg_smime_server_key')}</p>
+      {active && (
         <>
-          <p className="text-sm text-fg">{active ? fmt(t('stg_smime_own'), { date: date(active.notAfter) }) : t('stg_smime_no_own')}</p>
-          <p className="text-xs text-fg-subtle">{t('stg_smime_server_key')}</p>
-          {(active || own.data.ca) && (
-            <>
-              <h3 className={HEADING}>{t('stg_smime_files')}</h3>
-              <ul className="divide-y divide-line border-y border-line">
-                {active && (
-                  <FileRow title={t('stg_smime_export_for')} why={t('stg_smime_export_why')}>
-                    <button type="button" className={FILE_BUTTON} onClick={() => setExporting(true)}>{t('stg_smime_export')}</button>
-                  </FileRow>
-                )}
-                {active && (
-                  <FileRow title={t('stg_smime_download_for')} why={t('stg_smime_download_why')}>
-                    <button type="button" className={FILE_BUTTON} onClick={download}>{t('stg_smime_download')}</button>
-                  </FileRow>
-                )}
-                {own.data.ca && (
-                  <FileRow title={t('stg_smime_ca_for')} why={t('stg_smime_ca_why')}>
-                    <a href="/pki/mail-ca.crt" download className={FILE_BUTTON}>{t('stg_smime_download_ca')}</a>
-                  </FileRow>
-                )}
-              </ul>
-            </>
-          )}
+          <h3 className={HEADING}>{t('stg_smime_files')}</h3>
+          <ul className="divide-y divide-line border-y border-line">
+            <FileRow title={t('stg_smime_export_for')} why={t('stg_smime_export_why')}>
+              {(id) => <button type="button" aria-describedby={id} className={FILE_BUTTON} onClick={() => setExporting(true)}>{t('stg_smime_export')}</button>}
+            </FileRow>
+            <FileRow title={t('stg_smime_download_for')} why={t('stg_smime_download_why')}>
+              {(id) => <button type="button" aria-describedby={id} className={FILE_BUTTON} onClick={download}>{t('stg_smime_download')}</button>}
+            </FileRow>
+            {own.data?.ca && (
+              <FileRow title={t('stg_smime_ca_for')} why={t('stg_smime_ca_why')}>
+                {(id) => <a href="/pki/mail-ca.crt" download aria-describedby={id} className={FILE_BUTTON}>{t('stg_smime_download_ca')}</a>}
+              </FileRow>
+            )}
+          </ul>
         </>
       )}
       {data && (
