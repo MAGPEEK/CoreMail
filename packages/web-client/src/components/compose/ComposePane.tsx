@@ -106,7 +106,10 @@ const CARD_CLASS: Record<ComposeVariant, string> = {
 /** The compose area of one draft tab (nothing while the tab does not exist). */
 export function ComposePane({ tabKey, variant, onDone, tabStrip }: Props) {
   const tab = useUiStore((s) => s.compose.tabs.find((t) => t.key === tabKey));
-  if (!tab) return null;
+  // The layout changed (turned tablet, resized window): the pane it replaces stores its text on unmount, after this first render
+  const [ready, setReady] = useState(false);
+  useEffect(() => setReady(true), []);
+  if (!tab || !ready) return null;
   return <ComposeForm tab={tab} variant={variant} tabStrip={tabStrip} {...(onDone ? { onDone } : {})} />;
 }
 
@@ -234,6 +237,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
   const snapshot = (forwardPending = false): ComposeSnapshot => ({
     to: recipientList(to), cc: recipientList(cc), bcc: recipientList(bcc), subject,
     bodyHtml: editorHtml(), attachments: [...attachments],
+    ...(editor ? { caret: editor.state.selection.head } : {}),
     showCc, showBcc, fromKey: sender.fromKey, draftSender: sender.draftSender,
     requestReceipt, deliveryReceipt, importance, sensitivity, showFrom, plainText, quoteFolded, signature: signature.state(), threading: threading.current,
     ...(bodyBuilt.current ? {} : { bodyPending: true }),
@@ -330,7 +334,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
     if (!editor || !bodyFromSnapshot || snapshotApplied.current || !restore) return;
     snapshotApplied.current = true;
     editor.commands.setContent(restore.bodyHtml);
-    editor.commands.focus('start');
+    editor.commands.focus(restore.caret ?? 'start');
   }, [editor]);
 
   const addFetched = (files: File[]) => setAttachments((prev) => addAttachments([], [...files, ...prev]).list);

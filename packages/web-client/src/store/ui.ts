@@ -30,6 +30,8 @@ export interface ComposeSnapshot {
   bcc: string[];
   subject: string;
   bodyHtml: string;
+  /** Cursor position in the body. */
+  caret?: number;
   attachments: ComposeAttachment[];
   showCc?: boolean;
   showBcc?: boolean;

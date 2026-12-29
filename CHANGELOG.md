@@ -13,6 +13,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [12.7.2] — 2026-12-29 — Drafts survive a change of the layout
+
+### Fixed
+
+- Webmail: when the window crossed the narrow layout while writing (resized, tablet turned), the compose area came back empty
+  and typing on replaced the saved draft with the empty one.
+
+---
+
 ## [12.7.1] — 2026-12-29 — Meeting cancellations, answers and formatted event texts
 
 ### Changed
