@@ -3,7 +3,7 @@
  * with its downloads, signing / encryption defaults and the accepted
  * certificates of contacts (docs/plans/smime-security.md 9.4).
  */
-import { useId, useRef, useState } from 'react';
+import { useId, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { KeyRound } from 'lucide-react';
@@ -108,6 +108,22 @@ function ExportDialog({ certId, onClose }: { certId: string; onClose: () => void
   );
 }
 
+/** One file: what it is for on the left, its button on the right. */
+function FileRow({ title, why, children }: { title: string; why: string; children: ReactNode }) {
+  return (
+    <li className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-6 py-3">
+      <div className="flex-1 min-w-0">
+        <p className="text-sm text-fg">{title}</p>
+        <p className="text-xs text-fg-subtle">{why}</p>
+      </div>
+      {children}
+    </li>
+  );
+}
+
+const HEADING = 'text-sm font-medium text-fg pt-3';
+const FILE_BUTTON = 'btn-secondary shrink-0 justify-center sm:w-52';
+
 export function SmimeSettingsPanel() {
   const t = useT();
   const qc = useQueryClient();
@@ -135,24 +151,41 @@ export function SmimeSettingsPanel() {
   const active = own.data?.active;
   const date = (iso: string) => formatDate(new Date(iso), regional);
   const download = () => { fetchBlob('/smime/certificate.cer').then((b) => saveBlob(b, 'mail-certificate.cer'), toastError); };
-  const caLink = own.data?.ca && <a href="/pki/mail-ca.crt" download className="btn-secondary">{t('stg_smime_download_ca')}</a>;
 
   return (
     <Group title={t('stg_smime_title')}>
-      <p className="text-xs text-fg-subtle">{t('stg_smime_server_key')}</p>
       {(settings.isError || own.isError) && <p role="alert" className="text-sm text-danger-fg">{t('stg_smime_load_error')}</p>}
       {own.data && (
         <>
           <p className="text-sm text-fg">{active ? fmt(t('stg_smime_own'), { date: date(active.notAfter) }) : t('stg_smime_no_own')}</p>
-          <div className="flex flex-wrap gap-2">
-            {active && <button type="button" className="btn-secondary" onClick={download}>{t('stg_smime_download')}</button>}
-            {caLink}
-            {active && <button type="button" className="btn-secondary" onClick={() => setExporting(true)}>{t('stg_smime_export')}</button>}
-          </div>
+          <p className="text-xs text-fg-subtle">{t('stg_smime_server_key')}</p>
+          {(active || own.data.ca) && (
+            <>
+              <h3 className={HEADING}>{t('stg_smime_files')}</h3>
+              <ul className="divide-y divide-line border-y border-line">
+                {active && (
+                  <FileRow title={t('stg_smime_export_for')} why={t('stg_smime_export_why')}>
+                    <button type="button" className={FILE_BUTTON} onClick={() => setExporting(true)}>{t('stg_smime_export')}</button>
+                  </FileRow>
+                )}
+                {active && (
+                  <FileRow title={t('stg_smime_download_for')} why={t('stg_smime_download_why')}>
+                    <button type="button" className={FILE_BUTTON} onClick={download}>{t('stg_smime_download')}</button>
+                  </FileRow>
+                )}
+                {own.data.ca && (
+                  <FileRow title={t('stg_smime_ca_for')} why={t('stg_smime_ca_why')}>
+                    <a href="/pki/mail-ca.crt" download className={FILE_BUTTON}>{t('stg_smime_download_ca')}</a>
+                  </FileRow>
+                )}
+              </ul>
+            </>
+          )}
         </>
       )}
       {data && (
         <>
+          <h3 className={HEADING}>{t('stg_smime_mail')}</h3>
           <SelectField
             label={t('stg_smime_sign_label')}
             value={data.sign}
@@ -167,8 +200,8 @@ export function SmimeSettingsPanel() {
           <CheckField label={t('stg_smime_verify')} checked={data.verifyIncoming} onChange={(verifyIncoming) => save.mutate({ verifyIncoming })} />
         </>
       )}
-      <h3 className="text-sm font-medium text-fg pt-2">{t('stg_smime_contacts')}</h3>
-      {contacts.data && contacts.data.length === 0 && <p className="text-sm text-fg-subtle">{t('stg_smime_contacts_none')}</p>}
+      <h3 className={HEADING}>{t('stg_smime_contacts')}</h3>
+      <p className="text-xs text-fg-subtle">{t('stg_smime_contacts_hint')}</p>
       {contacts.data && contacts.data.length > 0 && (
         <ul className="divide-y divide-line">
           {contacts.data.map((c) => {

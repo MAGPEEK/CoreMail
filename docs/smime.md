@@ -15,7 +15,7 @@ Settings → Security → "Mail certificate (S/MIME)".
 
 | Setting | Meaning |
 |---|---|
-| Sign my mail | Default of the organisation, never, inside the organisation, always |
+| Sign my messages | Default of the organisation, never, inside the organisation, always |
 | Encrypt when every recipient has a certificate | Off by default. When one certificate is missing, the mail goes out unencrypted to everybody |
 | Verify signatures of incoming messages | On by default |
 | Certificates of contacts | People outside whose certificate you accepted |
@@ -41,7 +41,7 @@ You can still send one yourself.
 
 ### Exchange certificates with somebody outside
 
-1. **They get yours.** Send a signed mail, or send the file from "Download certificate" (`.cer`).
+1. **They get yours.** Send a signed mail, or send the file from "My certificate (.cer)".
 2. **You get theirs.** Ask for a signed mail and choose "Accept certificate…" above the text. Or ask for a
    `.cer`, `.crt` or `.p7b` file and use "Use as certificate of a contact…" on the attachment, or
    "Import certificate file…" in the settings.
@@ -54,7 +54,7 @@ accept the new one. An expired certificate counts as missing. Accepted certifica
 users and administrators do not see them.
 
 People outside do not know your organisation's CA. Their mail program shows a **warning** on your signature
-until they import the CA certificate ("Download CA certificate") or accept your certificate; some programs
+until they import the CA certificate ("CA certificate (.crt)") or accept your certificate; some programs
 also refuse to encrypt before that. For this reason mail to the outside is not signed by default.
 
 ### Limits
@@ -68,7 +68,7 @@ also refuse to encrypt before that. For this reason mail to the outside is not s
 - Attachments of encrypted mail are checked for malware when the mail is opened, not when it arrives.
 - Only certificates of your organisation read as confirmed. No public CA is trusted for signatures yet; accept such
   certificates like any other.
-- **Phones and desktop programs** get the original and need your key: "Export for other mail programs…"
+- **Phones and desktop programs** get the original and need your key: "Key file (.p12)…"
   gives a `.p12` file with certificate and key. Whoever has the file and its password can read your
   encrypted mail and sign as you. Mail these programs send is not signed or encrypted by the server.
   Export again after a renewal, and keep the old key in the program for old mail.
