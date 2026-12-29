@@ -180,7 +180,7 @@ test('internal invitation: the organizer on this server already holds the UID â†
 
 test('tentative on an existing event updates it; decline removes it and still replies', async () => {
   reset(); queued.length = 0;
-  db.tables['calendarEvent']!.push({ id: 'ev1', calendarId: 'cal-other', uid: 'EVT-123@ext.test', sequence: 1, summary: 'old', organizer: 'mailto:Olga@ext.test' });
+  db.tables['calendarEvent']!.push({ id: 'ev1', calendarId: 'cal-other', uid: 'EVT-123@ext.test', sequence: 1, summary: 'old', organizer: 'mailto:Olga@ext.test', icalData: '', updatedAt: new Date(1) });
   const t = await run(request('2'));
   assert.equal(kid(t, 'CalendarId')?.text, 'ev1');
   const ev = db.tables['calendarEvent']![0]!;
@@ -198,6 +198,37 @@ test('tentative on an existing event updates it; decline removes it and still re
   assert.equal(queued.length, 2);
   assert.match(replyIcs(queued[1]!).raw, /^Subject: Declined: Project kickoff$/m);
   assert.match(replyIcs(queued[1]!).ics, /PARTSTAT=DECLINED/);
+});
+
+test('12.7.0: an outdated request changes nothing; one occurrence never touches the rest of the series', async () => {
+  const withIcs = (ics: string) => Buffer.from(RAW.toString('utf8').replace(Buffer.from(ICS).toString('base64'), Buffer.from(ics).toString('base64')));
+  const answer = async (response: string, raw: Buffer) => {
+    Object.assign(db.tables['message']!.find((m) => m['id'] === 'req1')!, { folderId: 'inbox' });
+    return kid(kid(decodeWbxml(await handleMeetingResponse(decodeWbxml(clientWbxml(request(response))), 'u1', { ...deps, loadRaw: async () => raw }, '16.0')), 'Result'), 'Status')?.text;
+  };
+  reset(); queued.length = 0;
+  assert.equal(await answer('1', RAW), '1');
+  const event = () => db.tables['calendarEvent']![0]! as { icalData: string; dtStart: Date };
+  const old = withIcs(ICS.replace('SEQUENCE:2', 'SEQUENCE:1').replace('T100000Z', 'T080000Z').replace('T110000Z', 'T090000Z'));
+  for (const response of ['1', '3']) assert.equal(await answer(response, old), '2');
+  assert.equal(event().dtStart.toISOString(), '2026-11-20T10:00:00.000Z');
+  assert.equal(queued.length, 1);
+
+  // the second week moves to 15:00
+  const one = withIcs(ICS.replace('RRULE:FREQ=WEEKLY;COUNT=3', 'RECURRENCE-ID:20261127T100000Z').replace('SEQUENCE:2', 'SEQUENCE:3')
+    .replace('DTSTART:20261120T100000Z', 'DTSTART:20261127T150000Z').replace('DTEND:20261120T110000Z', 'DTEND:20261127T160000Z'));
+  assert.equal(await answer('1', one), '1');
+  assert.match(event().icalData, /RRULE:FREQ=WEEKLY;COUNT=3/);
+  assert.match(event().icalData, /RECURRENCE-ID:20261127T100000Z/);
+  assert.match(replyIcs(queued[1]!).ics, /RECURRENCE-ID:20261127T100000Z/);
+  assert.equal(await answer('3', one), '1');
+  assert.equal(db.tables['calendarEvent']!.length, 1, 'the series stays');
+  assert.match(event().icalData, /EXDATE:20261127T100000Z/);
+  assert.equal(event().dtStart.toISOString(), '2026-11-20T10:00:00.000Z');
+  // answering the series again keeps the exception
+  assert.equal(await answer('2', RAW), '1');
+  assert.match(event().icalData, /EXDATE:20261127T100000Z/);
+  assert.match(event().icalData, /PARTSTAT=TENTATIVE/);
 });
 
 test('8.0.0 iTIP spoofing: a REQUEST reusing the UID of an event with another organizer (or naming the caller as organizer) changes nothing', async () => {

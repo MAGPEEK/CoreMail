@@ -71,6 +71,8 @@ test('REPLY MIME: headers, inline text/calendar method=REPLY and .ics attachment
   assert.match(raw, /^Message-ID: <abc@example.com>$/m);
   assert.match(raw, /^Content-Type: text\/calendar; charset=UTF-8; method=REPLY$/m);
   assert.match(raw, /filename="invite.ics"/);
+  const german = buildITipReplyMime({ ics, from: { email: 'me@example.com' }, to: 'olga@ext.test', summary: 'Planung', partstat: 'DECLINED', language: 'de' }).toString('utf8');
+  assert.match(german, /^Subject: Abgesagt: Planung$/m);
   const parts = extractCalendarParts(raw);
   assert.equal(parts.length, 2);
   assert.equal(parseITipReply(parts[0]!)?.partstat, 'ACCEPTED');

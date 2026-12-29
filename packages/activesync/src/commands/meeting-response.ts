@@ -15,12 +15,10 @@
 import { randomUUID } from 'node:crypto';
 import { prisma } from '@coremail/storage/prisma';
 import {
-  attendeesWithResponse, buildITipReplyIcs, buildITipReplyMime, calendarObjectForInvitee,
-  expunge, insertCalendarEvent, removeCalendarEvent, saveCalendarEvent, findITipRequest, findOwnAttendee, isWebmailFeatureEnabled, loadRawMessage, moveMessages,
+  expunge, invitationReply, isWebmailFeatureEnabled, loadInvitation, loadRawMessage, moveMessages, storeInvitationAnswer,
   consumeSendRate, type ITipPartstat, type RawSourceMessage, type SendRateDecision,
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
-import { recurrenceRuleProblem } from '@coremail/core/recurrence';
 import { encodeWbxml, el, getChild, getText, type WbxmlElement } from '../wbxml.js';
 import { enqueueRawOutbound, type RawOutboundJob } from '../outbound.js';
 
@@ -81,79 +79,21 @@ async function respond(req: WbxmlElement, userId: string, deps: MeetingResponseD
     log.error({ err, userId, requestId }, 'loading meeting request failed');
     return result(MEETING_STATUS.MAILBOX_ERROR);
   }
-  const request = findITipRequest(raw);
-  if (!request) return result(MEETING_STATUS.INVALID_REQUEST);
-  const ev = request.event;
-
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true, displayName: true } });
-  if (!user) return result(MEETING_STATUS.MAILBOX_ERROR);
-  const aliases = await prisma.emailAlias.findMany({ where: { targetUserId: userId, active: true }, select: { address: true } });
-  const own = [user.email, ...aliases.map((a) => a.address)].map((a) => a.toLowerCase());
-  const responder = findOwnAttendee(ev, own) ?? user.email.toLowerCase();
-
-  // 1. Calendar
-  // 8.0.0 (iTIP spoofing): a REQUEST naming one of the caller's own addresses as ORGANIZER
-  // is never acted on — the caller organizes that meeting, nobody can invite them to it.
-  const organizer = normalizeAddress(ev.organizer);
-  if (!organizer || own.includes(organizer)) {
-    log.warn({ userId, requestId, uid: ev.uid }, 'meeting request names the caller as organizer — refused');
-    return result(MEETING_STATUS.INVALID_REQUEST);
+  // 1. Calendar (storage: the same rules as the webmail — spoofing, outdated requests, occurrences)
+  const invitation = await loadInvitation(userId, raw);
+  if (!invitation) return result(MEETING_STATUS.INVALID_REQUEST);
+  const stored = await storeInvitationAnswer(invitation, partstat);
+  if (!stored.ok) {
+    return result(stored.reason === 'conflict' ? MEETING_STATUS.SERVER_ERROR
+      : stored.reason === 'no-calendar' ? MEETING_STATUS.MAILBOX_ERROR : MEETING_STATUS.INVALID_REQUEST);
   }
-  const existing = await prisma.calendarEvent.findFirst({
-    where: { uid: { equals: ev.uid, mode: 'insensitive' }, calendar: { userId } },
-    select: { id: true, calendarId: true, sequence: true, organizer: true, classification: true, icalData: true, updatedAt: true },
-  });
-  // An existing event with this UID is only updated or deleted when the request comes
-  // from the same organizer. Otherwise anybody who learnt a UID (e.g. from an invite the
-  // caller sent) could overwrite or — via Decline — delete the caller's own event.
-  if (existing && normalizeAddress(existing.organizer) !== organizer) {
-    log.warn({ userId, requestId, uid: ev.uid, eventId: existing.id }, 'meeting request organizer differs from the stored event — refused');
-    return result(MEETING_STATUS.INVALID_REQUEST);
-  }
-  let calendarId: string | undefined;
-  if (partstat === 'DECLINED') {
-    if (existing) {
-      await removeCalendarEvent(existing);
-    }
-  } else {
-    // Audit F1: an invite whose rule every expansion would spend seconds of CPU on is not stored
-    const ruleProblem = ev.rrule ? recurrenceRuleProblem(ev.rrule, ev.start) : null;
-    if (ruleProblem) {
-      log.warn({ userId, requestId, uid: ev.uid, ruleProblem }, 'meeting request with an unsafe recurrence rule — refused');
-      return result(MEETING_STATUS.INVALID_REQUEST);
-    }
-    const calendar = existing
-      ? { id: existing.calendarId }
-      : await prisma.calendar.findFirst({ where: { userId }, orderBy: [{ isDefault: 'desc' }, { sortOrder: 'asc' }, { createdAt: 'asc' }], select: { id: true } });
-    if (!calendar) return result(MEETING_STATUS.MAILBOX_ERROR);
-    const icalData = calendarObjectForInvitee(request, responder, partstat);
-    // the columns come from the stored object; these are kept as the response wrote them before
-    // the event store (the caller's answer as status / show-as, a subject fallback, the change key)
-    const overrides = {
-      summary: ev.summary || '(no subject)',
-      recurring: ev.rrule !== null,
-      attendees: attendeesWithResponse(ev, responder, partstat) as object[],
-      status: partstat === 'TENTATIVE' ? 'TENTATIVE' : 'CONFIRMED',
-      showAs: partstat === 'TENTATIVE' ? 'TENTATIVE' : ev.showAs,
-      sequence: ev.sequence ?? 0,
-      changeKey: Date.now().toString(36),
-    };
-    const saved = existing
-      ? await saveCalendarEvent({ event: existing, icalData, overrides })
-      : await insertCalendarEvent({ calendarId: calendar.id, uid: ev.uid, icalData, overrides });
-    if (!saved.ok) return result(saved.reason === 'invalid' ? MEETING_STATUS.INVALID_REQUEST : MEETING_STATUS.SERVER_ERROR);
-    calendarId = saved.event.id;
-  }
+  const calendarId = stored.eventId;
 
   // 2. iTIP REPLY to the organizer (not to ourselves) — only when the server is asked to
   // send it: before EAS 16.0 the client sends the reply itself (SendMail/SmartReply), so
   // a server reply would reach the organizer twice.
-  if (opts.sendReply && ev.organizer && ev.organizer.includes('@') && !own.includes(ev.organizer.toLowerCase())) {
-    const name = user.displayName || undefined;
-    const ics = buildITipReplyIcs(request, { email: responder, ...(name ? { cn: name } : {}) }, partstat);
-    const mime = buildITipReplyMime({
-      ics, from: { email: responder, ...(name ? { name } : {}) }, to: ev.organizer, summary: ev.summary, partstat,
-    });
+  if (opts.sendReply) {
+    const reply = invitationReply(invitation, partstat);
     // 10.5 review: counted against the send rate like SendMail; over the limit no REPLY (Status 4, the device retries later)
     if (deps.consumeRate) {
       const rate = await deps.consumeRate({ userId, recipients: 1, protocol: 'activesync' });
@@ -164,8 +104,8 @@ async function respond(req: WbxmlElement, userId: string, deps: MeetingResponseD
     }
     try {
       const jobId = `eas-mr-${randomUUID()}`;
-      await deps.enqueue({ messageId: jobId, from: responder, to: [ev.organizer], senderUserId: userId, rawMessage: mime.toString('base64') });
-      log.info({ userId, jobId, partstat, uid: ev.uid }, 'meeting response REPLY enqueued');
+      await deps.enqueue({ messageId: jobId, from: reply.from, to: [reply.to], senderUserId: userId, rawMessage: reply.raw.toString('base64') });
+      log.info({ userId, jobId, partstat, uid: invitation.request.event.uid }, 'meeting response REPLY enqueued');
     } catch (err) {
       log.error({ err, userId, requestId }, 'enqueueing meeting REPLY failed');
       return result(MEETING_STATUS.SERVER_ERROR, calendarId);
@@ -181,11 +121,6 @@ async function respond(req: WbxmlElement, userId: string, deps: MeetingResponseD
   }
 
   return result(MEETING_STATUS.SUCCESS, calendarId);
-}
-
-/** Calendar address for comparisons: without `mailto:`, trimmed, lower-case. */
-export function normalizeAddress(addr: string | null | undefined): string {
-  return (addr ?? '').trim().replace(/^mailto:/i, '').toLowerCase();
 }
 
 /**

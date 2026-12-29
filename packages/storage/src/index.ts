@@ -75,6 +75,7 @@ export * from './calendar/calendar-access.js';
 // iMIP invitations / updates / cancellations (RFC 6047 / 5546) + whose copy of a meeting sends them
 export * from './calendar/imip.js';
 export * from './calendar/organizer-copy.js';
+export * from './calendar/invitation-response.js';
 export * from './submission-limits.js';
 export * from './submission-rate.js';
 export * from './importance.js';

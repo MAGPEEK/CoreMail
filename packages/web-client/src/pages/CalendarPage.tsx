@@ -1,11 +1,12 @@
 import { canWrite } from '../lib/sharing.js';
-import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { PanelLeft, Pencil, Repeat, Trash2, X } from 'lucide-react';
+import { PanelLeft, Pencil, Plus, Repeat, Trash2, X } from 'lucide-react';
 import { ContextMenu, type ContextMenuItem } from '../components/ContextMenu.js';
 import { confirmDialog } from '../lib/confirm.js';
 import { deleteAlreadyDone } from '../lib/calendarDelete.js';
 import { deletePath, eventMenuEntries, type EventMenuAction } from '../lib/calendarEventMenu.js';
+import { rangeHolds, slotAtPoint } from '../lib/calendarSlot.js';
 import { Modal } from '../components/Modal.js';
 import { useShortcutHandlers } from '../hooks/useShortcuts.js';
 import { useLayoutMode } from '../hooks/useLayoutMode.js';
@@ -183,8 +184,7 @@ export function CalendarPage() {
   // Never use shared READ-only calendars as default.
   const defaultWritableCalId = useMemo(() => defaultWritableCalendarId(calendars ?? []), [calendars]);
 
-  // v3.18.27: Date selection in FullCalendar → create dialog
-  const handleDateSelect = (info: DateSelectArg) => {
+  const createFromRange = (info: DateSelectArg) => {
     setEventDialog({
       mode: 'create',
       defaults: {
@@ -194,6 +194,23 @@ export function CalendarPage() {
         allDay: info.allDay,
       },
     });
+  };
+  // 12.7: a click or drag with the mouse only marks the range, the right-click menu creates the event;
+  // touch has no right-click: there the selection opens the dialog directly
+  const markedRange = useRef<DateSelectArg | null>(null);
+  const handleDateSelect = (info: DateSelectArg) => {
+    markedRange.current = info;
+    if (info.jsEvent?.type.startsWith('touch')) createFromRange(info);
+  };
+  const openSlotMenu = (e: MouseEvent) => {
+    if (e.nativeEvent.defaultPrevented) return; // an entry opened its own menu
+    const slot = slotAtPoint(e.clientX, e.clientY, calPrefs.slotMinutes);
+    if (!slot) return;
+    e.preventDefault();
+    if (!markedRange.current || !rangeHolds(markedRange.current, slot)) calendarRef.current?.getApi().select(slot.start, slot.end);
+    const range = markedRange.current; // the click on the menu clears the mark
+    if (!range) return;
+    setEventMenu({ x: e.clientX, y: e.clientY, items: [{ label: t('cal_new_event'), icon: <Plus size={16} aria-hidden="true" />, onClick: () => createFromRange(range) }] });
   };
 
   // the server event id of a calendar entry (its FullCalendar id is unique per occurrence)
@@ -523,6 +540,7 @@ export function CalendarPage() {
           className="flex-1 min-h-0 p-2"
           onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
           onDrop={dropIcs}
+          onContextMenu={openSlotMenu}
         >
         <FullCalendar
           ref={calendarRef}
@@ -542,6 +560,7 @@ export function CalendarPage() {
           events={fcEvents}
           selectable
           select={handleDateSelect}
+          unselect={() => { markedRange.current = null; }}
           datesSet={handleDatesSet}
           eventClick={handleEventClick}
           eventDrop={moveEvent}

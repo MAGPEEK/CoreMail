@@ -10,6 +10,7 @@ import { api, downloadFile } from '../api/client.js';
 import type { Message } from '../api/types.js';
 import { importIcsAttachment, showIcsImport } from '../api/calendarImport.js';
 import { useActiveMailbox } from '../hooks/useActiveMailbox.js';
+import { useInvitation } from '../hooks/useInvitation.js';
 import { useWebmailFeatures } from '../hooks/useWebmailFeatures.js';
 import { isIcsFile } from '../lib/icsImport.js';
 import { textToQuotedHtml } from '../lib/mailHtml.js';
@@ -59,6 +60,8 @@ export function MessageContent({ msg, onShowExternalChange, scrollClassName }: {
   scrollClassName: string;
 }) {
   const policy = useWebmailFeatures().content; // 9.4: blocked attachment types
+  // an invitation is answered (InvitationBar): importing it would leave the organizer without an answer
+  const invitation = useInvitation(msg);
   return (
     <>
       {/* Attachments */}
@@ -84,7 +87,7 @@ export function MessageContent({ msg, onShowExternalChange, scrollClassName }: {
               <Download size={11} className="text-fg-subtle" />
             </button>
           )))}
-          {msg.attachments.filter((att) => isIcsFile({ name: att.filename, type: att.mimeType })
+          {invitation === null && msg.attachments.filter((att) => isIcsFile({ name: att.filename, type: att.mimeType })
             && attachmentAccess(att.filename || '', policy) !== 'blocked').map((att) => (
             <button key={`ics-${att.id}`} type="button" title={`${att.filename} in den Standardkalender übernehmen`}
               onClick={() => { importIcsAttachment(att.id).then(showIcsImport).catch(toastError); }}

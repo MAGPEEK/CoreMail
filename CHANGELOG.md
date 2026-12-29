@@ -13,6 +13,30 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [12.7.0] — 2026-12-29 — Answer invitations in the webmail
+
+### Added
+
+- Webmail, meeting invitations: an open invitation shows title, time and place with "Accept", "Maybe" and "Decline". The
+  organizer gets the answer by mail, the event goes into the default calendar ("Maybe" as tentative, "Decline" removes
+  it). The answer can be changed later. API: `GET` / `POST /api/v1/mail/messages/:id/invitation`.
+- Webmail calendar: right-click on free space opens a menu with "New event" for that day, time or marked range.
+- Webmail calendar: the text of a meeting invitation is shown with working links and dividers instead of long addresses.
+
+### Changed
+
+- Webmail calendar: a click with the mouse on free space only marks the day or time, it no longer opens the event form.
+  On touch screens it opens the form as before.
+- An invitation no longer offers "In Kalender übernehmen": that import never informed the organizer.
+
+### Fixed
+
+- Answering an outdated invitation (webmail, ActiveSync) no longer overwrites or deletes the newer event in the calendar.
+- Answering the invitation to one occurrence no longer replaces or deletes the whole series.
+- A change to the own copy of someone else's meeting no longer raises its sequence number.
+
+---
+
 ## [12.6.4] — 2026-12-29 — Signature settings: save button at the end
 
 ### Changed

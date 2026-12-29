@@ -1310,7 +1310,8 @@ calendarRouter.put('/events/:id', async (req: Request, res: Response) => {
     timingChanged ||
     (location !== undefined && location !== event.location) ||
     (attendees !== undefined && attendeeKey(newAttendees) !== attendeeKey(storedAttendees));
-  const newSequence = event.sequence + (willSendUpdate ? 1 : 0);
+  // SEQUENCE is the organizer's: an attendee's own change never makes the copy look newer than the next update
+  const newSequence = event.sequence + (willSendUpdate && organizerCopy ? 1 : 0);
   const attendeesChanged = attendees !== undefined;
   // 10.5 review: the update mails count against the send rate — refused before anything is stored
   if (willSendUpdate && organizerCopy && event.organizer && !(await invitationRateAllowed(req, res, newAttendees))) return;
@@ -1431,7 +1432,7 @@ calendarRouter.delete('/events/:id', async (req: Request, res: Response) => {
     if (!view || !icalData) { res.status(404).json({ error: 'Occurrence not found' }); return; }
     // 10.5 review: the cancellations count against the send rate — refused before anything changes
     if (organizerCopy && event.organizer && !(await invitationRateAllowed(req, res, event.attendees))) return;
-    const saved = await saveCalendarEvent({ event, icalData, keepColumns: true, ifUpdatedAt: event.updatedAt, overrides: { sequence: event.sequence + 1 } });
+    const saved = await saveCalendarEvent({ event, icalData, keepColumns: true, ifUpdatedAt: event.updatedAt, overrides: { sequence: event.sequence + (organizerCopy ? 1 : 0) } });
     if (!saved.ok) { saveFailed(res, saved.reason); return; }
     const updated = saved.event;
     if (organizerCopy) void notifyAttendees(updated, 'CANCEL', { ...occurrenceFields(view, event), recurrenceId: occurrence });
@@ -1515,7 +1516,7 @@ async function updateOccurrence(
     : { start: view.dtStart, end: view.dtEnd };
   if (!range) { res.status(400).json({ error: 'Invalid date range' }); return; }
 
-  const sequence = event.sequence + 1;
+  const sequence = event.sequence + (organizerCopy ? 1 : 0);
   const icalData = upsertOccurrence(event.icalData, occurrence, {
     ...(data.summary !== undefined ? { summary: data.summary } : {}),
     ...(data.description !== undefined ? { description: data.description } : {}),

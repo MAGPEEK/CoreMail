@@ -15,6 +15,7 @@ import { useReadReceipt } from '../hooks/useReadBehaviour.js';
 import { fmt, translate, useT } from '../i18n/useT.js';
 import { messageBanners, spamBannerTitle } from '../lib/messageBanners.js';
 import { useUiStore } from '../store/ui.js';
+import { InvitationBar } from './InvitationBar.js';
 import { useRegional } from '../store/preferences.js';
 import { formatLongDateTime } from '../lib/regionalFormat.js';
 
@@ -101,6 +102,9 @@ export function MessageBanners({ msg, folder }: { msg: Message; folder: Folder |
           </div>
         );
       })()}
+
+      {/* 12.7: meeting invitation */}
+      <InvitationBar msg={msg} />
 
       {/* 9.4: read receipt requested (Settings → Lesen: "fragen") */}
       {banners.receipt && (

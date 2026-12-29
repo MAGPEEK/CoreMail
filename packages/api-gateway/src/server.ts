@@ -55,6 +55,7 @@ import { userPolicyRouter } from './routes/user-policy.js';
 import { ownPhotoRouter, usersPhotoRouter } from './routes/profile-photo.js';
 import { userBackgroundRouter } from './routes/user-background.js';
 import { readReceiptRouter } from './routes/read-receipts.js';
+import { invitationRouter } from './routes/invitations.js';
 import { appleProfileRouter } from './routes/apple-profile.js';
 import { categoriesRouter } from './routes/categories.js';
 // Public Folders completely removed in v3.18.31
@@ -473,6 +474,7 @@ app.use('/api/v1/mail/drafts',    draftsRouter);
 app.use('/api/v1/mail/templates', mailTemplatesRouter); // 10.1: personal mail templates
 app.use('/api/v1/mail/follow-up', followUpRouter); // 9.4: follow-up flags
 app.use('/api/v1/mail',           readReceiptRouter); // 9.4: POST /messages/:id/receipt
+app.use('/api/v1/mail',           invitationRouter); // 12.7: GET/POST /messages/:id/invitation
 app.use('/api/v1/mail',           ownFolderPermissionsRouter); // w3: GET|PUT /folders/:folderId/permissions
 app.use('/api/v1/mail',           mailRouter);
 app.use('/api/v1/calendar',       calendarRouter);

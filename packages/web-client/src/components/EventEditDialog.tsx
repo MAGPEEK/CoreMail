@@ -11,6 +11,8 @@ import type { Calendar, CalendarEvent, EventAttendee, ShowAs } from '../api/type
 import { currentPreferences, useRegional } from '../store/preferences.js';
 import { instantToWallClock, wallClockToInstant } from '../lib/zonedTime.js';
 import { RecurrenceField } from './calendar/RecurrenceField.js';
+import { EventNotes } from './calendar/EventNotes.js';
+import { hasFormattedEventText } from '../lib/eventText.js';
 import { Avatar } from './Avatar.js';
 import { usePhotoForAddress } from '../hooks/useUserPhoto.js';
 import { fmt, useT } from '../i18n/useT.js';
@@ -180,6 +182,8 @@ export function EventEditDialog({
   const [allDay, setAllDay]           = useState(false);
   const [location, setLocation]       = useState('');
   const [description, setDescription] = useState('');
+  // 12.7: a text with links or HTML (meeting invitations) opens for reading; the field only on request
+  const [notesFormatted, setNotesFormatted] = useState(false);
   const [classification, setClassification] = useState<'PUBLIC' | 'PRIVATE' | 'CONFIDENTIAL'>('PUBLIC');
   const [attendees, setAttendees]     = useState<EventAttendee[]>([]);
   const [attendeeInput, setAttendeeInput] = useState('');
@@ -210,6 +214,7 @@ export function EventEditDialog({
       setAllDay(existing.allDay ?? false);
       setLocation(existing.location ?? '');
       setDescription(existing.description ?? '');
+      setNotesFormatted(hasFormattedEventText(existing.description ?? ''));
       setClassification(existing.classification ?? 'PUBLIC');
       setAttendees(existing.attendees ?? []);
       setShowAs(existing.showAs ?? 'BUSY');
@@ -662,15 +667,26 @@ export function EventEditDialog({
           {/* Notes / Description */}
           <div className="flex items-start gap-3">
             <AlignLeft size={18} className="text-fg-subtle mt-2 shrink-0" />
-            <textarea
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder={t('dlg_ev_notes_ph')}
-              aria-label={t('dlg_ev_notes')}
-              rows={6}
-              disabled={readOnly}
-              className="flex-1 border border-line-strong rounded p-2 text-sm bg-surface focus:outline-none focus:ring-1 focus:ring-accent-fg placeholder:text-fg-subtle resize-y"
-            />
+            {notesFormatted ? (
+              <div className="flex-1 min-w-0 pt-1.5">
+                <EventNotes text={description} label={t('dlg_ev_notes')} />
+                {!readOnly && (
+                  <button type="button" className="mt-2 text-xs text-accent-fg hover:underline" onClick={() => setNotesFormatted(false)}>
+                    {t('dlg_ev_notes_edit')}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <textarea
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder={t('dlg_ev_notes_ph')}
+                aria-label={t('dlg_ev_notes')}
+                rows={6}
+                disabled={readOnly}
+                className="flex-1 border border-line-strong rounded p-2 text-sm bg-surface focus:outline-none focus:ring-1 focus:ring-accent-fg placeholder:text-fg-subtle resize-y"
+              />
+            )}
           </div>
 
           {/* Edit mode info box */}

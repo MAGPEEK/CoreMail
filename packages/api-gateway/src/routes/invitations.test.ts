@@ -1,0 +1,165 @@
+/**
+ * 12.7.0: GET/POST /mail/messages/:id/invitation (loopback Express app, faked Prisma) and the way
+ * back: the queued REPLY updates the organizer's own event.
+ * Run: node --import tsx --test --test-force-exit src/routes/invitations.test.ts
+ */
+import { test, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { installFakePrisma, setTestEnv } from '../test-support/fake-prisma.js';
+
+setTestEnv();
+type Row = Record<string, unknown>;
+
+const ICS = [
+  'BEGIN:VCALENDAR', 'VERSION:2.0', 'METHOD:REQUEST', 'BEGIN:VEVENT', 'UID:m-1@ex.com', 'SEQUENCE:0', 'DTSTAMP:20260101T090000Z',
+  'DTSTART:20270111T100000Z', 'DTEND:20270111T103000Z', 'SUMMARY:Jour fixe', 'LOCATION:Raum 1', 'ORGANIZER:mailto:olga@ex.com',
+  'ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@ex.com', 'END:VEVENT', 'END:VCALENDAR', '',
+].join('\r\n');
+const RAW = `From: olga@ex.com\r\nTo: bob@ex.com\r\nSubject: Einladung\r\nMIME-Version: 1.0\r\nContent-Type: text/calendar; method=REQUEST; charset=UTF-8\r\n\r\n${ICS}`;
+
+const users: Record<string, Row> = {
+  u1: { id: 'u1', email: 'bob@ex.com', displayName: 'Bob', role: 'USER', active: true, domainId: 'd1' },
+  u2: { id: 'u2', email: 'olga@ex.com', displayName: 'Olga', role: 'USER', active: true, domainId: 'd1' },
+};
+let message: Row = {};
+let events: Row[] = [];
+let queued: Row[] = [];
+let queueDown = false;
+let raw = RAW;
+const calendars: Record<string, string> = { c1: 'u1', c2: 'u2' };
+
+installFakePrisma({
+  user: { findUnique: (a) => users[String((a as { where: Row }).where['id'])] ?? null },
+  message: {
+    findFirst: (a) => ((a as { where: Row }).where['id'] === message['id'] ? { ...message, attachments: [], folder: { mailboxId: 'mb1', name: message['folderName'] } } : null),
+    findMany: () => [{ ...message, modSeq: 1n, folder: { mailboxId: 'mb1' } }],
+    aggregate: () => ({ _max: { modSeq: null, uid: null } }),
+    update: (a) => Object.assign(message, (a as { data: Row }).data),
+    updateMany: (a) => { Object.assign(message, (a as { data: Row }).data); return { count: 1 }; },
+  },
+  mailbox: { findUnique: () => ({ id: 'mb1', highestModSeq: 1n, uidNext: 1 }), update: () => ({ id: 'mb1', uidNext: 1, highestModSeq: 2n }) },
+  calendar: {
+    findFirst: (a) => { const u = (a as { where: Row }).where['userId']; const id = Object.keys(calendars).find((c) => calendars[c] === u); return id ? { id } : null; },
+  },
+  calendarEvent: {
+    findFirst: (a) => {
+      const w = (a as { where: Row }).where;
+      const user = (w['calendar'] as Row | undefined)?.['userId'];
+      return events.find((e) => (w['id'] ? e['id'] === w['id'] : calendars[String(e['calendarId'])] === user)) ?? null;
+    },
+    create: (a) => { const e = { id: `e${events.length + 1}`, updatedAt: new Date(), ...(a as { data: Row }).data }; events.push(e); return e; },
+    updateMany: (a) => {
+      const q = a as { where: Row; data: Row };
+      const e = events.find((x) => x['id'] === q.where['id'] && (x['updatedAt'] as Date).getTime() === (q.where['updatedAt'] as Date).getTime());
+      if (!e) return { count: 0 };
+      Object.assign(e, q.data, { updatedAt: new Date((e['updatedAt'] as Date).getTime() + 1) });
+      return { count: 1 };
+    },
+    deleteMany: (a) => { const n = events.length; events = events.filter((e) => e['id'] !== (a as { where: Row }).where['id']); return { count: n - events.length }; },
+  },
+});
+(globalThis as Record<string, unknown>)['__outboundQueue'] = { add: async (_n: string, data: Row) => { if (queueDown) throw new Error('down'); queued.push(data); return { id: 'j1' }; } };
+(globalThis as Record<string, unknown>)['__objectStore'] = { get: async () => Buffer.from(raw) };
+(globalThis as Record<string, unknown>)['__sendRateRedis'] = null;
+
+const express = (await import('express')).default;
+const core = await import('@coremail/core');
+const { processITipInbound } = await import('@coremail/storage');
+const { invitationRouter } = await import('./invitations.js');
+
+let server: Server;
+let base = '';
+before(async () => {
+  core.installAsyncErrorHandling(express);
+  const app = express();
+  app.use(express.json());
+  app.use('/api/v1/mail', invitationRouter);
+  app.use(core.errorMiddleware({ error: () => undefined, warn: () => undefined }));
+  server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1/mail/messages`;
+});
+after(() => server?.close());
+beforeEach(() => { message = { id: 'm1', folderId: 'f1', folderName: 'INBOX', flags: [], storagePath: 'raw/m1' }; events = []; queued = []; queueDown = false; raw = RAW; });
+
+const token = core.signAccessToken({ sub: 'u1', email: 'bob@ex.com', role: 'USER', domainId: 'd1', sessionId: 's1', mfaVerified: true });
+async function call(method: 'GET' | 'POST', answer?: string, id = 'm1'): Promise<{ status: number; json: Row }> {
+  const r = await fetch(`${base}/${id}/invitation`, {
+    method, headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, ...(answer ? { body: JSON.stringify({ answer }) } : {}),
+  });
+  return { status: r.status, json: await r.json() as Row };
+}
+const shown = async () => (await call('GET')).json['invitation'] as Row | null;
+
+test('accept, change to maybe, decline: calendar, shown answer and REPLY follow; the mail stays', async () => {
+  assert.deepEqual(await shown(), {
+    summary: 'Jour fixe', location: 'Raum 1', start: '2027-01-11T10:00:00.000Z', end: '2027-01-11T10:30:00.000Z', allDay: false, recurring: false,
+    organizer: 'olga@ex.com', problem: null, answer: null,
+  });
+  assert.equal((await call('POST', 'ACCEPTED')).status, 200);
+  assert.equal(events.length, 1);
+  assert.equal(events[0]!['status'], 'CONFIRMED');
+  assert.equal((await shown())!['answer'], 'ACCEPTED');
+  assert.equal((await call('POST', 'TENTATIVE')).status, 200);
+  assert.equal(events[0]!['showAs'], 'TENTATIVE');
+  assert.equal((await shown())!['answer'], 'TENTATIVE');
+  assert.equal((await call('POST', 'DECLINED')).status, 200);
+  assert.equal(events.length, 0);
+  assert.equal((await shown())!['answer'], 'DECLINED');
+  assert.equal(message['folderId'], 'f1');
+  assert.deepEqual(queued.map((q) => [q['from'], q['to']]), Array(3).fill(['bob@ex.com', ['olga@ex.com']]));
+  assert.equal((await call('POST', 'ACCEPTED')).status, 200);
+  assert.deepEqual(message['flags'], []);
+});
+
+test('the REPLY updates the organizer\'s event', async () => {
+  await call('POST', 'ACCEPTED');
+  const reply = Buffer.from(String(queued[0]!['rawMessage']), 'base64');
+  assert.match(reply.toString(), /^Subject: Zugesagt: Jour fixe$/m);
+  events = [{
+    id: 'org', calendarId: 'c2', uid: 'm-1@ex.com', sequence: 0, organizer: 'olga@ex.com', updatedAt: new Date(), icalData: ICS.replace('METHOD:REQUEST\r\n', ''),
+    attendees: [{ email: 'bob@ex.com', partstat: 'NEEDS-ACTION' }],
+  }];
+  assert.equal(await processITipInbound(reply, { recipientUserId: 'u2', envelopeFrom: 'bob@ex.com', senderAuth: { authenticatedSender: 'bob@ex.com' } }), true);
+  assert.equal((events[0]!['attendees'] as Row[])[0]!['partstat'], 'ACCEPTED');
+});
+
+test('no invitation: other mail, Junk, own meeting; unknown mail 404; bad answer 400', async () => {
+  message['folderName'] = 'Junk';
+  assert.equal(await shown(), null);
+  assert.equal((await call('POST', 'ACCEPTED')).json['code'], 'NO_INVITATION');
+  message['folderName'] = 'INBOX';
+  raw = RAW.replace('ORGANIZER:mailto:olga@ex.com', 'ORGANIZER:mailto:bob@ex.com');
+  assert.equal(await shown(), null);
+  raw = 'From: a@ex.com\r\n\r\nhello';
+  assert.equal(await shown(), null);
+  assert.equal((await call('GET', undefined, 'zzz')).status, 404);
+  assert.equal((await call('POST', 'YES')).status, 400);
+  assert.equal(events.length + queued.length, 0);
+});
+
+test('an outdated or foreign invitation is shown with its problem and changes nothing', async () => {
+  await call('POST', 'ACCEPTED');
+  Object.assign(events[0]!, { icalData: String(events[0]!['icalData']).replace('SEQUENCE:0', 'SEQUENCE:1').replaceAll('20270111T10', '20270111T14') });
+  const before = JSON.stringify(events);
+  assert.equal((await shown())!['problem'], 'outdated');
+  assert.equal((await call('POST', 'DECLINED')).json['reason'], 'outdated');
+  Object.assign(events[0]!, { organizer: 'other@ex.com' });
+  assert.equal((await call('POST', 'DECLINED')).json['reason'], 'other-organizer');
+  assert.equal(JSON.stringify(events), before.replace(/"organizer":"[^"]*"/, '"organizer":"other@ex.com"'));
+  assert.equal(queued.length, 1);
+});
+
+test('queue down: the calendar is written, the user hears that nobody was informed and may answer again', async () => {
+  queueDown = true;
+  const r = await call('POST', 'ACCEPTED');
+  assert.equal(r.status, 503);
+  assert.equal(r.json['code'], 'REPLY_NOT_SENT');
+  assert.equal(events.length, 1);
+  queueDown = false;
+  assert.equal((await call('POST', 'ACCEPTED')).status, 200);
+  assert.equal(events.length, 1);
+  assert.equal(queued.length, 1);
+});

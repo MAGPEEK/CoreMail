@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v12.7.0** — Webmail: answer meeting invitations (accept, maybe, decline), right-click menu on free calendar space, invitation texts with working links ([release notes](releases/v12.7.0.md)).
 - **v12.6.4** — Webmail: the save button of the signature settings stands at the end of the page ([release notes](releases/v12.6.4.md)).
 - **v12.6.3** — Webmail and IMAP no longer list the settings folders of a desktop MAPI client ([release notes](releases/v12.6.3.md)).
 - **v12.6.2** — Webmail: browser notifications work without setup; no empty content card while no message is selected ([release notes](releases/v12.6.2.md)).

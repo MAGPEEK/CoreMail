@@ -100,8 +100,15 @@ export function buildITipReplyIcs(req: ITipRequest, responder: { email: string; 
   });
 }
 
-const SUBJECT_PREFIX: Record<ITipPartstat, string> = {
-  ACCEPTED: 'Accepted', TENTATIVE: 'Tentative', DECLINED: 'Declined',
+const REPLY_WORDS: Record<'en' | 'de', { prefix: Record<ITipPartstat, string>; text: (who: string, partstat: ITipPartstat, summary: string) => string }> = {
+  en: {
+    prefix: { ACCEPTED: 'Accepted', TENTATIVE: 'Tentative', DECLINED: 'Declined' },
+    text: (who, p, summary) => `${who} has ${p === 'TENTATIVE' ? 'tentatively accepted' : p.toLowerCase()} the invitation "${summary}".`,
+  },
+  de: {
+    prefix: { ACCEPTED: 'Zugesagt', TENTATIVE: 'Mit Vorbehalt', DECLINED: 'Abgesagt' },
+    text: (who, p, summary) => `${who} hat die Einladung "${summary}" ${p === 'ACCEPTED' ? 'angenommen' : p === 'DECLINED' ? 'abgelehnt' : 'mit Vorbehalt angenommen'}.`,
+  },
 };
 
 /** Header text: control characters removed, non-ASCII as an RFC 2047 encoded word. */
@@ -136,12 +143,13 @@ export function buildITipReplyMime(args: {
   to: string;
   summary: string;
   partstat: ITipPartstat;
+  /** Language of subject and sentence: German, or English for every other value. */
+  language?: string;
   now?: Date;
   /** Boundary / Message-ID seed (deterministic tests). */
   seed?: string;
 }): Buffer {
-  const verb = SUBJECT_PREFIX[args.partstat];
-  const action = args.partstat === 'TENTATIVE' ? 'tentatively accepted' : verb.toLowerCase();
+  const words = REPLY_WORDS[args.language === 'de' ? 'de' : 'en'];
   const who = args.from.name || args.from.email;
   const seed = args.seed ?? randomUUID().replace(/-/g, '');
   const domain = args.from.email.slice(args.from.email.lastIndexOf('@') + 1).replace(/[^A-Za-z0-9.-]/g, '') || 'localhost';
@@ -150,7 +158,7 @@ export function buildITipReplyMime(args: {
   const lines = [
     `From: ${mailboxHeader(args.from)}`,
     `To: ${bareAddr(args.to)}`,
-    `Subject: ${headerText(`${verb}: ${args.summary}`)}`,
+    `Subject: ${headerText(`${words.prefix[args.partstat]}: ${args.summary}`)}`,
     `Date: ${(args.now ?? new Date()).toUTCString().replace('GMT', '+0000')}`,
     `Message-ID: <${seed}@${domain}>`,
     'MIME-Version: 1.0',
@@ -164,7 +172,7 @@ export function buildITipReplyMime(args: {
     'Content-Type: text/plain; charset=UTF-8',
     'Content-Transfer-Encoding: base64',
     '',
-    base64Lines(`${who} has ${action} the invitation "${args.summary}".`),
+    base64Lines(words.text(who, args.partstat, args.summary)),
     `--${alt}`,
     'Content-Type: text/calendar; charset=UTF-8; method=REPLY',
     'Content-Transfer-Encoding: base64',

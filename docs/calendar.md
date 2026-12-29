@@ -116,7 +116,29 @@ see it too. The webmail shows the reminder popup (and sends the reminder mail) f
 tab, once per occurrence — the same engine as task reminders (`useTaskReminders`). Reminders are
 only returned to the calendar owner.
 
+## Invitations (12.7)
+
+An open mail with an iTIP `REQUEST` (own mailbox, not in Junk, calendar module on) shows the invitation with Accept,
+Maybe and Decline. `POST /api/v1/mail/messages/:id/invitation { answer: ACCEPTED | TENTATIVE | DECLINED }`:
+
+1. The answer counts against the send quota and the hourly send rate.
+2. The event is written into the default calendar (or updated where it is) with the own PARTSTAT; a decline removes it.
+3. The iTIP `REPLY` goes to the organizer through `smtp-outbound`, in German or English by the user's language.
+
+The rules live in storage `calendar/invitation-response.ts` and are shared with the ActiveSync MeetingResponse:
+
+- Refused: the user is the organizer, the stored event has another organizer, or the calendar holds a newer version with
+  other times.
+- An invitation to one occurrence changes only that occurrence; without its series in the calendar it is refused.
+- The version already answered keeps reminders, notes and exceptions; only the answer changes.
+- A decline is remembered as the message keyword `$MeetingDeclined`.
+
+Not included: cancellations (`CANCEL`) do not remove the event, and invitations in shared mailboxes cannot be answered
+in the webmail.
+
 ## Calendar views
+
+Free space: a click marks the day or time, a right-click opens the menu with "New event". A touch opens the form directly.
 
 Tag, Arbeitswoche (work days of Settings → Kalender), Woche and Monat; *Heute* jumps to today.
 *Tagesagenda* opens a side panel with the events of the selected day. Several calendars (own and
