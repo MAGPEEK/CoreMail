@@ -1,6 +1,6 @@
 # CoreMail Helm chart
 
-Deploys CoreMail (default: 12.7.1) on Kubernetes the same way as the reference
+Deploys CoreMail (default: 12.8.0) on Kubernetes the same way as the reference
 Docker Compose setup (`infra/docker/docker-compose.yml`): **one app pod**
 running `magpeek/coremail-app` (all services under supervisord), plus
 PostgreSQL, Redis (with authentication), MinIO (`pgsty/minio`, pinned by digest),
@@ -9,8 +9,8 @@ with a PVC) or an external endpoint.
 
 | | |
 |---|---|
-| Chart version | `5.7.1` (independent SemVer of the chart; 5.x = CoreMail 12.x, no values changed; 4.x = CoreMail 11.x: log forwarding removed, set `app.schemaSync.backupClaim` or `skipBackup` for the rollout if it was ever saved; 3.x = CoreMail 10.x, see "Upgrading to chart 3.0"; 2.x = 9.x values) |
-| App version | `12.7.1` → image `magpeek/coremail-app:12.7.1` |
+| Chart version | `5.8.0` (independent SemVer of the chart; 5.x = CoreMail 12.x, no values changed; 4.x = CoreMail 11.x: log forwarding removed, set `app.schemaSync.backupClaim` or `skipBackup` for the rollout if it was ever saved; 3.x = CoreMail 10.x, see "Upgrading to chart 3.0"; 2.x = 9.x values) |
+| App version | `12.8.0` → image `magpeek/coremail-app:12.8.0` |
 | Kubernetes | ≥ 1.25 |
 | Chart dependencies | none (installs without access to third-party chart repositories) |
 

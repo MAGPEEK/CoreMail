@@ -13,6 +13,43 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [12.8.0] — 2026-12-29 — S/MIME, calendar event menu, contacts as vCard
+
+### Added
+
+- S/MIME in the webmail: sign, encrypt and open mail; certificates from a certificate authority of the organisation or imported
+  as `.p12`; exchange of certificates with people outside; export for other mail programs. Admin panel: "Mail certificates
+  (S/MIME)" and a tab per mailbox. Public: `/pki/mail-ca.crt`, `/pki/mail-ca.crl`. Docs: `docs/smime.md`.
+- API: `/api/v1/smime/*`, `/api/v1/admin/smime/*`, `smime` in `POST /api/v1/mail/send` and in the message detail.
+- Webmail calendar: right-click menu of an event. API: `GET /api/v1/calendar/events/:id/ics`, `POST …/:id/response`,
+  `categories` in `PUT /api/v1/calendar/events/:id` (also CalDAV and MAPI, private to the owner).
+- Contacts: import, save and share as vCard, right-click menu, "In Kontakte übernehmen" on `.vcf` attachments.
+
+### Changed
+
+- Finished messages over about 96 KB wait in the object store (`outbound-queue/`) instead of Redis. Leftovers without a job are
+  removed every 6 hours. Before going back to 12.7 let the outbound queue run empty.
+- Webmail: deleting a contact asks first; lists and links are recognisable in mail and event texts.
+- `GET` / `PUT /api/v1/smime/settings`: `sign` replaces `autoSign`; `decryptIncoming` is gone.
+
+### Deprecated
+
+- `POST`, `PUT`, `DELETE /api/v1/smime/certificates` answer 409 `SMIME_MANAGED_BY_SERVER`; the table `user_certificates` gets no
+  new rows.
+
+### Fixed
+
+- Webmail: a draft looked empty after the window crossed the narrow layout.
+- Webmail calendar on phones: new event, view switch and further commands were out of reach.
+- Webmail: the inline calendar part of an invitation was listed as a nameless attachment.
+
+### Security
+
+- The former server-side S/MIME signing and encryption is removed; it never produced a verifiable signature.
+- DKIM oversigns absent header fields of signed or encrypted mail.
+
+---
+
 ## [12.7.1] — 2026-12-29 — Meeting cancellations, answers and formatted event texts
 
 ### Changed

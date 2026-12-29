@@ -110,7 +110,10 @@ const CARD_CLASS: Record<ComposeVariant, string> = {
 /** The compose area of one draft tab (nothing while the tab does not exist). */
 export function ComposePane({ tabKey, variant, onDone, tabStrip }: Props) {
   const tab = useUiStore((s) => s.compose.tabs.find((t) => t.key === tabKey));
-  if (!tab) return null;
+  // The layout changed (turned tablet, resized window): the pane it replaces stores its text on unmount, after this first render
+  const [ready, setReady] = useState(false);
+  useEffect(() => setReady(true), []);
+  if (!tab || !ready) return null;
   return <ComposeForm tab={tab} variant={variant} tabStrip={tabStrip} {...(onDone ? { onDone } : {})} />;
 }
 
