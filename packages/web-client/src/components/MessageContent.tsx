@@ -6,7 +6,7 @@
  */
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Ban, CalendarPlus, Download, Paperclip, ShieldCheck } from 'lucide-react';
+import { Ban, CalendarPlus, Download, Paperclip, ShieldCheck, UserPlus } from 'lucide-react';
 import { api, downloadFile, fetchBlob } from '../api/client.js';
 import type { Message } from '../api/types.js';
 import { importIcsAttachment, importIcsFile, showIcsImport } from '../api/calendarImport.js';
@@ -14,8 +14,10 @@ import { useActiveMailbox } from '../hooks/useActiveMailbox.js';
 import { useInvitation } from '../hooks/useInvitation.js';
 import { useWebmailFeatures } from '../hooks/useWebmailFeatures.js';
 import { isIcsFile } from '../lib/icsImport.js';
+import { isVcardFile } from '../lib/vcardFile.js';
 import { attachmentPath, isCertificateFile } from '../lib/smime.js';
 import { ContactCertDialog, type CertSource } from './smime/ContactCertDialog.js';
+import { VcardImportDialog, type VcardSource } from './contacts/VcardImportDialog.js';
 import { textToQuotedHtml } from '../lib/mailHtml.js';
 import { attachmentAccess, imageDecisionFor } from '../lib/webmailFeatures.js';
 import { toastError } from '../lib/errors.js';
@@ -64,12 +66,13 @@ export function MessageContent({ msg, onShowExternalChange, scrollClassName }: {
   /** classes of the body's container (the reading pane scrolls it, a card does not) */
   scrollClassName: string;
 }) {
-  const policy = useWebmailFeatures().content; // 9.4: blocked attachment types
+  const { content: policy, features } = useWebmailFeatures(); // 9.4: blocked attachment types
   const t = useT();
   // an invitation is answered (InvitationBar): importing it would leave the organizer without an answer
   const invitation = useInvitation(msg);
   const { base } = useActiveMailbox();
   const [certSource, setCertSource] = useState<CertSource | null>(null);
+  const [vcardSource, setVcardSource] = useState<VcardSource | null>(null);
   // 12.8: parts of a decrypted message exist only behind the message's parts route
   const pathOf = (id: string) => attachmentPath(base, msg.id, id);
   const importIcs = async (id: string, name: string) => (id.startsWith('smime:')
@@ -109,6 +112,15 @@ export function MessageContent({ msg, onShowExternalChange, scrollClassName }: {
               In Kalender übernehmen
             </button>
           ))}
+          {features.contacts && msg.attachments.filter((att) => isVcardFile({ name: att.filename, type: att.mimeType })
+            && attachmentAccess(att.filename || '', policy) !== 'blocked').map((att) => (
+            <button key={`vcf-${att.id}`} type="button" title={att.filename}
+              onClick={() => setVcardSource(att.id.startsWith('smime:') ? { kind: 'part', path: pathOf(att.id) } : { kind: 'attachment', attachmentId: att.id })}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-2 border border-line rounded text-xs text-accent-fg hover:bg-surface-3 transition-colors">
+              <UserPlus size={12} aria-hidden="true" />
+              {t('vcf_import')}
+            </button>
+          ))}
           {msg.attachments.filter((att) => isCertificateFile(att.filename || '') && attachmentAccess(att.filename || '', policy) !== 'blocked').map((att) => (
             <button key={`cert-${att.id}`} type="button" title={att.filename}
               onClick={() => setCertSource(att.id.startsWith('smime:')
@@ -121,6 +133,7 @@ export function MessageContent({ msg, onShowExternalChange, scrollClassName }: {
           ))}
         </div>
       )}
+      {vcardSource && <VcardImportDialog source={vcardSource} onClose={() => setVcardSource(null)} />}
       {certSource && <ContactCertDialog source={certSource} onClose={() => setCertSource(null)} />}
 
       {/* Body — with privacy images banner */}

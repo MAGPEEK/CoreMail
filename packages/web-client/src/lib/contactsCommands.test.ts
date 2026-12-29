@@ -3,15 +3,15 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { CONTACT_COMMANDS, NEW_MENU, commandById, commandsIn, selectionFacts } from './contactsCommands.ts';
+import { CONTACT_COMMANDS, NEW_MENU, commandById, commandsIn, contactMenu, selectionFacts } from './contactsCommands.ts';
 
 const contact = selectionFacts({ kind: 'contact', hasRecipients: true, phone: '+49 30 123', categoriesAvailable: true });
 
 test('each card shows its commands: "Neu" in the folder card, sort in the list header, the action row in the details', () => {
   assert.deepEqual(commandsIn('sidebar').map((c) => c.action), ['newContact']);
-  assert.deepEqual(NEW_MENU.map((m) => m.action), ['newContact', 'newGroup']);
+  assert.deepEqual(NEW_MENU.map((m) => m.action), ['newContact', 'newGroup', 'importFile']);
   assert.deepEqual(commandsIn('list').map((c) => c.action), ['sortGiven', 'sortFamily']);
-  assert.deepEqual(commandsIn('detail').map((c) => c.label), ['Bearbeiten', 'E-Mail', 'Anrufen', 'Kategorisieren', 'Löschen']);
+  assert.deepEqual(commandsIn('detail').map((c) => c.label), ['Bearbeiten', 'E-Mail', 'Anrufen', 'Kategorisieren', 'Löschen', 'Als vCard freigeben', 'Als vCard speichern']);
   const ids = CONTACT_COMMANDS.map((c) => c.id);
   assert.equal(new Set(ids).size, ids.length);
 });
@@ -49,6 +49,15 @@ test('global address book entries are read-only but can be mailed', () => {
   const dir = selectionFacts({ kind: 'directory', hasRecipients: true, categoriesAvailable: true });
   assert.equal(commandById('mail').enabled(dir).enabled, true);
   for (const id of ['edit', 'delete', 'categorize', 'call']) assert.equal(commandById(id).enabled(dir).enabled, false, id);
+});
+
+test('right-click menu: groups with only what applies to the entry', () => {
+  const ids = (s: Parameters<typeof contactMenu>[0]) => contactMenu(s).map((g) => g.map((c) => c.id));
+  assert.deepEqual(ids(contact), [['open', 'edit'], ['share', 'save-vcard', 'mail'], ['categorize'], ['delete']]);
+  assert.deepEqual(ids({ ...contact, hasRecipients: false, categoriesAvailable: false }), [['open', 'edit'], ['share', 'save-vcard'], ['delete']]);
+  assert.deepEqual(ids(selectionFacts({ kind: 'directory', hasRecipients: true, categoriesAvailable: true })), [['open'], ['share', 'save-vcard', 'mail']]);
+  assert.deepEqual(ids(selectionFacts({ kind: 'group', categoriesAvailable: true })), [['open', 'edit'], ['delete']], 'an empty list');
+  assert.deepEqual(ids({ ...contact, editing: true }), ids(contact));
 });
 
 test('an open editor pauses the item commands', () => {

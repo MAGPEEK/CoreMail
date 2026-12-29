@@ -1,10 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, FolderOpen, Search, Users } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { contactPath, itemIdFromPath } from '../lib/mailLinks.js';
-import { api } from '../api/client.js';
+import { api, downloadFile, fetchBlob } from '../api/client.js';
+import { toastError } from '../lib/errors.js';
+import { confirmDialog } from '../lib/confirm.js';
+import { isVcardFile, vcardFileName } from '../lib/vcardFile.js';
+import { oversizedAttachment } from '../lib/webmailFeatures.js';
 import type { Contact } from '../api/types.js';
 import { PageShell } from '../components/PageShell.js';
 import { useUiStore } from '../store/ui.js';
@@ -27,9 +31,10 @@ import type { ContextMenuItem } from '../components/ContextMenu.js';
 import { useCategoryDefs } from '../components/CategoryPicker.js';
 import { ContactEditor } from '../components/contacts/ContactEditor.js';
 import { ContactAvatar, ContactDetails } from '../components/contacts/ContactDetails.js';
+import { VcardImportDialog } from '../components/contacts/VcardImportDialog.js';
 import { ContactGroupDetails, ContactGroupEditor } from '../components/contacts/ContactGroupPanel.js';
 import { PaneCard } from '../components/PaneCard.js';
-import { ContactDetailActions, ContactsNewButton, ContactsSortButton } from '../components/contacts/ContactsCommands.js';
+import { ContactDetailActions, ContactsNewButton, ContactsSortButton, contactMenuItems } from '../components/contacts/ContactsCommands.js';
 import { ContactsSidebar } from '../components/contacts/ContactsSidebar.js';
 import { EntryList, type EntryRow } from '../components/contacts/EntryList.js';
 import { DirectoryDetails } from '../components/contacts/DirectoryDetails.js';
@@ -37,13 +42,17 @@ import { QueryState } from '../components/QueryState.js';
 import { fmt, useT } from '../i18n/useT.js';
 import { queryView } from '../lib/queryView.js';
 
-type Selection = { kind: 'contact' | 'group' | 'directory'; id: string } | null;
+type Entry = { kind: 'contact' | 'group' | 'directory'; id: string };
+type Selection = Entry | null;
 type Mode = 'view' | 'edit' | 'new';
 /** Phones show one pane at a time; from md on all three are side by side. */
 type Pane = 'nav' | 'list' | 'detail';
 
 const GAL_LIMIT = 200;
 const CONTACT_PAGE = 500;
+
+const VCF_PATH: Record<Entry['kind'], string> = { contact: '/contacts', group: '/contacts/groups', directory: '/contacts/gal' };
+const vcfPath = (e: Entry): string => `${VCF_PATH[e.kind]}/${encodeURIComponent(e.id)}/vcf`;
 
 /** Every own contact (the server pages the list). */
 const loadAllContacts = (): Promise<Contact[]> =>
@@ -64,7 +73,7 @@ export function ContactsPage() {
   const authEmail = useAuthStore((s) => s.email);
   const { data: profile } = useOwnProfile();
   const ownAddress = authEmail || profile?.email || '';
-  const categoriesAvailable = useWebmailFeatures().features.categories;
+  const { features: { categories: categoriesAvailable }, content: { maxUploadBytes } } = useWebmailFeatures();
   const categoryDefs = useCategoryDefs();
   const [view, setView] = useState<SidebarView>(ALL_CONTACTS_VIEW);
   const [search, setSearch] = useState('');
@@ -73,11 +82,14 @@ export function ContactsPage() {
   const [newKind, setNewKind] = useState<'contact' | 'group'>('contact');
   const [sort, setSort] = useState<ContactSortKey>('given');
   const [pane, setPane] = useState<Pane>('list');
+  const [importFiles, setImportFiles] = useState<File[] | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
 
   // 9.4: /contacts/<id> shows the contact (shareable, back/forward)
   const linkedId = itemIdFromPath(location.pathname, '/contacts/');
   useEffect(() => {
-    if (linkedId) { setSelection({ kind: 'contact', id: linkedId }); setView(ALL_CONTACTS_VIEW); setMode('view'); setPane('detail'); }
+    // an entry chosen in the list is selected already: "Bearbeiten" of its menu keeps the editor open
+    if (linkedId && selection?.id !== linkedId) { setSelection({ kind: 'contact', id: linkedId }); setView(ALL_CONTACTS_VIEW); setMode('view'); setPane('detail'); }
   }, [linkedId]);
 
   const searching = search.trim().length >= 2;
@@ -126,7 +138,7 @@ export function ContactsPage() {
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['contacts'] });
   const fail = (err: Error) => toast.error(err.message);
-  const leaveDetail = () => { setSelection(null); setPane('list'); };
+  const leaveDetail = (id: string) => { if (selection?.id === id) { setSelection(null); setPane('list'); } };
 
   const saveContact = useMutation({
     mutationFn: (payload: Record<string, unknown>) => (mode === 'new'
@@ -161,7 +173,7 @@ export function ContactsPage() {
   });
   const deleteContact = useMutation({
     mutationFn: (id: string) => api.delete(`/contacts/${id}`),
-    onSuccess: () => { toast.success('Kontakt gelöscht'); void refresh(); leaveDetail(); },
+    onSuccess: (_r, id) => { toast.success('Kontakt gelöscht'); void refresh(); leaveDetail(id); },
     onError: fail,
   });
   const saveGroup = useMutation({
@@ -181,7 +193,7 @@ export function ContactsPage() {
   });
   const deleteGroup = useMutation({
     mutationFn: (id: string) => api.delete(`/contacts/groups/${id}`),
-    onSuccess: () => { toast.success('Kontaktliste gelöscht'); void refresh(); leaveDetail(); },
+    onSuccess: (_r, id) => { toast.success('Kontaktliste gelöscht'); void refresh(); leaveDetail(id); },
     onError: fail,
   });
   const sendToGroup = useMutation({
@@ -200,6 +212,24 @@ export function ContactsPage() {
   const mailTo = (name: string, address: string) => {
     openCompose({ mode: 'new', toAddrs: [formatRecipient(name, address)] });
     navigate('/mail');
+  };
+
+  const shareVcard = (entry: Entry, name: string) => {
+    fetchBlob(vcfPath(entry)).then((blob) => {
+      const file = new File([blob], vcardFileName(name), { type: 'text/vcard' });
+      if (maxUploadBytes !== null && oversizedAttachment([file], maxUploadBytes)) {
+        toast.error(fmt(t('compose_attachment_too_large'), { name: file.name, max: Math.max(1, Math.round(maxUploadBytes / 1024 / 1024)) }));
+        return;
+      }
+      openCompose({ mode: 'new', subject: name, attachments: [file] });
+      navigate('/mail');
+    }).catch(toastError);
+  };
+  const saveVcard = (entry: Entry, name: string) => { downloadFile(vcfPath(entry), vcardFileName(name)).catch(toastError); };
+
+  const pickImport = (files: File[]) => {
+    const cards = files.filter(isVcardFile);
+    if (cards.length > 0) setImportFiles(cards); else toast.error(t('vcf_only'));
   };
 
   // ── Lists of the middle pane ────────────────────────────────────────────────
@@ -269,14 +299,23 @@ export function ContactsPage() {
     categoriesAvailable,
   });
 
+  const selectedName = loadedContact?.displayName ?? loadedGroup?.name ?? directoryEntry?.displayName ?? '';
+  // deleting is final: there is no trash for contacts
+  const remove = async (entry: Entry) => {
+    const name = rows.find((r) => r.id === entry.id)?.name ?? selectedName;
+    if (!(await confirmDialog({ title: fmt(t('pim_contact_delete_title'), { name }), message: t('pim_contact_delete_body'), confirmLabel: t('confirm_delete') }))) return;
+    if (entry.kind === 'contact') deleteContact.mutate(entry.id);
+    else if (entry.kind === 'group') deleteGroup.mutate(entry.id);
+  };
   const handlers: Record<ContactsAction, () => void> = {
     newContact: () => startNew('contact'),
     newGroup: () => startNew('group'),
+    importFile: () => fileInput.current?.click(),
+    open: () => undefined, // right-click menu only (rowMenu)
+    share: () => { if (selection && selectedName) shareVcard(selection, selectedName); },
+    saveVcard: () => { if (selection && selectedName) saveVcard(selection, selectedName); },
     edit: () => setMode('edit'),
-    delete: () => {
-      if (selection?.kind === 'contact') deleteContact.mutate(selection.id);
-      else if (selection?.kind === 'group') deleteGroup.mutate(selection.id);
-    },
+    delete: () => { if (selection) void remove(selection); },
     mail: () => {
       if (selection?.kind === 'group') sendToGroup.mutate(selection.id);
       else if (selection?.kind === 'directory' && directoryEntry) mailTo(directoryEntry.displayName, directoryEntry.email);
@@ -288,19 +327,44 @@ export function ContactsPage() {
     sortFamily: () => setSort('family'),
   };
 
-  const categoryMenu = (): ContextMenuItem[] => {
+  const categoryMenu = (id = contactId, listed: string[] = contactForm?.categories ?? []): ContextMenuItem[] => {
     const newest = (): string[] | undefined => {
-      const latest = contactId ? qc.getQueryData<ContactDetail>(detailKey(contactId)) : undefined;
+      const latest = id ? qc.getQueryData<ContactDetail>(detailKey(id)) : undefined;
       return latest ? formFromContact(latest).categories : undefined;
     };
-    const current = newest() ?? contactForm?.categories ?? [];
+    const current = newest() ?? listed;
     const options = categoryOptions(categoryDefs, current);
     if (options.length === 0) return [{ label: 'Noch keine Kategorien', disabled: true }];
     return options.map((o) => ({
       label: o.name,
       checked: current.some((n) => n.toLowerCase() === o.name.toLowerCase()),
-      onClick: () => { if (contactId) assignCategories.mutate({ id: contactId, categories: categoriesAfterToggle(newest(), current, o.name) }); },
+      onClick: () => {
+        if (!id) return;
+        // the save sends the whole contact: a row that is not open is loaded first
+        qc.fetchQuery({ queryKey: detailKey(id), queryFn: () => api.get<ContactDetail>(`/contacts/${id}`), staleTime: 10_000 })
+          .then(() => assignCategories.mutate({ id, categories: categoriesAfterToggle(newest(), current, o.name) })).catch(toastError);
+      },
     }));
+  };
+
+  /** Right-click menu of a list row: acts on that row, whatever is selected. */
+  const rowMenu = (id: string): ContextMenuItem[] => {
+    const entry: Entry = { kind: rowKind, id };
+    const own = rowKind === 'contact' ? shownContacts.find((c) => c.id === id) : undefined;
+    const listed = rowKind === 'directory' ? directoryEntries.find((e) => e.id === id) : own;
+    const list = rowKind === 'group' ? shownGroups.find((g) => g.id === id) : undefined;
+    const name = listed?.displayName ?? list?.name ?? '';
+    const facts = selectionFacts({
+      kind: rowKind, editing: mode !== 'view', categoriesAvailable, hasRecipients: list ? list.memberCount > 0 : !!listed?.email,
+    });
+    return contactMenuItems(facts, (action) => {
+      if (action === 'open') select(id);
+      else if (action === 'edit') { select(id); setMode('edit'); }
+      else if (action === 'share') shareVcard(entry, name);
+      else if (action === 'saveVcard') saveVcard(entry, name);
+      else if (action === 'delete') void remove(entry);
+      else if (action === 'mail') { if (list) sendToGroup.mutate(id); else if (listed) mailTo(name, listed.email); }
+    }, () => categoryMenu(id, own?.categories ?? []));
   };
 
   const renderPanel = () => {
@@ -352,12 +416,22 @@ export function ContactsPage() {
           </div>
           {view.kind === 'contacts' && <ContactsSortButton sort={sort} handlers={handlers} />}
         </div>
+        <div
+          className="flex flex-col flex-1 min-h-0"
+          onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
+          onDrop={(e) => {
+            if (!e.dataTransfer.types.includes('Files')) return;
+            e.preventDefault(); // never let the browser open the dropped file
+            pickImport([...e.dataTransfer.files]);
+          }}
+        >
         {listState === 'data'
-          ? <EntryList label={viewTitle(view)} rows={rows} selectedId={selection?.kind === rowKind ? selection.id : null} onSelect={select} empty={emptyText} />
+          ? <EntryList label={viewTitle(view)} rows={rows} selectedId={selection?.kind === rowKind ? selection.id : null} onSelect={select} menu={rowMenu} empty={emptyText} />
           : <QueryState view={listState} onRetry={() => { void listQuery.refetch(); }} emptyText={emptyText}
               emptyAction={view.kind === 'directory' || searching ? undefined
                 : view.kind === 'groups' ? { label: t('pim_group_new'), onClick: () => startNew('group') }
                 : { label: t('pim_contact_new'), onClick: () => startNew('contact') }} />}
+        </div>
         {directoryCapped && <p role="status" className="shrink-0 px-4 py-2 border-t border-line text-xs text-fg-subtle">{fmt(t('pim_directory_capped'), { n: GAL_LIMIT })}</p>}
       </PaneCard>
 
@@ -367,9 +441,12 @@ export function ContactsPage() {
             <ArrowLeft size={14} aria-hidden="true" /> Zurück zur Liste
           </button>
         </div>
-        {mode === 'view' && selection && <ContactDetailActions selection={commandSelection} handlers={handlers} categoryMenu={categoryMenu} />}
+        {mode === 'view' && selection && <ContactDetailActions selection={commandSelection} handlers={handlers} categoryMenu={() => categoryMenu()} />}
         <div className="flex-1 overflow-y-auto">{renderPanel()}</div>
       </PaneCard>
+      <input ref={fileInput} type="file" accept=".vcf,text/vcard,text/x-vcard" multiple hidden
+        onChange={(e) => { const files = [...(e.target.files ?? [])]; e.target.value = ''; if (files.length > 0) pickImport(files); }} />
+      {importFiles && <VcardImportDialog source={{ kind: 'files', files: importFiles }} onClose={() => setImportFiles(null)} />}
     </PageShell>
   );
 }

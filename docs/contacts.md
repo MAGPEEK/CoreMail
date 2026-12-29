@@ -163,6 +163,9 @@ a contact deleted on a phone leaves its groups like a REST or CardDAV delete.
 | GET/POST | `/groups` | list (`memberCount`) / create `{name, members}` |
 | GET/PUT/DELETE | `/groups/:id` | view (members resolved: `contact`, `group`, `address`, `missing`) / change name and/or members / delete |
 | GET | `/groups/:id/expand` | `{name, recipients: [{name, address}], skipped: [{reason: noEmail\|missing, name}]}` — nested groups expanded (depth 5, cycles ignored), addresses de-duplicated |
+| POST | `/import/preview` | what a `.vcf` holds: `{cards: [{name, company, emails, phones, duplicate}], unreadable, groups}`; writes nothing |
+| POST | `/import?duplicates=update\|create` | import it: `{created, updated, unchanged, unreadable, failed, groups}` |
+| GET | `/:id/vcf`, `/groups/:id/vcf`, `/gal/:id/vcf` | a contact, the members of a list (one file), an address-list entry as `.vcf` |
 
 Members in a request: `{contactId}`, `{groupId}`, `{email, name?}` or `{uid}`
 (keeps a reference that does not resolve). Only the user's own contacts and
@@ -192,6 +195,42 @@ unchanged), `GET /?category=<name>` filters.
 Every write announces the realtime event `contacts` / `notes`
 (`announceOnWrite`); CardDAV and ActiveSync writes announce `contacts` too.
 
+## Import and export (.vcf)
+
+**Import**: "In Kontakte übernehmen" on a mail attachment (own, shared and
+delegated mailboxes, decrypted messages), "Neu" → "Aus Datei importieren…", or
+files dropped on the list. The body is the file (multipart `file`, or raw) or
+JSON `{attachmentId}` — an attachment the user may read; a type the attachment
+policy blocks is 403 `ATTACHMENT_BLOCKED`.
+
+- vCard 2.1, 3.0 and 4.0, any number of cards per file. 2.1 is stored as 3.0:
+  quoted-printable and `CHARSET` are resolved, bare types become `TYPE=`.
+  Without a charset a value is UTF-8, else Windows-1252; UTF-16 files are
+  recognised. Properties CoreMail does not model are kept.
+- A decoded line break stays an escaped `\n` inside its value, so a value can
+  never add a property; control characters are dropped.
+- Limits: 10 MB, 2000 cards and 200 000 lines per file (413); 1000 lines and
+  1 million characters per card; a photo over 512 KB is left out, the contact is kept.
+- A card that cannot be read or stored is counted, the others are imported.
+  Group cards are skipped and counted (`groups`).
+- A contact counts as known by UID, else by an e-mail address, else by name
+  **and** a number (last 8 digits). The user chooses once for the file:
+  `update` adds missing values and never changes or removes one (properties
+  CoreMail does not model are not merged), `create` stores a second contact —
+  with a new UID if the UID is taken.
+
+**Export**: right click on a list row (context menu key, Shift+F10) or "…" in the
+action row: "Als vCard freigeben" opens the compose with the file attached and
+the name as subject, "Als vCard speichern" downloads it. The file is a new
+vCard 3.0 (UTF-8) of the fields the contact shows, with its UID and a photo of up
+to 100 KB (1 MB of photos per file). Notes, categories, "file as" and every other
+stored property (customer or government id, …) are **not** in it. A list gives one
+card per member, nested lists included.
+
+Code: api-gateway `routes/contact-transfer.ts`, `lib/vcard-import.ts`,
+`lib/vcard-export.ts`; web-client `lib/vcardFile.ts`,
+`components/contacts/VcardImportDialog.tsx`.
+
 ## Webmail
 
 People module (`/contacts`): tabs "Kontakte" / "Kontaktlisten". The contact
@@ -209,8 +248,8 @@ Logic: `web-client/src/lib/contactForm.ts`, `lib/contactGroups.ts`,
 
 - storage: `src/contacts/contact-vcard.test.ts`, `src/contacts/contact-groups.test.ts`, `src/contacts/contact-backfill.test.ts`
 - backup-service: `src/restore/restore-roundtrip.test.ts` (contacts + groups export → restore)
-- api-gateway: `src/routes/contacts.test.ts`, `src/routes/contacts-structured.test.ts`, `src/routes/notes.test.ts`
+- api-gateway: `src/routes/contacts.test.ts`, `src/routes/contacts-structured.test.ts`, `src/routes/contact-transfer.test.ts`, `src/lib/vcard-import.test.ts`, `src/routes/notes.test.ts`
 - caldav-server: `src/carddav/carddav.test.ts`
 - activesync: `src/pim/contacts-codec.test.ts`, `src/pim/contacts-sync.test.ts`
-- web-client: `src/lib/contactForm.test.ts`
+- web-client: `src/lib/contactForm.test.ts`, `src/lib/contactsCommands.test.ts`, `src/lib/vcardFile.test.ts`
 - e2e: step `contacts` (`scripts/e2e/steps/contacts.mjs`); ActiveSync contacts in step `eas-pim`

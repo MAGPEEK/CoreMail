@@ -70,6 +70,8 @@ export interface ComposeContext {
   fromName?: string;
   toAddrs?: string[];
   ccAddrs?: string[];
+  /** Files a new mail starts with ("Als vCard freigeben"). */
+  attachments?: File[];
   /** Date of the original (reply / forward header). */
   date?: string;
   bodyHtml?: string;

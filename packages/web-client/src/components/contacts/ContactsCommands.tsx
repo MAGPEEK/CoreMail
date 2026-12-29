@@ -5,21 +5,40 @@
  *  - `ContactsSortButton` — the sort order (Vorname / Nachname) in the list header;
  *  - `ContactDetailActions` — the action row of the details card: Bearbeiten,
  *    E-Mail, Anrufen, Kategorisieren, Löschen (shared command bar: roving
- *    focus, disabled commands explain why, overflow "…").
+ *    focus, disabled commands explain why, overflow "…");
+ *  - `contactMenuItems` — the right-click menu of a list row.
  */
-import { ArrowDownAZ, Mail, Pencil, Phone, Tag, Trash2, UserPlus, type LucideIcon } from 'lucide-react';
+import { ArrowDownAZ, Download, Mail, Pencil, Phone, Share2, SquareUser, Tag, Trash2, UserPlus, type LucideIcon } from 'lucide-react';
 import { CommandBar, type CommandItem } from '../CommandBar.js';
 import type { ContextMenuItem } from '../ContextMenu.js';
 import { SplitButton } from '../SplitButton.js';
 import {
-  NEW_MENU, commandsIn, type ContactsAction, type ContactsCommand, type ContactsIcon, type ContactsSelection,
+  NEW_MENU, commandsIn, contactMenu, type ContactsAction, type ContactsCommand, type ContactsIcon, type ContactsSelection,
 } from '../../lib/contactsCommands.js';
 import type { ContactSortKey } from '../../lib/contactsList.js';
-import { useT } from '../../i18n/useT.js';
+import { translate, useT } from '../../i18n/useT.js';
 
-const ICONS: Record<ContactsIcon, LucideIcon> = { UserPlus, Pencil, Trash2, Mail, Phone, Tag, ArrowDownAZ };
+const ICONS: Record<ContactsIcon, LucideIcon> = { SquareUser, Share2, Download, UserPlus, Pencil, Trash2, Mail, Phone, Tag, ArrowDownAZ };
 
 type Handlers = Record<ContactsAction, () => void>;
+
+const labelOf = (c: Pick<ContactsCommand, 'label' | 'labelKey'>): string => (c.labelKey ? translate(c.labelKey) : c.label);
+
+/** Entries of the right-click menu of a list row; `categories` = the entries of "Kategorisieren". */
+export function contactMenuItems(selection: ContactsSelection, run: (action: ContactsAction) => void, categories: () => ContextMenuItem[]): ContextMenuItem[] {
+  return contactMenu(selection).flatMap((group, i): ContextMenuItem[] => group.map((cmd, k) => {
+    const Icon = ICONS[cmd.icon];
+    const state = cmd.enabled(selection);
+    return {
+      label: labelOf(cmd),
+      icon: <Icon size={14} />,
+      ...(i > 0 && k === 0 ? { separator: 'before' as const } : {}),
+      ...(state.enabled ? {} : { disabled: true, title: state.reason }),
+      ...(cmd.action === 'delete' ? { danger: true } : {}),
+      ...(cmd.action === 'categorize' ? { children: categories() } : { onClick: () => run(cmd.action) }),
+    };
+  }));
+}
 
 export function ContactsNewButton({ handlers }: { handlers: Handlers }) {
   const t = useT();
@@ -29,7 +48,7 @@ export function ContactsNewButton({ handlers }: { handlers: Handlers }) {
       icon={<UserPlus size={16} />}
       tooltip={t('contacts_new_tip')}
       onClick={handlers.newContact}
-      menu={() => NEW_MENU.map((m): ContextMenuItem => ({ label: m.label, onClick: handlers[m.action] }))}
+      menu={() => NEW_MENU.map((m): ContextMenuItem => ({ label: labelOf(m), onClick: handlers[m.action] }))}
     />
   );
 }
@@ -55,11 +74,13 @@ export function ContactDetailActions({ selection, handlers, categoryMenu }: {
   const toItem = (cmd: ContactsCommand): CommandItem => {
     const state = cmd.enabled(selection);
     const Icon = ICONS[cmd.icon];
+    const label = labelOf(cmd);
     const item: CommandItem = {
       id: cmd.id,
-      label: cmd.label,
+      label,
       icon: <Icon size={16} aria-hidden="true" />,
-      tooltip: state.enabled ? cmd.label : `${cmd.label} – ${state.reason}`,
+      tooltip: state.enabled ? label : `${label} – ${state.reason}`,
+      ...(cmd.overflow ? { placement: 'overflow' as const } : {}),
       ...(state.enabled ? {} : { disabled: true }),
       ...(cmd.action === 'delete' ? { tone: 'danger' as const } : {}),
     };

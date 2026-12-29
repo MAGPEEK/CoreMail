@@ -162,7 +162,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
   const [showCc, setShowCc] = useState(restore?.showCc ?? false);
   const [showBcc, setShowBcc] = useState(restore?.showBcc ?? false);
   const [subject, setSubject] = useState(restore?.subject ?? subjectFor(mode, ctx.subject));
-  const [attachments, setAttachments] = useState<ComposeAttachment[]>(restore?.attachments ?? []);
+  const [attachments, setAttachments] = useState<ComposeAttachment[]>(restore?.attachments ?? ctx.attachments ?? []);
   const uploadLimit = useWebmailFeatures().content.maxUploadBytes;
   const [plainText, setPlainText] = useState(restore?.plainText ?? composePrefs.format === 'plain');
   const [requestReceipt, setRequestReceipt] = useState(restore?.requestReceipt ?? receiptOption.checked);

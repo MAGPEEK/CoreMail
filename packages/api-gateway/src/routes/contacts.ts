@@ -6,18 +6,19 @@ import {
 } from '@coremail/storage';
 import { protocolSubject, requireAuth } from '../middleware/auth.js';
 import { createLogger } from '@coremail/core';
-import { announceOnWrite } from '../lib/realtime.js';
+import { actionOf, announceOnWrite } from '../lib/realtime.js';
 import { loadPreferences, savePreferencesPatch } from '../lib/preferences-store.js';
 import { EMAIL_ISH, MAX_HIDDEN_RECIPIENTS } from '../lib/user-preferences.js';
 import {
   ContactCreateSchema, contactPatchFromInput, contactUpdateSchema, firstIssue, withoutUnchangedFields,
 } from '../lib/contact-input.js';
 import { contactGroupsRouter } from './contact-groups.js';
+import { contactTransferRouter } from './contact-transfer.js';
 
 export const contactsRouter: RouterType = Router();
 contactsRouter.use(requireAuth);
 // 9.4: contact writes reach the user's other tabs and devices (9.5: groups too)
-contactsRouter.use(announceOnWrite({ type: 'contacts' }));
+contactsRouter.use(announceOnWrite(({ method, path }) => (path === '/import/preview' ? null : { type: 'contacts', action: actionOf(method) })));
 
 /** Columns returned for the user's own contacts (address book view + autocomplete). */
 const CONTACT_LIST_SELECT = {
@@ -243,6 +244,9 @@ contactsRouter.get('/gal', async (req: Request, res: Response) => {
   // Sorted and paginated by the database (displayName, email).
   res.json({ entries, total, limit, offset });
 });
+
+// .vcf import and export, incl. /groups/:id/vcf
+contactsRouter.use(contactTransferRouter);
 
 // 9.5: contact groups ("Kontaktlisten") — registered BEFORE `/:id`
 contactsRouter.use('/groups', contactGroupsRouter);

@@ -4,21 +4,23 @@
  *  - the folder card: the "Neu" split button (Kontakt / Kontaktliste);
  *  - the list card header: search and the sort order (Vorname / Nachname);
  *  - the details card: the action row Bearbeiten, E-Mail, Anrufen,
- *    Kategorisieren, Löschen.
+ *    Kategorisieren, Löschen ("…": als vCard freigeben / speichern);
+ *  - a row of the list: the right-click menu (contactMenu).
  * Keyboard help and "Über CoreMail" are in the avatar menu of the rail.
  * Components map `icon` names to lucide icons and `action` keys to handlers
  * (components/contacts/ContactsCommands.tsx). No React, no I/O — unit-tested
  * with `node --test`.
  */
+import type { TranslationKey } from '../i18n/translations.ts';
 
 export type ContactsAction =
-  | 'newContact' | 'newGroup' | 'edit' | 'delete' | 'mail' | 'call' | 'categorize'
+  | 'newContact' | 'newGroup' | 'importFile' | 'open' | 'share' | 'saveVcard' | 'edit' | 'delete' | 'mail' | 'call' | 'categorize'
   | 'sortGiven' | 'sortFamily';
 /** Names of the lucide icons the adapter resolves. */
-export type ContactsIcon = 'UserPlus' | 'Pencil' | 'Trash2' | 'Mail' | 'Phone' | 'Tag' | 'ArrowDownAZ';
+export type ContactsIcon = 'SquareUser' | 'Share2' | 'Download' | 'UserPlus' | 'Pencil' | 'Trash2' | 'Mail' | 'Phone' | 'Tag' | 'ArrowDownAZ';
 export type ContactsSelectionKind = 'none' | 'contact' | 'group' | 'directory';
 /** Card the command is shown in. */
-export type ContactsPlace = 'sidebar' | 'list' | 'detail';
+export type ContactsPlace = 'sidebar' | 'list' | 'detail' | 'menu';
 
 /** What the commands know about the current selection. */
 export interface ContactsSelection {
@@ -38,8 +40,12 @@ export type Enablement = { enabled: true } | { enabled: false; reason: string };
 export interface ContactsCommand {
   id: string;
   label: string;
+  /** Translated label; without it `label` is shown. */
+  labelKey?: TranslationKey;
   icon: ContactsIcon;
   place: ContactsPlace;
+  /** Always in the "…" of the action row. */
+  overflow?: true;
   action: ContactsAction;
   enabled: (sel: ContactsSelection) => Enablement;
 }
@@ -59,14 +65,22 @@ function needsOwn(sel: ContactsSelection, allowGroup: boolean): Enablement {
   return ON;
 }
 
+/** An entry to send or save as a vCard: a contact, a directory entry, a list with members. */
+function canExport(sel: ContactsSelection): Enablement {
+  if (sel.editing) return off(CLOSE_EDITOR);
+  if (sel.kind === 'none') return off(PICK_ENTRY);
+  return sel.kind === 'group' && !sel.hasRecipients ? off('Die Kontaktliste ist leer') : ON;
+}
+
 /** Every command, in display order per card. */
 export const CONTACT_COMMANDS: readonly ContactsCommand[] = [
   { id: 'new', label: 'Neu', icon: 'UserPlus', place: 'sidebar', action: 'newContact', enabled: () => ON },
   { id: 'sort-given', label: 'Nach Vorname', icon: 'ArrowDownAZ', place: 'list', action: 'sortGiven', enabled: () => ON },
   { id: 'sort-family', label: 'Nach Nachname', icon: 'ArrowDownAZ', place: 'list', action: 'sortFamily', enabled: () => ON },
+  { id: 'open', label: 'Öffnen', labelKey: 'vcf_open', icon: 'SquareUser', place: 'menu', action: 'open', enabled: () => ON },
   { id: 'edit', label: 'Bearbeiten', icon: 'Pencil', place: 'detail', action: 'edit', enabled: (s) => needsOwn(s, true) },
   {
-    id: 'mail', label: 'E-Mail', icon: 'Mail', place: 'detail', action: 'mail',
+    id: 'mail', label: 'E-Mail', labelKey: 'vcf_mail', icon: 'Mail', place: 'detail', action: 'mail',
     enabled: (s) => {
       if (s.editing) return off(CLOSE_EDITOR);
       if (s.kind === 'none') return off(PICK_ENTRY);
@@ -86,13 +100,28 @@ export const CONTACT_COMMANDS: readonly ContactsCommand[] = [
     enabled: (s) => (s.categoriesAvailable ? needsOwn(s, false) : off('Kategorien sind nicht verfügbar')),
   },
   { id: 'delete', label: 'Löschen', icon: 'Trash2', place: 'detail', action: 'delete', enabled: (s) => needsOwn(s, true) },
+  { id: 'share', label: 'Als vCard freigeben', labelKey: 'vcf_share', icon: 'Share2', place: 'detail', overflow: true, action: 'share', enabled: canExport },
+  { id: 'save-vcard', label: 'Als vCard speichern', labelKey: 'vcf_save', icon: 'Download', place: 'detail', overflow: true, action: 'saveVcard', enabled: canExport },
 ];
 
 /** Entries of the "Neu" split button menu. */
-export const NEW_MENU: ReadonlyArray<{ label: string; action: 'newContact' | 'newGroup' }> = [
+export const NEW_MENU: ReadonlyArray<{ label: string; labelKey?: TranslationKey; action: 'newContact' | 'newGroup' | 'importFile' }> = [
   { label: 'Neuer Kontakt', action: 'newContact' },
   { label: 'Neue Kontaktliste', action: 'newGroup' },
+  { label: 'Aus Datei importieren…', labelKey: 'vcf_import_file', action: 'importFile' },
 ];
+
+const MENU_GROUPS = [['open', 'edit'], ['share', 'save-vcard', 'mail'], ['categorize'], ['delete']] as const;
+
+/**
+ * The right-click menu of a list row, in groups (dividers between them): only what applies to
+ * the entry; while an editor is open the entries stay, disabled with the reason.
+ */
+export function contactMenu(sel: ContactsSelection): ContactsCommand[][] {
+  return MENU_GROUPS
+    .map((ids) => ids.map(commandById).filter((c) => c.enabled({ ...sel, editing: false }).enabled))
+    .filter((g) => g.length > 0);
+}
 
 export function commandById(id: string): ContactsCommand {
   const c = CONTACT_COMMANDS.find((x) => x.id === id);
