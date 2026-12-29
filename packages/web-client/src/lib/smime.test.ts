@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   attachmentPath, groupFingerprint, isCertificateFile, modeToSend, needsRecipientStates, parseSmimeMode, preselect, presetMode, type CertCandidate, stateAddresses, withoutAddresses,
-  recipientMark, smimeStopOf, stopActions, type SmimeSettings,
+  isSafeStopAction, recipientMark, smimeStopOf, stopActions, type SmimeSettings,
 } from './smime.ts';
 
 const settings: SmimeSettings = { sign: 'default', signDefault: 'internal', autoEncrypt: false, verifyIncoming: true };
@@ -56,7 +56,9 @@ test('stops: every 409 code of the contract and its choices', () => {
   assert.deepEqual(stopActions(stop('SMIME_RECIPIENT_CERT_MISSING', { missing: ['a@b.test', 3] })!), ['signOnly', 'removeMissing']);
   assert.deepEqual(stop('SMIME_RECIPIENT_CERT_MISSING', { missing: ['a@b.test', 3] })!.missing, ['a@b.test']);
   assert.deepEqual(stopActions(stop('SMIME_BCC')!), ['signOnly']);
-  assert.deepEqual(stopActions(stop('SMIME_REPLY_PLAIN')!), ['sendPlain']);
+  assert.deepEqual(stopActions(stop('SMIME_REPLY_PLAIN')!), ['sendPlain', 'sendEncrypted']);
+  // the highlighted button is never one that lowers the protection
+  assert.deepEqual((['signOnly', 'removeMissing', 'sendPlain', 'sendEncrypted', 'sendUnprotected'] as const).filter(isSafeStopAction), ['removeMissing', 'sendEncrypted']);
   assert.deepEqual(stopActions(stop('SMIME_KEYS_UNREADABLE')!), []);
   assert.equal(smimeStopOf({ code: 'SMIME_BCC', status: 500 }), null);
   assert.equal(smimeStopOf({ code: 'OTHER', status: 409 }), null);

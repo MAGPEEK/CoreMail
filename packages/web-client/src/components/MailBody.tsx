@@ -41,7 +41,7 @@ export const MAIL_BODY_STYLE: CSSProperties = {
  * `color-scheme: light`, in both app themes; the frame around it uses the tokens.
  */
 // theme-guard-ignore: sender HTML assumes a light page
-export const MAIL_PAPER_CLASS = 'bg-white text-gray-900';
+export const MAIL_PAPER_CLASS = 'coremail-mail-html bg-white text-gray-900';
 const MAIL_PAPER_STYLE: CSSProperties = { ...MAIL_BODY_STYLE, colorScheme: 'light' };
 
 /**

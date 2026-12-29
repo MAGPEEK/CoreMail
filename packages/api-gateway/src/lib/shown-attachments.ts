@@ -1,6 +1,6 @@
 /**
  * The attachments of a message as the webmail lists them: without the signature of a signed
- * message, which storage recognises (signaturePartOf). One place for list, thread and detail;
+ * message, which storage recognises (signaturePartOf), and without the unnamed calendar part of an invitation. One place for list, thread and detail;
  * IMAP, POP3, ActiveSync, MAPI, JMAP and the source keep the message as it is.
  */
 
@@ -15,9 +15,18 @@ export function signaturePartIn(smimeMeta: string | null | undefined): string | 
   } catch { return null; }
 }
 
+type Listed = { sha256?: string; filename?: string | null; mimeType?: string | null };
+
+const isCalendar = (a: Listed): boolean => /^(text\/calendar|application\/ics)$/i.test(a.mimeType ?? '') || /\.ics$/i.test(a.filename ?? '');
+/** The inline text/calendar part of an invitation: no name of its own ('attachment' is what storage calls it). */
+const isUnnamedCalendar = (a: Listed): boolean => a.filename === 'attachment' && /^text\/calendar$/i.test(a.mimeType ?? '');
+
 export function shownAttachments<T extends object>(attachments: readonly T[], signaturePart: string | null | undefined): Array<Omit<T, 'sha256'>> {
-  return (attachments as ReadonlyArray<T & { sha256?: string }>)
-    .filter((a) => !signaturePart || a.sha256 !== signaturePart)
+  const list = attachments as ReadonlyArray<T & Listed>;
+  // hidden only when the same invitation is also there as a named file, else it would be lost
+  const named = list.some((a) => isCalendar(a) && !isUnnamedCalendar(a));
+  return list
+    .filter((a) => (!signaturePart || a.sha256 !== signaturePart) && !(named && isUnnamedCalendar(a)))
     .map(({ sha256: _internal, ...a }) => a as Omit<T, 'sha256'>);
 }
 

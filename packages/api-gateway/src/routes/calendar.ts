@@ -699,20 +699,20 @@ calendarRouter.post('/:id/shares', async (req: Request, res: Response) => {
       recipientUserId: grantee.id,
       fromName: ownerName,
       fromAddr: req.apiUser!.email,
-      subject: `${ownerName} hat den Kalender „${cal.name}" mit dir geteilt`,
+      subject: `${ownerName} hat den Kalender „${cal.name}“ für Sie freigegeben`,
       bodyText:
         `Hallo,\n\n` +
-        `${ownerName} hat den Kalender „${cal.name}" mit dir geteilt.\n\n` +
+        `${ownerName} hat den Kalender „${cal.name}“ für Sie freigegeben.\n\n` +
         `Berechtigung: ${permLabel}\n\n` +
-        `Du findest den Kalender ab sofort in deinem ${productName}-Kalender unter „Geteilt mit mir".\n\n` +
+        `Sie finden den Kalender ab sofort in Ihrem ${productName}-Kalender unter „Freigegebene Kalender“.\n\n` +
         `— ${productName}`,
       bodyHtml:
         `<p>Hallo,</p>` +
         `<p><strong>${escapeHtml(ownerName)}</strong> hat den Kalender ` +
-        `<strong>„${escapeHtml(cal.name)}"</strong> mit dir geteilt.</p>` +
+        `<strong>„${escapeHtml(cal.name)}“</strong> für Sie freigegeben.</p>` +
         `<p>Berechtigung: <strong>${permLabel}</strong></p>` +
-        `<p>Du findest den Kalender ab sofort in deinem ${escapeHtml(productName)}-Kalender unter ` +
-        `<em>Geteilt mit mir</em>.</p>` +
+        `<p>Sie finden den Kalender ab sofort in Ihrem ${escapeHtml(productName)}-Kalender unter ` +
+        `<em>Freigegebene Kalender</em>.</p>` +
         `<p style="color:#888;font-size:12px">— ${escapeHtml(productName)}</p>`,
     });
   }

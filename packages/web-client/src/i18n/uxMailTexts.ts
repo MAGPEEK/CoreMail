@@ -40,7 +40,7 @@ export const uxMailDe = {
   mlx_inv_other_organizer:           'Im Kalender steht dieser Termin von einem anderen Organisator.',
   mlx_inv_accepted_moved:            'Zugesagt. Der Termin steht im Kalender, die Einladung liegt in „Gelöschte Elemente“.',
   mlx_inv_cancelled:                 'Laut dieser Nachricht hat {organizer} den Termin abgesagt. Prüfen Sie den Absender, bevor Sie ihn entfernen.',
-  mlx_inv_cancelled_gone:            'Laut dieser Nachricht hat {organizer} den Termin abgesagt. In Ihrem Kalender steht kein Termin dieses Organisators dazu.',
+  mlx_inv_cancelled_gone:            'Laut dieser Nachricht hat {organizer} den Termin abgesagt.',
   mlx_inv_remove:                    'Aus dem Kalender entfernen',
   mlx_inv_removed:                   'Aus dem Kalender entfernt',
   mlx_receipt_requested:             '{sender} hat eine Lesebestätigung angefordert.',
@@ -126,6 +126,8 @@ export const uxMailDe = {
   smx_stop_sign_only:                'Nur signiert senden',
   smx_stop_remove:                   'Diese Empfänger entfernen',
   smx_stop_send_plain:               'Unverschlüsselt senden',
+  smx_stop_send_encrypted:           'Verschlüsselt senden',
+  smx_short_encrypt:                 'Verschlüsselt',
   smx_stop_unprotected:              'Ungeschützt senden',
 } as const;
 
@@ -168,7 +170,7 @@ export const uxMailEn: Record<keyof typeof uxMailDe, string> = {
   mlx_inv_other_organizer:           'Your calendar has this event from another organizer.',
   mlx_inv_accepted_moved:            'Accepted. The event is in your calendar, the invitation is in “Deleted Items”.',
   mlx_inv_cancelled:                 'This message says that {organizer} cancelled the event. Check the sender before you remove it.',
-  mlx_inv_cancelled_gone:            'This message says that {organizer} cancelled the event. Your calendar holds no event of this organizer for it.',
+  mlx_inv_cancelled_gone:            'This message says that {organizer} cancelled the event.',
   mlx_inv_remove:                    'Remove from calendar',
   mlx_inv_removed:                   'Removed from the calendar',
   mlx_receipt_requested:             '{sender} asked for a read receipt.',
@@ -254,5 +256,7 @@ export const uxMailEn: Record<keyof typeof uxMailDe, string> = {
   smx_stop_sign_only:                'Send signed only',
   smx_stop_remove:                   'Remove these recipients',
   smx_stop_send_plain:               'Send unencrypted',
+  smx_stop_send_encrypted:           'Send encrypted',
+  smx_short_encrypt:                 'Encrypted',
   smx_stop_unprotected:              'Send unprotected',
 };

@@ -405,7 +405,7 @@ export function EventEditDialog({
   // page. Hence all hooks moved to the top and the loading `return` AFTER the hooks.
   const readOnly = isEdit && existing?.canWrite === false;
   const currentCal = useMemo(() => calendars.find((c) => c.id === calendarId), [calendars, calendarId]);
-  const title = t(isOccurrence ? 'dlg_ev_title_occ' : isEdit ? 'dlg_ev_title_edit' : attendees.length > 0 ? 'dlg_ev_title_meeting' : 'dlg_ev_title_new');
+  const title = t(readOnly ? 'dlg_ev_title_view' : isOccurrence ? 'dlg_ev_title_occ' : isEdit ? 'dlg_ev_title_edit' : attendees.length > 0 ? 'dlg_ev_title_meeting' : 'dlg_ev_title_new');
 
   // Loading spinner for edit mode during GET
   if (isEdit && existingLoading) {

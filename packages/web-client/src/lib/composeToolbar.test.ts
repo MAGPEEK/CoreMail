@@ -70,7 +70,7 @@ test('header row: quiet icon buttons, the Senden menu and the "…" menu (nothin
   assert.deepEqual(headerCommands(true, true), ['attach', 'signature', 'protection'], 'plain text: no pictures, no toolbar toggle');
   assert.deepEqual(headerCommands(false, false), ['attach', 'inlineImage', 'protection', 'formatBar'], 'the picker needs named signatures');
   assert.deepEqual([...SEND_MENU], ['send', 'schedule', 'importance', 'options']);
-  assert.deepEqual(moreMenuCommands(false), ['save', 'showFrom', 'checkNames', 'datetime', 'insertTemplate', 'saveTemplate', 'format', 'formatBar', 'a11y']);
+  assert.deepEqual(moreMenuCommands(false), ['save', 'showFrom', 'checkNames', 'datetime', 'insertTemplate', 'saveTemplate', 'format', 'a11y']);
   assert.deepEqual(moreMenuCommands(true), ['save', 'showFrom', 'checkNames', 'datetime', 'insertTemplate', 'saveTemplate', 'format', 'a11y', 'emoji']);
   assert.equal(translations.de.compose_schedule, 'Senden planen…');
   assert.deepEqual(fieldRowHeights('normal'), { row: 36, subject: 40 });
@@ -84,7 +84,7 @@ test('header row: quiet icon buttons, the Senden menu and the "…" menu (nothin
 
 test('draft status never changes the toolbar width on narrow inline panes (no layout jump)', () => {
   assert.match(statusLayoutClass(false, false), /max-\[1179px\]:sr-only/, 'narrow: text for screen readers only');
-  assert.match(statusLayoutClass(false, false), /min-\[1180px\]:min-w-\[10rem\]/, 'wide: fixed width');
+  assert.match(statusLayoutClass(false, false), /min-\[1180px\]:w-\[10rem\]/, 'wide: fixed width');
   assert.doesNotMatch(statusLayoutClass(false, true), /sr-only/, 'a failure is always visible');
   assert.match(statusLayoutClass(true, false), /^min-w-\[10rem\]/, 'own window: always reserved');
 });

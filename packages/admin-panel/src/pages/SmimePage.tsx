@@ -129,9 +129,9 @@ function Authority({ data, ca }: { data: SmimeOverview; ca: NonNullable<SmimeOve
             </div>
           </div>
           {/* public file of this server, not under /api */}
-          <a href="/pki/mail-ca.crt" download="mail-ca.crt" className="btn-secondary inline-flex max-w-full items-center gap-1.5">
-            <Download size={14} className="shrink-0" aria-hidden="true" />
-            <span className="min-w-0 [overflow-wrap:anywhere]">{t('smime_download_ca')}</span>
+          <a href="/pki/mail-ca.crt" download="mail-ca.crt" className="btn-secondary inline-flex max-w-full items-center gap-1.5 max-sm:!px-1.5">
+            <Download size={14} className="shrink-0 max-sm:hidden" aria-hidden="true" />
+            <span className="min-w-0 break-words">{t('smime_download_ca')}</span>
           </a>
           {ca.uncoveredDomains.length > 0 && (
             <Notice tone="warn" action={orgAdmin && (

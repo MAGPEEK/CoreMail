@@ -218,6 +218,9 @@ export function auditMiddleware(
   // Before the fix logging was synchronous → apiUser was undefined → actor always empty.
   // Also, after the response we know the HTTP status (success / error).
   res.on('finish', () => {
+    // a route that writes its own entry (with the target) says so: 'success' = only a successful one, 'always' = also this refusal
+    const own = res.locals['ownAudit'] as 'success' | 'always' | undefined;
+    if (own === 'always' || (own === 'success' && res.statusCode < 400)) return;
     const user = (req as Request & { apiUser?: { userId: string; email: string } }).apiUser;
     const success = res.statusCode >= 200 && res.statusCode < 400;
     const { action, targetType, targetId } = buildAction(capturedMethod, capturedPath);

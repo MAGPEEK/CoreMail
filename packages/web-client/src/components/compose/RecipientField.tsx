@@ -254,7 +254,7 @@ export function RecipientField({ id, label, value, onChange, onAnnounce, unresol
     <div className="relative flex-1 min-w-0">
       <div className="flex flex-wrap items-center gap-1 min-h-[2rem] cursor-text" onClick={() => inputRef.current?.focus()}>
         {value.entries.length > 0 && (
-          <ul aria-label={fmt(t('compose_recipients_of'), { field: label })} className="flex flex-wrap gap-1 max-w-full">
+          <ul data-chips aria-label={fmt(t('compose_recipients_of'), { field: label })} className="flex flex-wrap gap-1 max-w-full">
             {value.entries.map((entry, i) => (
               <RecipientPill key={`${entry}-${i}`} entry={entry} unresolved={unresolved[entry]} marks={marks} onRemove={() => remove(i)} />
             ))}

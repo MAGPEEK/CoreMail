@@ -25,6 +25,7 @@ import { useT } from '../i18n/useT.js';
 import { useUiStore } from '../store/ui.js';
 import type { MailboxRef } from '../lib/mailboxContext.js';
 import { MailBody } from './MailBody.js';
+import { formatSize } from '../lib/composeRules.js';
 
 /** Opens the compose for a reply / reply all / forward with the quoted original (also used for a hand-off from a message window). */
 export function openReply(msg: Message, mode: 'reply' | 'replyAll' | 'forward', mailbox: MailboxRef, imagesShown: boolean): void {
@@ -99,7 +100,7 @@ export function MessageContent({ msg, onShowExternalChange, scrollClassName }: {
               className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-2 border border-line rounded text-xs text-fg-muted hover:bg-surface-3 transition-colors">
               <Paperclip size={12} />
               {att.filename}
-              <span className="text-fg-subtle">({Math.round(att.size / 1024)} KB)</span>
+              <span className="text-fg-subtle">({formatSize(att.size)})</span>
               <Download size={11} className="text-fg-subtle" />
             </button>
           )))}

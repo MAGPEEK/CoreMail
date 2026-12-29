@@ -95,9 +95,6 @@ export function moreCommands(state: ComposeCommandState, actions: ComposeCommand
     insertTemplate: { id: 'insert-template', label: t('compose_template_insert'), icon: <FileText size={15} />, onClick: actions.insertTemplate },
     saveTemplate: { id: 'save-template', label: t('compose_template_save'), icon: <FilePlus2 size={15} />, onClick: actions.saveAsTemplate },
     format: { id: 'format', label: t(formatSwitchLabel(state.plainText)), icon: <Type size={15} />, onClick: actions.togglePlain },
-    formatBar: {
-      id: 'format-bar', label: t(formatBarToggleLabel(state.formatBarShown)), icon: <ALargeSmall size={15} />, onClick: actions.toggleFormatBar,
-    },
     a11y: { id: 'a11y', label: t('compose_a11y_check'), icon: <Accessibility size={15} />, onClick: actions.checkAccessibility },
     emoji: { id: 'emoji', label: t('compose_emoji_title'), icon: <Smile size={15} />, onClick: actions.openEmoji, dialogOpen: state.emojiOpen },
   };
@@ -144,8 +141,15 @@ export function headerItems(state: ComposeCommandState, actions: ComposeCommandA
       id: 'signature', label: t('compose_signature_insert'), icon: <PenLine size={16} />, iconOnly: true,
       menu: () => signatureMenu(state.signatures, actions.pickSignature, t('compose_no_signature')),
     },
+    // an active protection is a short word next to "Senden" at every width; "none" is just an icon
     protection: {
-      id: 'protection', label: fmt(t('smx_protection'), { mode: t(`smx_mode_${state.smime}`) }), iconOnly: true,
+      id: 'protection',
+      ...(state.smime === 'none'
+        ? { label: fmt(t('smx_protection'), { mode: t('smx_mode_none') }), iconOnly: true }
+        : {
+          label: t(state.smime === 'encrypt' ? 'smx_short_encrypt' : 'smx_mode_sign'), placement: 'pinned' as const,
+          tooltip: fmt(t('smx_protection'), { mode: t(`smx_mode_${state.smime}`) }),
+        }),
       icon: state.smime === 'encrypt' ? <Lock size={16} /> : state.smime === 'sign' ? <ShieldCheck size={16} /> : <LockOpen size={16} />,
       menu: () => SMIME_MODES.map((mode) => ({ label: t(`smx_mode_${mode}`), checked: state.smime === mode, onClick: () => actions.setSmime(mode) })),
     },
@@ -185,14 +189,15 @@ export function ComposeCommandRow({ state, actions, status }: {
       highlight: state.canSend && !state.sendBlockedReason,
       onClick: actions.send,
       menu: () => sendMenu(state, actions, t),
-    }] },
-    { id: 'edit', items: headerCommands(state.plainText, state.signatures.length > 0).map((id) => header[id]) },
+    }, ...(state.smime === 'none' ? [] : [header.protection])] },
+    { id: 'edit', items: headerCommands(state.plainText, state.signatures.length > 0).filter((id) => state.smime === 'none' || id !== 'protection').map((id) => header[id]) },
     { id: 'more', items: moreCommands(state, actions, t).map((item) => ({ ...item, placement: 'overflow' as const })) },
   ];
   return (
-    <div className="flex items-center gap-2 px-4 py-3 border-b border-line bg-surface shrink-0">
-      <CommandBar label={t('compose_commands_label')} groups={groups} dividers={false} className="flex-1" />
-      <div className="flex items-center gap-1 min-w-0 shrink">
+    <div className="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-line bg-surface shrink-0">
+      {/* room for "Senden", the protection word and "…": the icons on the right wrap before any of them is cut off */}
+      <CommandBar label={t('compose_commands_label')} groups={groups} dividers={false} className={`flex-1 ${state.smime === 'none' ? '' : 'min-w-[21rem]'}`} />
+      <div className={`ml-auto flex items-center gap-1 min-w-0 shrink ${state.smime === 'none' ? '' : 'grow basis-[7.5rem] justify-end'}`}>
         <StatusText status={status} inWindow={state.inWindow} />
         {!state.inWindow && (
           <button type="button" onClick={actions.popOut} aria-label={t('compose_popout')} title={t('compose_popout')} className={`${QUIET_ICON} hover:bg-surface-2 hover:text-fg`}>

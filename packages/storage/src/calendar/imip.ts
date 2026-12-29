@@ -357,7 +357,7 @@ function buildPlainBody(ev: EventData, method: 'REQUEST' | 'CANCEL'): string {
            (ev.location ? `Ort: ${ev.location}\n` : '') +
            `\nOrganisator: ${ev.organizer.cn ?? ev.organizer.email} <${ev.organizer.email}>\n`;
   }
-  return `Du bist zu einem Termin eingeladen.\n\n` +
+  return `Sie sind zu einem Termin eingeladen.\n\n` +
          `Titel:  ${ev.summary}\n` +
          `Wann:   ${fmtRange(ev)}\n` +
          (ev.location ? `Ort:    ${ev.location}\n` : '') +
@@ -386,7 +386,7 @@ function buildHtmlBody(ev: EventData, method: 'REQUEST' | 'CANCEL'): string {
     </table>
     ${ev.description ? `<p>${esc(ev.description)}</p>` : ''}
     <p style="color:#888;font-size:12px;margin-top:16px">
-      Antworten direkt aus deinem Mail-Client (Annehmen / Vielleicht / Ablehnen).
+      Antworten Sie direkt aus Ihrem E-Mail-Programm (Annehmen / Vielleicht / Ablehnen).
       <br>— gesendet von CoreMail
     </p>
   </div>`;

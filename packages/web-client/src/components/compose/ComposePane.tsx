@@ -554,6 +554,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
       return;
     }
     if (action === 'signOnly') smime.choose('sign');
+    if (action === 'sendEncrypted') smime.choose('encrypt');
     if (action === 'sendUnprotected') smime.choose('none');
     if (action === 'sendPlain' || action === 'sendUnprotected') confirmPlain.current = true;
     touch();

@@ -127,7 +127,7 @@ export function CalendarToolbar({ view, filters, onFiltersChange, hasOwnCalendar
 
   return (
     <>
-      <CommandBar label={t('cal_toolbar_label')} groups={groups} className="flex-1 min-w-0" />
+      <CommandBar label={t('cal_toolbar_label')} groups={groups} className="flex-1 min-w-[13rem]" />
 
       {/* in <body> — the card may blur a background picture (traps fixed children) */}
       {filterOpen && createPortal(

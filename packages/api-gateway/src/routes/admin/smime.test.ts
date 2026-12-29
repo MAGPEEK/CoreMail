@@ -19,6 +19,7 @@ const storage = await import('@coremail/storage');
 const { setSecurityNotifier } = await import('@coremail/storage/auth');
 const express = (await import('express')).default;
 const { mountAdminRoutes } = await import('./index.js');
+const { auditMiddleware } = await import('../../lib/audit.js');
 const { pkiRouter } = await import('../pki.js');
 const { runSmimeMaintenance } = await import('../../lib/smime-jobs.js');
 
@@ -33,6 +34,7 @@ before(async () => {
   const app = express();
   app.use(express.json());
   app.use('/pki', pkiRouter);
+  app.use('/api/v1/admin', auditMiddleware);
   mountAdminRoutes(app);
   app.use(core.errorMiddleware({ error: () => undefined, warn: () => undefined }));
   server = app.listen(0, '127.0.0.1');
@@ -199,6 +201,10 @@ test('import, export, revoke, delete key: MFA, codes, notice, and no secret in t
   for (const action of ['smime.ca.create', 'smime.key.issue', 'smime.key.import', 'smime.key.revoke', 'smime.key.delete']) {
     assert.ok(rows.some((r) => r.action === action && r.success), action);
   }
+  // one entry per action: a successful one only with its target, a refused export only once
+  assert.ok(rows.filter((r) => r.success).every((r) => r.targetId && r.targetName), 'no second, target-less entry for a success');
+  // without a target only what was refused before the handler: the role and the unknown id (the others are in `exports`)
+  assert.equal(rows.filter((r) => !r.targetName && r.action.includes('export')).length, 2);
   assert.doesNotMatch(JSON.stringify(rows), /twelve|elevenchars|file password|PRIVATE|keyEnc|v1:/i);
 
   // the owner of a deleted mailbox is gone: its certificate is an unknown id

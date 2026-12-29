@@ -38,6 +38,7 @@ export const adminSmimeRouter: RouterType = Router();
 adminSmimeRouter.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
 
 const guard = (fn: (req: Request, res: Response) => Promise<unknown>): RequestHandler => (req, res, next) => {
+  res.locals['ownAudit'] = 'success'; // every change here is audited with its target (lib/smime-admin.ts)
   fn(req, res).catch((err: unknown) => {
     const failure = smimeFailure(err);
     if (failure) res.status(failure.status).json({ error: failure.message, code: failure.code });
@@ -117,7 +118,7 @@ adminSmimeRouter.post('/issue-all', recipients, guard(async (req, res) => {
   if (body.domainId && !domain) { res.status(404).json(OUT_OF_SCOPE_NOT_FOUND); return; }
   if (!(await smimeSettings()).hasCa) throw noCa();
   await requestSmimeIssue(domain?.id ?? null);
-  audit({ ...actorOf(req), action: 'smime.issue-all', targetType: 'domain', ...(domain ? { targetId: domain.id, targetName: domain.name } : {}) });
+  audit({ ...actorOf(req), action: 'smime.issue-all', ...(domain ? { targetType: 'domain', targetId: domain.id, targetName: domain.name } : { targetType: 'settings', targetId: 'smime', targetName: 'S/MIME' }) });
   res.status(202).json({ started: true });
 }));
 
@@ -191,6 +192,7 @@ adminSmimeRouter.post('/keys/:keyId/revoke', recipients, loadKeyRow, manageable,
 adminSmimeRouter.post('/keys/:keyId/export', orgAdmin, loadKeyRow, guard(async (req, res) => {
   const [box, cert, actor] = [boxOf(res), certOf(res), actorOf(req)];
   if (req.apiUser?.mfaVerified !== true) {
+    res.locals['ownAudit'] = 'always';
     auditExportRefused(box, cert, MFA_REFUSAL.code, actor);
     res.status(403).json(MFA_REFUSAL);
     return;
@@ -200,6 +202,7 @@ adminSmimeRouter.post('/keys/:keyId/export', orgAdmin, loadKeyRow, guard(async (
   try {
     file = await exportKey(box, cert, body.success ? body.data.password : '', actor);
   } catch (err) {
+    res.locals['ownAudit'] = 'always';
     auditExportRefused(box, cert, smimeFailure(err)?.code ?? 'ERROR', actor);
     throw err;
   }

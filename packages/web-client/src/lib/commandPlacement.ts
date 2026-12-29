@@ -196,7 +196,7 @@ export const LEGACY_COMMANDS: readonly LegacyCommand[] = [
   L(C_FMT, 'fmt-style', ['compose.formatFlyout'], 'style'),
   L(C_FMT, 'fmt-clear', ['compose.formatFlyout'], 'clear'),
   L(C_FMT, 'format', ['compose.moreMenu']),
-  L(C_FMT, 'format-bar', ['compose.moreMenu', 'compose.header'], 'formatBar'),
+  L(C_FMT, 'format-bar', ['compose.header'], 'formatBar'),
   L(C_OPT, 'importance', ['compose.sendMenu']),
   L(C_OPT, 'receipt', ['compose.optionsDialog']),
   L(C_OPT, 'options', ['compose.sendMenu']),

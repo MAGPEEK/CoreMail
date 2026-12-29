@@ -326,6 +326,7 @@
 .fc .fc-timegrid-slot-label-cushion,
 .fc .fc-daygrid-week-number,
 .fc .fc-timegrid-axis-cushion { color: rgb(var(--fg-muted)); }
+.fc .fc-timegrid-axis-cushion { max-width: none; } /* "Ganztägig" is wider than the 60 px FullCalendar allows at 16 px */
 .fc .fc-day-other .fc-daygrid-day-number { color: rgb(var(--fg-subtle)); opacity: 1; }
 .fc .fc-day-today .fc-daygrid-day-number { color: rgb(var(--color-accent-fg)); font-weight: 600; }
 .fc .fc-daygrid-dot-event,
@@ -475,3 +476,8 @@
 .note-grip:hover { background: rgb(var(--surface-3)); color: rgb(var(--fg)); }
 .note-grip:active { cursor: grabbing; }
 @media (pointer: coarse) { .note-grip { display: none !important; } }
+
+/* Sanitised mail HTML: browser defaults for lists and links, which preflight removes. Specificity 0,0,1 like preflight, so the sender's own styles win. */
+:where(.coremail-mail-html) ul,
+:where(.coremail-mail-html) ol { list-style: revert; margin: revert; padding: revert; }
+:where(.coremail-mail-html) a:where([href]) { color: revert; text-decoration: revert; }

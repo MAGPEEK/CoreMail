@@ -46,7 +46,7 @@ export function CalendarNavBar({ title, selectedDate, onToday, onPrev, onNext, o
   }, [pickerOpen]);
 
   return (
-    <div className="relative flex items-center gap-1 px-3 py-2 border-b border-line coremail-no-print min-w-0">
+    <div className="relative flex flex-wrap items-center gap-1 px-3 py-2 border-b border-line coremail-no-print min-w-0">
       {start}
       <div role="group" aria-label="Kalendernavigation" className="flex items-center gap-1 shrink-0">
       <button type="button" onClick={onToday} className="min-h-8 px-3 rounded border border-line text-sm font-medium text-fg hover:bg-surface-2">

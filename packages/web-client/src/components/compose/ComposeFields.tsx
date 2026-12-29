@@ -19,7 +19,7 @@ import { useT } from '../../i18n/useT.js';
 
 function FieldRow({ label, htmlFor, minHeight, children }: { label: string; htmlFor: string; minHeight: number; children: ReactNode }) {
   return (
-    <div className="flex items-center gap-2 border-b border-line" style={{ minHeight: `${minHeight / 14}rem` }}>
+    <div className="flex items-center gap-2 border-b border-line [&:has([data-chips])]:items-start [&:has([data-chips])]:py-0.5 [&:has([data-chips])>label]:leading-[1.7143rem]" style={{ minHeight: `${minHeight / 14}rem` }}>
       <label htmlFor={htmlFor} className="text-[0.9286rem] text-fg-muted w-[3.7143rem] shrink-0">{label}</label>
       {children}
     </div>

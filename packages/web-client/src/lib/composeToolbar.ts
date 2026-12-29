@@ -132,16 +132,16 @@ export const SEND_MENU: readonly SendMenuId[] = ['send', 'schedule', 'importance
 // ── "…" menu ────────────────────────────────────────────────────────────────
 
 export type MoreMenuId =
-  | 'save' | 'showFrom' | 'checkNames' | 'datetime' | 'insertTemplate' | 'saveTemplate' | 'format' | 'formatBar' | 'a11y' | 'emoji';
+  | 'save' | 'showFrom' | 'checkNames' | 'datetime' | 'insertTemplate' | 'saveTemplate' | 'format' | 'a11y' | 'emoji';
 
 /**
  * Entries of the header's "…" menu: everything the header does not show.
- * "Formatleiste" only in HTML, "Emoji" only in plain text (HTML has it in the toolbar).
+ * "Emoji" only in plain text (HTML has it in the toolbar). The "Formatleiste" toggle is a header command only.
  * 10.1: "Vorlage einfügen …" and "Als Vorlage speichern …" (mail templates) in both formats.
  */
 export function moreMenuCommands(plain: boolean): MoreMenuId[] {
-  const all: MoreMenuId[] = ['save', 'showFrom', 'checkNames', 'datetime', 'insertTemplate', 'saveTemplate', 'format', 'formatBar', 'a11y', 'emoji'];
-  return all.filter((id) => !(plain && id === 'formatBar') && !(!plain && id === 'emoji'));
+  const all: MoreMenuId[] = ['save', 'showFrom', 'checkNames', 'datetime', 'insertTemplate', 'saveTemplate', 'format', 'a11y', 'emoji'];
+  return all.filter((id) => !(!plain && id === 'emoji'));
 }
 
 /** Label of the format switch: the format the mail changes to. */
@@ -165,7 +165,7 @@ export function formatBarToggleLabel(shown: boolean): 'compose_format_bar_hide' 
  */
 export function statusLayoutClass(inWindow: boolean, failed: boolean): string {
   if (inWindow) return 'min-w-[10rem] justify-end';
-  return failed ? 'justify-end' : 'max-[1179px]:sr-only min-[1180px]:min-w-[10rem] min-[1180px]:justify-end';
+  return failed ? 'justify-end' : 'max-[1179px]:sr-only min-[1180px]:w-[10rem] min-[1180px]:justify-end';
 }
 
 /** Row heights in px (at the 14 px design base; ComposeFields applies them as px/14 rem) of the address block; compact density takes 4 px off. */

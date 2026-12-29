@@ -1,12 +1,12 @@
 /** 12.8: why a mail was not sent with the chosen protection, and what can be done. */
 import { Modal } from '../Modal.js';
-import { stopActions, type SmimeStop, type StopAction } from '../../lib/smime.js';
+import { isSafeStopAction, stopActions, type SmimeStop, type StopAction } from '../../lib/smime.js';
 import { clean } from '../../lib/smimeLine.js';
 import { fmt, useT } from '../../i18n/useT.js';
 import type { TranslationKey } from '../../i18n/translations.js';
 
 const ACTION_KEY: Record<StopAction, TranslationKey> = {
-  signOnly: 'smx_stop_sign_only', removeMissing: 'smx_stop_remove', sendPlain: 'smx_stop_send_plain', sendUnprotected: 'smx_stop_unprotected',
+  signOnly: 'smx_stop_sign_only', removeMissing: 'smx_stop_remove', sendPlain: 'smx_stop_send_plain', sendEncrypted: 'smx_stop_send_encrypted', sendUnprotected: 'smx_stop_unprotected',
 };
 
 export function SmimeStopDialog({ stop, onAction, onClose }: { stop: SmimeStop; onAction: (a: StopAction) => void; onClose: () => void }) {
@@ -21,13 +21,13 @@ export function SmimeStopDialog({ stop, onAction, onClose }: { stop: SmimeStop; 
   }[stop.code];
   return (
     <Modal onClose={onClose} label={t('smx_stop_title')} overlayClassName="fixed inset-0 z-[200] flex items-center justify-center bg-scrim/40 p-4"
-      className="bg-surface text-fg rounded-xl border border-line shadow-2xl w-[30rem] max-w-full max-h-full overflow-y-auto p-5">
+      className="bg-surface text-fg rounded-xl border border-line shadow-2xl w-[36rem] max-w-full max-h-full overflow-y-auto p-5">
       <h2 className="text-base font-semibold">{t('smx_stop_title')}</h2>
       <p className="mt-2 text-sm break-words">{message}</p>
       <div className="mt-4 flex flex-wrap justify-end gap-2">
         <button type="button" onClick={onClose} className="btn-secondary">{t('cancel')}</button>
         {stopActions(stop).map((a) => (
-          <button key={a} type="button" onClick={() => onAction(a)} className={a === 'removeMissing' ? 'btn-secondary' : 'btn-primary'}>
+          <button key={a} type="button" onClick={() => onAction(a)} className={isSafeStopAction(a) ? 'btn-primary' : 'btn-secondary'}>
             {t(ACTION_KEY[a])}
           </button>
         ))}

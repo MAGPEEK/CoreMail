@@ -23,6 +23,8 @@ export interface InternalNotifyContent {
   /** Email address of the sender (e.g. owner@domain or system@domain) */
   fromAddr: string;
   subject: string;
+  /** Shown as "An:"; notifyUserInbox fills it with the user's address. */
+  toAddr?: string;
   bodyText: string;
   /** Optional HTML body; if omitted, `bodyText` is wrapped as <pre> */
   bodyHtml?: string;
@@ -61,7 +63,7 @@ export async function notifyMailboxInbox(mailboxId: string, opts: InternalNotify
       subject: opts.subject,
       fromAddr: opts.fromAddr,
       fromName: opts.fromName,
-      toAddrs: [],
+      toAddrs: opts.toAddr ? [opts.toAddr] : [],
       ccAddrs: [],
       bccAddrs: [],
       date: new Date(),
@@ -84,13 +86,13 @@ export async function notifyMailboxInbox(mailboxId: string, opts: InternalNotify
 /** Delivers a notification mail directly into the user's INBOX (fire-and-forget safe). */
 export async function notifyUserInbox(opts: InternalNotifyOpts): Promise<void> {
   try {
-    const mailbox = await prisma.mailbox.findFirst({ where: { userId: opts.recipientUserId }, select: { id: true } });
+    const mailbox = await prisma.mailbox.findFirst({ where: { userId: opts.recipientUserId }, select: { id: true, user: { select: { email: true } } } });
     if (!mailbox) {
       log.warn({ recipientUserId: opts.recipientUserId }, 'no mailbox for recipient — notification dropped');
       return;
     }
     const { recipientUserId: _ignored, ...content } = opts;
-    await notifyMailboxInbox(mailbox.id, content);
+    await notifyMailboxInbox(mailbox.id, { ...(mailbox.user?.email ? { toAddr: mailbox.user.email } : {}), ...content });
   } catch (err) {
     log.error({ err, recipientUserId: opts.recipientUserId }, 'internal notification failed');
   }

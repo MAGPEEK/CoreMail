@@ -98,18 +98,21 @@ export function smimeStopOf(err: unknown): SmimeStop | null {
   return { code, missing: Array.isArray(e.missing) ? e.missing.filter((a): a is string => typeof a === 'string') : [] };
 }
 
-export type StopAction = 'signOnly' | 'removeMissing' | 'sendPlain' | 'sendUnprotected';
+export type StopAction = 'signOnly' | 'removeMissing' | 'sendPlain' | 'sendEncrypted' | 'sendUnprotected';
 
-/** What the stop dialog offers besides "Cancel". */
+/** What the stop dialog offers besides "Cancel": the less protected way first, the safe one last. */
 export function stopActions(stop: SmimeStop): StopAction[] {
   switch (stop.code) {
     case 'SMIME_NO_OWN_CERT': return ['sendUnprotected'];
     case 'SMIME_RECIPIENT_CERT_MISSING': return stop.missing.length ? ['signOnly', 'removeMissing'] : ['signOnly'];
     case 'SMIME_BCC': return ['signOnly'];
-    case 'SMIME_REPLY_PLAIN': return ['sendPlain'];
+    case 'SMIME_REPLY_PLAIN': return ['sendPlain', 'sendEncrypted'];
     case 'SMIME_KEYS_UNREADABLE': return [];
   }
 }
+
+/** Only these keep the protection: the highlighted button is never one that lowers it. */
+export const isSafeStopAction = (a: StopAction): boolean => a === 'removeMissing' || a === 'sendEncrypted';
 
 /** Attachments of a decrypted message have ids "smime:<index>" and are served by the message's parts route. */
 export function attachmentPath(mailBase: string, messageId: string, attachmentId: string): string {

@@ -15,6 +15,7 @@ import { SearchOperatorsHelp } from './SearchOperatorsHelp.js';
 import { insertSearchToken } from '../lib/searchInput.js';
 import { GLOBAL_SEARCH_INPUT_ID, takeSearchFocusRequest } from '../hooks/useGlobalShortcuts.js';
 import { SORT_FIELD_LABEL, VIEW_MENU, listHeading, statusCount, toggledSortDir, type ViewMenuId } from '../lib/mailList.js';
+import { SYSTEM_LABEL_KEY } from './FolderItem.js';
 import type { SortDir, SortField } from '../lib/preferences.js';
 import type { Density, ReadingPane } from '../store/ui.js';
 import { RuleEditorModal } from './RuleEditorModal.js';
@@ -1168,7 +1169,8 @@ export function MessageList({ folderId, leading }: Props) {
       menu: () => VIEW_MENU.flatMap((id): ContextMenuItem[] => [...(id === 'markAllRead' ? [{ type: 'divider' as const }] : []), viewEntries[id]]),
     },
   ];
-  const heading = listHeading(currentFolder ? (currentFolder.displayName ?? currentFolder.name) : null, searching && searchScope === 'all', t('list_search_all_heading'));
+  const headingKey = currentFolder ? SYSTEM_LABEL_KEY[currentFolder.name] : undefined;
+  const heading = listHeading(currentFolder ? (headingKey ? t(headingKey) : currentFolder.displayName ?? currentFolder.name) : null, searching && searchScope === 'all', t('list_search_all_heading'));
   const insertOperator = (token: string) => insertSearchToken(searchText, token, setSearchText, () => searchInputRef.current);
   const shownCount = statusCount(filter, totalCount, displayMessages.length);
 
@@ -1362,7 +1364,7 @@ export function MessageList({ folderId, leading }: Props) {
       {/* Status line: count · selected, sort field + direction toggle */}
       <div className="shrink-0 flex items-center gap-2 px-3 py-1 border-t border-line text-xs text-fg-subtle coremail-no-print">
         <span className="min-w-0 truncate" title={`${displayMessages.length} / ${totalCount}`}>
-          <AnimatedCounter value={shownCount} /> {fmt(t('list_status_messages'), { count: '' }).trim()}
+          <AnimatedCounter value={shownCount} /> {fmt(t(shownCount === 1 ? 'list_status_message' : 'list_status_messages'), { count: '' }).trim()}
           {selectedIds.size > 0 && <> · {fmt(t('list_status_selected'), { count: selectedIds.size })}</>}
         </span>
         <button

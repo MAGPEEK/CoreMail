@@ -35,6 +35,7 @@ const { createSmimeFake } = await import('@coremail/storage/smime/testing/smime-
 const { testCertificate } = await import('@coremail/storage/smime/testing/smime-cert');
 const s = await import('@coremail/storage');
 const { openForReader, takeSlot } = await import('./smime-open.js');
+const { shownAttachments } = await import('./shown-attachments.js');
 
 // ── the malware check ────────────────────────────────────────────────────────
 let answer: { status: number; body: unknown } = { status: 200, body: { action: 'accept' } };
@@ -300,4 +301,11 @@ test('signed while the mailbox of the certificate was deactivated: not trusted; 
   const at = async (createdAt: Date) => { const { verdict } = await opened(store(raw, 'in-bob', { createdAt })); return [verdict.status, verdict.reason]; };
   assert.deepEqual(await at(new Date()), ['valid-untrusted', 'revoked']);
   assert.deepEqual(await at(new Date(off.getTime() - 1000)), ['trusted', null]);
+});
+
+test('attachment list: the unnamed calendar part is hidden only beside a named one', () => {
+  const inline = { filename: 'attachment', mimeType: 'text/calendar' };
+  const file = { filename: 'invite.ics', mimeType: 'application/ics' };
+  assert.deepEqual(shownAttachments([inline, file], null), [file]);
+  assert.deepEqual(shownAttachments([inline], null), [inline]);
 });
