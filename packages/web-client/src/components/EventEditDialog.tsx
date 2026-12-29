@@ -50,6 +50,15 @@ interface Props {
     dtStart?: string; // ISO
     dtEnd?: string;   // ISO
     allDay?: boolean;
+    // 12.8.0: a duplicate (lib/calendarEventMenu.ts duplicateDefaults)
+    summary?: string;
+    description?: string;
+    location?: string;
+    classification?: 'PUBLIC' | 'PRIVATE' | 'CONFIDENTIAL';
+    showAs?: ShowAs;
+    rrule?: string | null;
+    reminderMinutes?: number | null;
+    reminderByMail?: boolean;
   };
   /** List of available calendars (for picker) */
   calendars: Calendar[];
@@ -239,7 +248,15 @@ export function EventEditDialog({
         setEndDate(e.date); if (e.time) setEndTime(e.time);
       }
       setAllDay(defaults?.allDay ?? false);
-      setReminderMinutes(currentPreferences().calendar.defaultReminderMinutes);
+      setSummary(defaults?.summary ?? '');
+      setDescription(defaults?.description ?? '');
+      setNotesFormatted(hasFormattedEventText(defaults?.description ?? ''));
+      setLocation(defaults?.location ?? '');
+      setClassification(defaults?.classification ?? 'PUBLIC');
+      setShowAs(defaults?.showAs ?? 'BUSY');
+      setRrule(defaults?.rrule ?? null);
+      setReminderMinutes(defaults?.reminderMinutes === undefined ? currentPreferences().calendar.defaultReminderMinutes : defaults.reminderMinutes);
+      setReminderByMail(defaults?.reminderByMail ?? false);
     }
   }, [isEdit, existing, defaults, defaultWritableCalendarId, timeZone]);
 

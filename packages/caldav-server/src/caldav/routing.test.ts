@@ -788,16 +788,19 @@ test('12.7.1: PUT keeps the formatted text of a client; an old one beside a chan
 
 test('12.7.1: a grantee does not get the formatted text; changing something else keeps it for the owner', async () => {
   const body = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:uid-html2@test', 'DTSTART:20260201T100000Z', 'DTEND:20260201T110000Z', 'SUMMARY:S',
-    'DESCRIPTION:Text', 'X-ALT-DESC;FMTTYPE=text/html:<b>Text</b>', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+    'DESCRIPTION:Text', 'X-ALT-DESC;FMTTYPE=text/html:<b>Text</b>', 'CATEGORIES:Kunde,Reise', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
   assert.equal((await dav('PUT', `${CALW}/ev-html2.ics`, { body, type: 'text/calendar' })).status, 201);
   const owner = async () => (await dav('GET', `${CALW}/ev-html2.ics`)).text;
   const seen = (await dav('GET', `${CAROL}/ev-html2.ics`, { user: 'carol' })).text;
   assert.match(seen, /DESCRIPTION:Text/);
-  assert.doesNotMatch(seen, /X-ALT-DESC/);
+  assert.doesNotMatch(seen, /X-ALT-DESC|CATEGORIES/); // 12.8.0: categories are private to the owner as well
   const put = (text: string) => dav('PUT', `${CAROL}/ev-html2.ics`, { user: 'carol', body: text, type: 'text/calendar' });
   const kept = await put(seen.replace('SUMMARY:S', 'SUMMARY:Neu'));
   assert.deepEqual([kept.status, kept.etag], [204, null], 'the stored object is not what was sent');
   assert.match(await owner(), /SUMMARY:Neu[\s\S]*X-ALT-DESC;FMTTYPE=text\/html:<b>Text<\/b>/);
   assert.equal((await put(seen.replace('DESCRIPTION:Text', 'DESCRIPTION:Neu'))).status, 204);
   assert.doesNotMatch(await owner(), /X-ALT-DESC/);
+  assert.equal((await put(seen.replace('SUMMARY:S', 'SUMMARY:S\r\nCATEGORIES:Fremd'))).status, 204);
+  assert.match(await owner(), /CATEGORIES:Kunde,Reise/);
+  assert.doesNotMatch(await owner(), /Fremd/);
 });

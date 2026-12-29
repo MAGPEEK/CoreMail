@@ -155,7 +155,7 @@ passkeys.
 | `POST /auth/passkeys/registration/verify` | `{ flowId, response, name }` → `201 { credential }`; `PASSKEY_DUPLICATE` (any user, G3), `PASSKEY_ID_TOO_LONG` (> 1023 bytes) |
 | `PATCH /auth/passkeys/:id` | `{ name }` |
 | `DELETE /auth/passkeys/:id` | re-authentication; `409 LAST_PASSKEY` for the last passkey of a passkey-only account |
-| `POST /auth/passkeys/reauth/options` | `{ flowId, publicKey }` for re-authentication (UV required); `404 NO_PASSKEY` |
+| `POST /auth/passkeys/reauth/options` | `{ flowId, publicKey }` for re-authentication (UV required); `404 NO_PASSKEY`. Body `{ action? }` (12.8): the assertion then confirms only that action (`smime-export:<certificate id>`), and one without it no action that asks for it |
 | `GET /auth/passkeys/signal` | data for the Signal API (`rpId`, `userId` = user handle, `allAcceptedCredentialIds`, `name`, `displayName`) |
 
 Re-authentication with a passkey: send `webauthnFlowId` + `webauthnResponse` instead of

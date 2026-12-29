@@ -207,6 +207,29 @@ test('10.12 a WRITE share: appointments created and changed in the owner\'s cale
   assert.deepEqual(h.uidsIn(h.main), ['review']);
 });
 
+test('12.8 the owner\'s categories: not served to a WRITE grantee, whose own Keywords do not replace them', async () => {
+  const h = new Harness('WRITE');
+  const uid = 'tagged@example.test';
+  h.store.addEvent(h.boss, event('tagged', 'Tagged', 'CATEGORIES:Kunde'));
+  decodeLogon(await h.run(rop.logon(0)));
+  const name = Buffer.from('Keywords', 'utf16le');
+  let r = await h.run(new Writer().u8(RopId.GetPropertyIdsFromNames).u8(0).u8(0).u8(0x02).u16(1)
+    .u8(1).bytes(Buffer.from('2903020000000000c000000000000046', 'hex')).u8(name.length + 2).bytes(name).u16(0).toBuffer());
+  ok(r, RopId.GetPropertyIdsFromNames); r.u16();
+  const keywords = tag(r.u16(), PropType.MultipleString);
+  const mid = await midOf(h, h.shared, 'Tagged');
+  r = await h.run(rop.openFolder(0, 1, h.shared), rop.openMessage(1, 3, h.shared, mid), rop.getPropertiesSpecific(3, [keywords]));
+  ok(r, RopId.OpenFolder); r.u8(); r.u8();
+  decodeOpenMessage(r);
+  ok(r, RopId.GetPropertiesSpecific);
+  assert.equal(r.u8(), 1, 'flagged row: the property is not there');
+  r = await h.run(rop.setProperties(3, [{ tag: keywords, value: ['Mine'] }, { tag: TAG.Subject, value: 'Tagged v2' }]), rop.saveChangesMessage(3, 3));
+  ok(r, RopId.SetProperties); r.u16();
+  ok(r, RopId.SaveChangesMessage);
+  const main = parseCalendarObject(h.store.events.find((e) => e.icalData.includes(uid))!.icalData)!.main;
+  assert.deepEqual([main.summary, main.categories], ['Tagged v2', ['Kunde']]);
+});
+
 test('10.12 delegated logons show the delegator\'s calendars (masked) and write them with full access; shared mailboxes have none', async () => {
   const h = new Harness();
   h.store.addMailbox({ mailboxId: 'mb2', kind: 'delegated', email: 'boss@example.test', displayName: 'Boss', readOnly: false, directoryId: 'u2' });

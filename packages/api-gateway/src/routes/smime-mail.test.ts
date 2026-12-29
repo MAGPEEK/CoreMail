@@ -248,6 +248,27 @@ test('scheduled without a draft: can be cancelled, not edited', async () => {
   assert.ok(String((await read('alice', copy!['id']))['bodyText']).includes(SECRET));
 });
 
+test('a large finished message waits in the object store, only its key in the queue', async () => {
+  const send = async (): Promise<string> => {
+    const form = new FormData();
+    for (const [k, v] of Object.entries({ ...MAIL, to: 'bob@x.test', smime: 'sign', scheduledAt: new Date(Date.now() + 3_600_000).toISOString() })) form.append(k, v);
+    form.append('attachments', new Blob(['big '.repeat(50_000)], { type: 'text/plain' }), 'big.txt');
+    assert.equal((await call('alice', 'POST', '/mail/send', form)).status, 200);
+    await settle();
+    return String(live('alice-Sent')[0]!['id']);
+  };
+  const id = await send();
+  const { rawKey, rawMessage, message } = job().data as Row;
+  assert.deepEqual([rawMessage, message], [undefined, undefined]);
+  assert.ok(JSON.stringify(job().data).length < 2000);
+  const waiting = () => [...objects.keys()].filter((k) => k.startsWith('outbound-queue/'));
+  assert.deepEqual(waiting(), [rawKey]);
+  assert.equal((await s.verifyIncomingSmime(objects.get(String(rawKey))!)).status, 'trusted');
+  assert.equal((await call('alice', 'POST', `/mail/drafts/${id}/unsend`)).json['code'], 'SMIME_NOT_EDITABLE');
+  assert.equal((await call('alice', 'POST', `/mail/messages/${id}/cancel-scheduled`)).status, 200);
+  assert.deepEqual([jobs.size, waiting()], [0, []]);
+});
+
 test('read receipt: automatic only when the signer asked for it', async () => {
   db.userSettings.push({ userId: 'bob', preferences: { reading: { answerReceipts: 'always' } } });
   const ask = async (raw: Buffer, mode = 'automatic') => {
@@ -264,6 +285,23 @@ test('read receipt: automatic only when the signer asked for it', async () => {
     assert.deepEqual(await ask(copy), [409, 'RECEIPT_NOT_AUTOMATIC', 0], smime);
     assert.deepEqual(await ask(raw), [200, undefined, 1], smime);
     assert.deepEqual(await ask(copy, 'manual'), [200, undefined, 1], smime);
+  }
+});
+
+test('imported with a date before the withdrawal of the certificate: judged by the server clock', async () => {
+  const DAY = 86_400_000;
+  for (const smime of ['sign', 'encrypt']) {
+    jobs.clear();
+    await call('alice', 'POST', '/mail/send', { ...MAIL, smime });
+    await s.prisma.smimeKey.updateMany({ where: { userId: 'alice' }, data: { revokedAt: null } });
+    const at = new Date(Date.now() - 7 * DAY);
+    const add = async () => (await read('bob', (await s.storeRawInFolder({ mailboxId: 'mb-bob', folderId: 'bob-INBOX', raw: leaving(), flags: [], createdAt: at })).id)).smime;
+    assert.equal((await add())['status'], 'trusted', smime);
+    await s.prisma.smimeKey.updateMany({ where: { userId: 'alice' }, data: { revokedAt: new Date(Date.now() - DAY) } });
+    const now = await add();
+    assert.deepEqual([now['status'], now['reason'], now['signerName']], ['valid-untrusted', 'revoked', null], smime);
+    assert.ok(Date.now() - Date.parse(String(now['checkedAt'])) < 60_000);
+    await s.prisma.smimeKey.updateMany({ where: { userId: 'alice' }, data: { revokedAt: null } });
   }
 });
 

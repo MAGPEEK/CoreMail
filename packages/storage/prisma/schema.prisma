@@ -1177,6 +1177,9 @@ model CalendarEvent {
   // 9.4: "Anzeigen als" of the master — FREE | TENTATIVE | BUSY | OOF (iCal TRANSP +
   // X-MICROSOFT-CDO-BUSYSTATUS in icalData; overrides carry their own value there).
   showAs      String   @default("BUSY")
+  // 12.8.0: CATEGORIES of icalData, private to the owner. Older rows get them with their next change;
+  // readers take them from icalData.
+  categories  String[] @default([])
   // v3.18.25 A5: iMIP/iTIP — sequence counter is incremented on every UPDATE (subject,
   // date, attendee change). Mail clients only show
   // the HIGHEST sequence — old REPLY mails with a lower sequence are

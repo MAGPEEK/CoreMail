@@ -43,15 +43,15 @@ export class FixedWindowCounter {
   private readonly windows = new Map<string, { count: number; resetAt: number }>();
   private lastPrune = 0;
 
-  /** Counts one event; a key's window starts with its first event and lasts `windowMs`. */
-  hit(key: string, windowMs: number, now: number): { count: number; resetAt: number } {
+  /** Counts one event (or `cost` units); a key's window starts with its first event and lasts `windowMs`. */
+  hit(key: string, windowMs: number, now: number, cost = 1): { count: number; resetAt: number } {
     this.prune(now, windowMs);
     let w = this.windows.get(key);
     if (!w || w.resetAt <= now) {
       w = { count: 0, resetAt: now + windowMs };
       this.windows.set(key, w);
     }
-    w.count++;
+    w.count += cost;
     return w;
   }
 

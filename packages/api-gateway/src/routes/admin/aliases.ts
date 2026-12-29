@@ -23,6 +23,7 @@ import { addressCollision } from '../../lib/address-collision.js';
 import { allowDomain, requireInScope, scopeOf, scopeParam } from '../../middleware/admin-scope.js';
 import { aliasWhere } from '../../lib/admin-scope.js';
 import { canManageAccount } from '../../lib/rbac.js';
+import { smimeMailboxesChanged } from '../../lib/smime-jobs.js';
 
 const log = createLogger('admin:aliases');
 export const adminAliasesRouter: RouterType = Router();
@@ -155,6 +156,7 @@ adminAliasesRouter.post('/mailboxes/:id/aliases', userInScope, async (req: Reque
     select: ALIAS_SELECT,
   });
   log.info({ aliasId: alias.id, address: alias.address, target: 'user:' + user.id }, 'User alias created');
+  smimeMailboxesChanged(); // the certificate names the addresses of the mailbox
   res.status(201).json(alias);
 });
 
@@ -198,6 +200,7 @@ adminAliasesRouter.post('/shared-mailboxes/:id/aliases', sharedInScope, async (r
     select: ALIAS_SELECT,
   });
   log.info({ aliasId: alias.id, address: alias.address, target: 'shared:' + sm.id }, 'SharedMailbox alias created');
+  smimeMailboxesChanged();
   res.status(201).json(alias);
 });
 
@@ -225,6 +228,7 @@ adminAliasesRouter.patch('/aliases/:aliasId', async (req: Request, res: Response
     },
     select: ALIAS_SELECT,
   });
+  if (p.data.active !== undefined) smimeMailboxesChanged();
   res.json(updated);
 });
 
@@ -237,5 +241,6 @@ adminAliasesRouter.delete('/aliases/:aliasId', async (req: Request, res: Respons
   if (!allowAccountChange(req, res, existing.targetUser?.role)) return;
   await prisma.emailAlias.delete({ where: { id: aliasId } });
   log.info({ aliasId, address: existing.address }, 'Alias deleted');
+  smimeMailboxesChanged();
   res.status(204).end();
 });

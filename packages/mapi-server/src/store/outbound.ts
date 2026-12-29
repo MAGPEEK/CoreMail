@@ -6,7 +6,7 @@
  */
 import { Queue } from 'bullmq';
 import { createBullMqConnection } from '@coremail/core';
-import { buildOutboundJobOptions, loadQueueSettings } from '@coremail/storage/queue-options';
+import { addOutboundJob, buildOutboundJobOptions, loadQueueSettings } from '@coremail/storage/queue-options';
 
 export const OUTBOUND_QUEUE_NAME = 'smtp-outbound';
 
@@ -33,5 +33,5 @@ let queue: Queue | null = null;
 export async function enqueueRawOutbound(job: RawOutboundJob): Promise<void> {
   queue ??= new Queue(OUTBOUND_QUEUE_NAME, { connection: createBullMqConnection() });
   const settings = await loadQueueSettings();
-  await queue.add('send', job, { ...buildOutboundJobOptions(settings), jobId: job.messageId });
+  await addOutboundJob(queue, job, { ...buildOutboundJobOptions(settings), jobId: job.messageId });
 }

@@ -126,8 +126,8 @@ test('revocation list: parallel revocations are all in it, imported and expired 
   assert.ok(!listed(last, imported.certDer) && !listed(last, old.certDer));
   assert.equal(await admin.crlDue(), true, 'revoked just before the list: another gateway may not have seen it');
   await prisma.smimeKey.updateMany({ where: { notAfter: { gte: new Date() } }, data: { revokedAt: inDays(-1) } });
-  assert.equal(await admin.crlDue(Date.now() + 6 * DAY), false, 'the expired one does not make a list due');
-  assert.equal(await admin.crlDue(Date.now() + 8 * DAY), true);
+  assert.equal(await admin.crlDue(Date.now() + 0.9 * DAY), false, 'the expired one does not make a list due');
+  assert.equal(await admin.crlDue(Date.now() + 1.1 * DAY), true);
 });
 
 test('import: only addresses of the mailbox, only certificates that can sign, encrypt and are for mail', async () => {
@@ -200,6 +200,33 @@ test('maintenance: users and shared mailboxes, inactive ones not, a lost alias a
   assert.equal(await jobs.smimeRunning(), false);
   assert.deepEqual((await storage.listOwnCertificates(user(me)))[0]!.addresses, [me.email]);
   assert.ok((await actions()).filter((a) => a === 'smime.key.issue').length === 4);
+});
+
+test('maintenance: a deactivated mailbox loses its certificate, keeps its key, and gets a new one when it comes back', async () => {
+  const domain = await addDomain();
+  const [me, team] = [await addUser(domain, 'me'), await addShared(domain, 'team')];
+  await admin.createCa('Org', admin.SYSTEM);
+  await jobs.runSmimeMaintenance();
+  const [mine] = await storage.listOwnCertificates(user(me));
+  const [shared] = await storage.listOwnCertificates({ kind: 'shared', id: team.id });
+  await prisma.user.updateMany({ where: { id: me.id }, data: { active: false } });
+  await prisma.sharedMailbox.updateMany({ where: { id: team.id }, data: { active: false } });
+  redis.keys.set('smime:maintenance:lock', 'other gateway'); // needs no lock
+  await jobs.runSmimeMaintenance();
+  redis.keys.delete('smime:maintenance:lock');
+  const list = (await org()).crlDer!;
+  for (const cert of [mine!, shared!]) {
+    const now = (await prisma.smimeKey.findUnique({ where: { id: cert.id } }))!;
+    assert.deepEqual([now.status, now.revokeReason, !!now.keyEnc, listed(list, cert.certDer)], ['REVOKED', 'mailbox-deactivated', true, true]);
+  }
+  await assert.rejects(admin.importCertificate(await box(user(me)), Buffer.alloc(0), '', admin.SYSTEM), code('MAILBOX_INACTIVE'));
+  await jobs.runSmimeMaintenance();
+  assert.equal(await prisma.smimeKey.count(), 2, 'nothing is issued');
+  assert.equal((await actions()).filter((a) => a === 'smime.key.revoke').length, 2);
+  await prisma.user.updateMany({ where: { id: me.id }, data: { active: true } });
+  await jobs.runSmimeMaintenance();
+  const certs = await storage.listOwnCertificates(user(me));
+  assert.deepEqual(certs.map((c) => c.status).sort(), ['ACTIVE', 'REVOKED']);
 });
 
 test('maintenance: a request waits while another gateway holds the lock; an unreadable CA key ends it', async () => {

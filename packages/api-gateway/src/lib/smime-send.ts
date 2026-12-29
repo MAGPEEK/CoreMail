@@ -7,7 +7,7 @@
  */
 import { X509Certificate } from 'node:crypto';
 import {
-  prisma, certificateForAddress, contactCertificate, encryptEntity, listContactCertificates, listOwnCertificates, messageEntity,
+  prisma, certificateForAddress, contactCertificate, effectiveSendRate, encryptEntity, listContactCertificates, listOwnCertificates, loadMailFlowPolicy, loadSendRateSettings, messageEntity,
   replaceEntity, signEntity, signingKey, SmimeKeyUnreadableError, type OwnCertificate, type OwnKey, type RecipientCert, type SmimeOwner,
 } from '@coremail/storage';
 import { canonicalAddress, canonicalDomain } from '@coremail/storage/idn';
@@ -35,7 +35,7 @@ export interface SmimeSendInput {
   forwardOf: string | undefined;
 }
 export type SmimePlan = { mode: 'none' } | { mode: 'sign' | 'encrypt'; signer: OwnKey; recipients: RecipientCert[] };
-export type SmimePlanResult = { ok: true; plan: SmimePlan } | { ok: false; status: 409; body: { error: string; code: string; missing?: string[] } };
+export type SmimePlanResult = { ok: true; plan: SmimePlan } | { ok: false; status: 409 | 429; body: { error: string; code: string; missing?: string[]; retryAfter?: number } };
 
 const NONE: SmimePlanResult = { ok: true, plan: { mode: 'none' } };
 const TEXTS = {
@@ -87,14 +87,33 @@ async function hostedDomains(): Promise<Set<string>> {
 }
 const isInternal = (address: string, domains: Set<string>): boolean => domains.has(address.slice(address.lastIndexOf('@') + 1));
 
-async function recipientCerts(userId: string, addresses: string[]): Promise<{ certs: RecipientCert[]; missing: string[] }> {
+const HOUR = 3_600_000;
+const lookups = new Map<string, { until: number; addresses: Set<string> }>();
+
+/**
+ * Whether an address of this server exists and has a certificate is told for as many different
+ * addresses an hour as a user may write to. Returns the seconds to wait, 0 = counted.
+ * shortcut: counted per process, move it to Redis when several gateways serve the same users.
+ */
+export async function countLookups(userId: string, addresses: readonly string[]): Promise<number> {
+  const { recipientsPerHour } = effectiveSendRate(await loadSendRateSettings(), await loadMailFlowPolicy({ userId }).catch(() => null));
+  const now = Date.now();
+  for (const [id, w] of lookups) if (w.until <= now) lookups.delete(id);
+  const { until, addresses: before } = lookups.get(userId) ?? { until: now + HOUR, addresses: new Set<string>() };
+  const after = new Set([...before, ...addresses.map(canonicalAddress)]);
+  if (after.size > recipientsPerHour) return Math.ceil((until - now) / 1000);
+  lookups.set(userId, { until, addresses: after });
+  return 0;
+}
+
+async function recipientCerts(userId: string, addresses: string[]): Promise<{ certs: RecipientCert[]; missing: boolean }> {
   const certs: RecipientCert[] = [];
-  const missing: string[] = [];
+  let missing = false;
   for (const address of addresses) {
     const own = await certificateForAddress(address);
     const cert = own ? asRecipient(own) : await contactCertificate(userId, address);
     if (cert) certs.push(cert);
-    else missing.push(address);
+    else missing = true;
   }
   return { certs, missing };
 }
@@ -133,14 +152,23 @@ export async function planSmimeSend(i: SmimeSendInput): Promise<SmimePlanResult>
   if (!key) return asked ? refuse('SMIME_NO_OWN_CERT') : NONE;
 
   const addresses = [...new Set([...i.to, ...i.cc, ...i.bcc].map(canonicalAddress))];
+  if (asked === 'encrypt') {
+    // counted also when all are found: a send refused later (limit, size) has told it without a mail
+    const retryAfter = await countLookups(i.userId, addresses);
+    if (retryAfter) return { ok: false, status: 429, body: { error: 'Too many recipients looked up', code: 'SMIME_LOOKUP_LIMIT', retryAfter } };
+  }
   if (asked === 'encrypt' || (!asked && settings?.autoEncrypt && !i.bcc.length)) {
     const { certs, missing } = await recipientCerts(i.userId, addresses);
-    if (missing.length === 0) {
+    if (!missing) {
       // the sender too, so that every Sent copy opens
       const actor = i.fromOwner.kind === 'shared' ? (await listOwnCertificates({ kind: 'user', id: i.userId })).find((c) => usable(c)) : undefined;
       return { ok: true, plan: { mode: 'encrypt', signer: key, recipients: [...certs, asRecipient(key), ...(actor ? [asRecipient(actor)] : [])] } };
     }
-    if (asked) return refuse('SMIME_RECIPIENT_CERT_MISSING', missing);
+    if (asked) {
+      // as the marks say it: a refusal does not tell a hidden mailbox from an unknown address either
+      const states = await recipientStates(i.userId, addresses);
+      return refuse('SMIME_RECIPIENT_CERT_MISSING', states.filter((r) => r.state === 'missing' || r.state === 'expired').map((r) => r.address));
+    }
   }
   const domains = asked || signDefault !== 'internal' ? null : await hostedDomains();
   if (!asked && signDefault !== 'all' && !(domains && addresses.every((a) => isInternal(a, domains)))) return NONE;
@@ -159,14 +187,14 @@ export function applySmimePlan(rawMessage: Buffer, plan: SmimePlan, at: Date): B
 
 export type RecipientState = 'organisation' | 'verified' | 'accepted' | 'expired' | 'missing';
 
-/** `internal`: an address of a hosted domain, whether or not it has a certificate. */
+/** `internal`: an address of a hosted domain, whether or not it has a certificate. A hidden mailbox looks like an unknown address. */
 export async function recipientStates(userId: string, addresses: string[]): Promise<{ address: string; state: RecipientState; internal: boolean }[]> {
   const domains = await hostedDomains();
   const contacts = new Set((await listContactCertificates(userId)).map((c) => c.address));
   const out: { address: string; state: RecipientState; internal: boolean }[] = [];
   for (const address of addresses) {
     const canonical = canonicalAddress(address);
-    const own = await certificateForAddress(canonical);
+    const own = await certificateForAddress(canonical, new Date(), userId);
     const contact = own ? null : await contactCertificate(userId, canonical);
     const state = own ? 'organisation' : contact ? (contact.trust === 'VERIFIED' ? 'verified' : 'accepted') : contacts.has(canonical) ? 'expired' : 'missing';
     out.push({ address, state, internal: isInternal(canonical, domains) });

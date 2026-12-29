@@ -43,11 +43,13 @@ export interface ContextMenuProps {
   autoFocus?: boolean;
   /** Submenu only: ArrowLeft / Escape close it and return focus to its parent item. */
   onBack?: () => void;
+  /** Submenu only: box of its parent item. */
+  parent?: DOMRect;
 }
 
 const ITEM_SELECTOR = '[data-menuitem]';
 
-export function ContextMenu({ x, y, items, onClose, autoFocus = false, onBack }: ContextMenuProps) {
+export function ContextMenu({ x, y, items, onClose, autoFocus = false, onBack, parent }: ContextMenuProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ x, y });
   const [submenuFor, setSubmenuFor] = useState<{ index: number; rect: DOMRect; focus: boolean } | null>(null);
@@ -56,13 +58,19 @@ export function ContextMenu({ x, y, items, onClose, autoFocus = false, onBack }:
   // Auto-reposition when overflowing the viewport
   useLayoutEffect(() => {
     if (!ref.current) return;
-    const rect = ref.current.getBoundingClientRect();
+    // not getBoundingClientRect: the opening animation scales the box
+    const { offsetWidth: width, offsetHeight: height } = ref.current;
     let nx = x;
     let ny = y;
-    if (rect.right > window.innerWidth)  nx = window.innerWidth - rect.width - 8;
-    if (rect.bottom > window.innerHeight) ny = window.innerHeight - rect.height - 8;
+    if (x + width > window.innerWidth) {
+      const left = parent ? parent.left + 4 - width : 0;
+      nx = left >= 8 ? left : window.innerWidth - width - 8;
+      // no room beside the parent: below or above its item, never under the pointer (the click would hit an entry)
+      if (parent && left < 8) ny = parent.bottom + height <= window.innerHeight - 8 ? parent.bottom : parent.top - height;
+    }
+    if (ny + height > window.innerHeight) ny = window.innerHeight - height - 8;
     if (nx !== x || ny !== y) setPos({ x: Math.max(8, nx), y: Math.max(8, ny) });
-  }, [x, y]);
+  }, [x, y, parent]);
 
   // Outside click / Escape while focus is outside the menu (mouse use). Only the
   // top-level menu listens — a submenu shares its onClose, and keys inside a menu
@@ -223,6 +231,7 @@ export function ContextMenu({ x, y, items, onClose, autoFocus = false, onBack }:
               <ContextMenu
                 x={submenuFor.rect.right - 4}
                 y={submenuFor.rect.top}
+                parent={submenuFor.rect}
                 items={item.children!}
                 onClose={onClose}
                 autoFocus={submenuFor.focus}

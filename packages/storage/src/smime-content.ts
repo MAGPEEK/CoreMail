@@ -44,3 +44,12 @@ export function smimeEntity<T extends { mimeType: string; filename: string }>(
   if (!part || second) return null;
   return /^application\/(x-)?pkcs7-mime$/i.test(part.mimeType) || /^smime\.p7m$/i.test(part.filename) ? part : null;
 }
+
+/**
+ * For a message stored with an arrival time that a client or an archive gives: the server's
+ * clock, for the S/MIME check on the first read (it judges certificates at the arrival, and
+ * a withdrawn one must not become good again by a date in the past).
+ */
+export function importedSmimeMeta(m: Parameters<typeof smimeEntity>[0]): { smimeMeta?: string } {
+  return smimeEntity(m) || m.attachments.some(isSmimeSignaturePart) ? { smimeMeta: JSON.stringify({ skippedAt: new Date() }) } : {};
+}

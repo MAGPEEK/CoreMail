@@ -17,8 +17,9 @@
  * The smtp-server worker also runs a periodic cleaner (queue.clean) so that
  * changed retention values apply to jobs that were enqueued earlier.
  */
+import { randomUUID } from 'node:crypto';
 import { prisma } from './prisma/index.js';
-import { deleteObject } from './minio/index.js';
+import { deleteObject, outboundAttachKey, uploadBuffer } from './minio/index.js';
 
 export interface QueueSettingsLike {
   maxRetryAttempts: number;
@@ -217,14 +218,32 @@ export async function getOutboundJobOptions(): Promise<OutboundJobOptions> {
   return buildOutboundJobOptions(await loadQueueSettings());
 }
 
-// ── Stored attachments of outbound jobs ───────────────────────────────────────
+// ── Stored messages and attachments of outbound jobs ──────────────────────────
 
-type OutboundJobDataLike = { message?: { attachments?: Array<{ minioPath?: string }> } | null } | null | undefined;
+/** Longer finished messages (base64 characters) wait in the object store: Redis holds every job in memory, delivered ones for a day. */
+const MAX_INLINE_RAW = 128 * 1024;
+
+/**
+ * Adds a job to `smtp-outbound`. A long `rawMessage` (base64) goes to the object store and the
+ * job gets its key as `rawKey`. The object is deleted with the job's attachments; it stays when
+ * add() fails, because the job may be in the queue all the same (the expiry rule takes it).
+ */
+export async function addOutboundJob<D extends { messageId: string; rawMessage?: string | undefined }, O, R>(
+  queue: { add(name: 'send', data: D, opts: O): Promise<R> }, data: D, opts: O,
+): Promise<R> {
+  const { rawMessage, ...rest } = data;
+  if (!rawMessage || rawMessage.length <= MAX_INLINE_RAW) return queue.add('send', data, opts);
+  const rawKey = outboundAttachKey(data.messageId, `message-${randomUUID()}`); // of this job alone: several may carry the same messageId
+  await uploadBuffer(rawKey, Buffer.from(rawMessage, 'base64'), 'message/rfc822');
+  return queue.add('send', { ...rest, rawKey } as unknown as D, opts);
+}
+
+type OutboundJobDataLike = { rawKey?: string; message?: { attachments?: Array<{ minioPath?: string }> } | null } | null | undefined;
 type CleanState = 'completed' | 'wait' | 'delayed' | 'failed';
 
-/** Best effort: deletes the stored attachment copies of an outbound job (job.data). */
+/** Best effort: deletes the stored message and attachment copies of an outbound job (job.data). */
 export async function deleteOutboundAttachments(data: OutboundJobDataLike): Promise<void> {
-  const paths = (data?.message?.attachments ?? []).map((a) => a.minioPath).filter((p): p is string => !!p);
+  const paths = [data?.rawKey, ...(data?.message?.attachments ?? []).map((a) => a.minioPath)].filter((p): p is string => !!p);
   await Promise.allSettled(paths.map((p) => deleteObject(p)));
 }
 

@@ -26,7 +26,7 @@ export function parsedEvent(row: CalendarRow): { main: ParsedVEvent; overrides: 
       uid: row.uid, summary: row.summary, description: row.description, location: row.location,
       start: row.dtStart, end: row.dtEnd, allDay: row.allDay, tzid: null, rrule: row.rrule, exdates: [], rdates: [],
       recurrenceId: null, classification: row.classification === 'PRIVATE' || row.classification === 'CONFIDENTIAL' ? row.classification : 'PUBLIC',
-      status: row.status, sequence: row.sequence, organizer: row.organizer, attendees: [], showAs: 'BUSY', alarm: null,
+      status: row.status, sequence: row.sequence, organizer: row.organizer, attendees: [], showAs: 'BUSY', alarm: null, categories: [],
     },
     overrides: [],
   };
@@ -36,6 +36,8 @@ export interface EventColumns {
   icalData: string; summary: string; description: string; location: string; dtStart: Date; dtEnd: Date;
   allDay: boolean; rrule: string | null; recurring: boolean; classification: string; showAs: string;
   status: string; organizer: string | null; attendees: object[]; sequence?: number;
+  /** 12.8.0: private to the calendar's owner (granteeView). */
+  categories: string[];
 }
 
 /** Row columns derived from the calendar object (the same fields as CalDAV stores). */
@@ -59,6 +61,7 @@ export function columnsOf(icalData: string): EventColumns | null {
     organizer: ev.organizer,
     attendees: ev.attendees.map((a) => ({ ...a })),
     ...(ev.sequence !== null ? { sequence: ev.sequence } : {}),
+    categories: ev.categories,
   };
 }
 
@@ -105,16 +108,17 @@ export function schedulingChanged(before: ParsedVEvent, after: ParsedVEvent): bo
     || before.rrule !== after.rrule || emails(before) !== emails(after);
 }
 
-/** CATEGORIES of the master: every CATEGORIES property replaced by one with `values` (none: removed). */
+/** CATEGORIES of the event and its changed occurrences: every property replaced by one with `values` (none: removed). */
 export function setCategories(icalData: string, values: readonly string[]): string {
   const root = parseIcal(icalData);
-  const master = root ? findMainVEvent(root) : null;
-  if (!root || !master) return icalData;
-  const at = master.properties.findIndex((p) => p.name === 'CATEGORIES');
-  master.properties = master.properties.filter((p) => p.name !== 'CATEGORIES');
-  if (values.length > 0) {
-    const prop = { name: 'CATEGORIES', params: {}, value: values.map(escapeText).join(',') };
-    master.properties.splice(at >= 0 ? at : master.properties.length, 0, prop);
+  if (!root || !findMainVEvent(root)) return icalData;
+  for (const ev of root.name === 'VEVENT' ? [root] : root.components.filter((c) => c.name === 'VEVENT')) {
+    const at = ev.properties.findIndex((p) => p.name === 'CATEGORIES');
+    ev.properties = ev.properties.filter((p) => p.name !== 'CATEGORIES');
+    if (values.length > 0) {
+      const prop = { name: 'CATEGORIES', params: {}, value: values.map(escapeText).join(',') };
+      ev.properties.splice(at >= 0 ? at : ev.properties.length, 0, prop);
+    }
   }
   return serializeComponent(root) + '\r\n';
 }

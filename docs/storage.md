@@ -50,7 +50,8 @@ OBJECT_STORAGE=filesystem          # filesystem | minio | s3   (unset = minio)
 
 Layout: object keys map 1:1 to files — `raw/<aa>/<sha256>.eml` (content-addressed raw
 messages, sharded by the first two hex digits), `attachments/<messageId>/<n>-<sha16>`,
-`quarantine/<id>.eml`, `outbound-queue/<jobId>/<n>`, `jmap-upload/<account>/<blob>`.
+`quarantine/<id>.eml`, `outbound-queue/<jobId>/<n>` (attachments) or `…/message-<uuid>`
+(a finished message over 96 KB: signed, encrypted or submitted by a mail program), `jmap-upload/<account>/<blob>`.
 
 Guarantees:
 - **Atomic writes** — temp file `.tmp-*` in the target directory, `fsync`, `rename`, `fsync` of the
@@ -62,7 +63,8 @@ Guarantees:
   bind mount to `node` on the first start.
 - Large messages are streamed (never held in memory as a whole).
 - **Expiry** — a cleaner in the api-gateway (every 6 h, Redis lock `storage:cleaner:lock`, one run
-  per installation) deletes `outbound-queue/` after 7 days, `jmap-upload/` after 7 days,
+  per installation) deletes `outbound-queue/` after 400 days (mail can be
+  scheduled a year ahead; the sender deletes its objects itself), `jmap-upload/` after 7 days,
   `quarantine/` after 90 days — the same rules as the S3 lifecycle policy.
 - **Backups are not covered.** The lifecycle policy also has a 365-day rule for the prefix
   `backups/` of the mail object store, but nothing writes there. The built-in backups live in their

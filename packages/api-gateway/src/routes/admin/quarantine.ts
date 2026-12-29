@@ -10,7 +10,7 @@
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { prisma, downloadBuffer, quarantineEnvelope } from '@coremail/storage';
-import { getOutboundJobOptions } from '@coremail/storage/queue-options';
+import { addOutboundJob, getOutboundJobOptions } from '@coremail/storage/queue-options';
 import { createLogger, createBullMqConnection } from '@coremail/core';
 import { Queue } from 'bullmq';
 import { domainVariants } from '@coremail/storage/idn';
@@ -50,7 +50,7 @@ const releaseDeps: ReleaseDeps = {
   },
   download: (path) => downloadBuffer(path),
   enqueue: async (job: ReleaseJob) => {
-    const added = await getOutboundQueue().add('send', job, {
+    const added = await addOutboundJob(getOutboundQueue(), job, {
       ...(await getOutboundJobOptions()),
       jobId: job.messageId,
     });

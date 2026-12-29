@@ -16,7 +16,7 @@ process.env['LOG_LEVEL'] = 'error';
   user: { findMany: async () => [] },
 };
 
-const { deliverOutboundJob, handleFailedJob } = await import('./queue.js');
+const { deliverOutboundJob, handleFailedJob, rawOfJob } = await import('./queue.js');
 const { UnrecoverableError } = await import('bullmq');
 type Deps = Parameters<typeof deliverOutboundJob>[2];
 type Job = Parameters<typeof deliverOutboundJob>[0];
@@ -126,6 +126,32 @@ test('final failure keeps the queued attachments (the admin Retry of a dead lett
     const r = handleFailedJob({ ...j, attemptsMade: 5 }, new Error('451 4.3.0 try later'), h.deps);
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(r.final, true);
+    assert.deepEqual(deleted, []);
+  } finally {
+    globalThis.__objectStore = undefined;
+  }
+});
+
+test('a message in the object store: read for every attempt and for the bounce, kept with the dead letter', async () => {
+  const raw = Buffer.from('Message-ID: <big@x>\r\nSubject: Big\r\n\r\nx\r\n');
+  const deleted: string[] = [];
+  let readable = true;
+  globalThis.__objectStore = {
+    get: async () => { if (!readable) throw new Error('store down'); return raw; }, delete: async (k: string) => { deleted.push(k); },
+  } as unknown as typeof globalThis.__objectStore;
+  try {
+    assert.ok((await rawOfJob({ rawKey: 'outbound-queue/m1/message-1' }))!.equals(raw));
+    assert.equal((await rawOfJob({ rawMessage: raw.toString('base64') }))!.length, raw.length, 'jobs of earlier versions');
+    assert.equal(await rawOfJob({}), null);
+    for (readable of [true, false]) {
+      const h = harness([]);
+      const j = job(['grey@ext.test']);
+      j.data = { messageId: 'm1', from: 'alice@ext.test', to: j.data.to, rawKey: 'outbound-queue/m1/message-1' };
+      handleFailedJob({ ...j, attemptsMade: 5 }, new Error('451 4.3.0 try later'), h.deps);
+      await new Promise<void>((resolve) => { setTimeout(resolve, 20); });
+      assert.deepEqual([h.bounces.length, h.bounces[0]!.originalSubject, h.bounces[0]!.originalRaw?.length], [1, readable ? 'Big' : '', readable ? raw.length : undefined]);
+    }
+    await assert.rejects(rawOfJob({ rawKey: 'outbound-queue/m1/message-1' }), /store down/, 'an ordinary error: retried');
     assert.deepEqual(deleted, []);
   } finally {
     globalThis.__objectStore = undefined;

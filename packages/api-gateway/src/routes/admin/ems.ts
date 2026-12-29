@@ -193,7 +193,10 @@ adminEmsRouter.put('/mailboxes/:identity', async (req: Request, res: Response) =
   if (IsEnabled === false && user.active) await revokeAllSessions(user.id, { reason: 'deactivated' });
   else if (IsEnabled !== undefined && IsEnabled !== user.active) await publishUserAuthChange(user.id, 'reactivated');
   // 10.12.1: delegates and folder grantees lose (or regain) the mailbox at once
-  if (IsEnabled !== undefined && IsEnabled !== user.active) await publishPermissionChange(await ownerMailboxGrantees(user.id));
+  if (IsEnabled !== undefined && IsEnabled !== user.active) {
+    smimeMailboxesChanged(); // its certificate is revoked, or a new one issued
+    await publishPermissionChange(await ownerMailboxGrantees(user.id));
+  }
   res.json({ Identity: user.id, Result: 'Success' });
 });
 

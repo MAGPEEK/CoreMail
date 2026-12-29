@@ -43,7 +43,7 @@ import { isoDateTime } from '../lib/zod-compat.js';
 import type { SendMailOptions } from 'nodemailer';
 import {
   prisma, parseRawMessage, storeRawMessage, truncateBodyColumn, attachmentKey, uploadBuffer,
-  downloadBuffer, deleteObject, loadRawMessage, createMessageInThread, threadForNewMessage, expunge, moveMessages, touchMessages,
+  downloadBuffer, deleteOutboundAttachments, loadRawMessage, createMessageInThread, threadForNewMessage, expunge, moveMessages, touchMessages,
   nextModSeq, parseDraftFields, draftSenderMode, encodeDraftPending, DRAFTS_FOLDER, DRAFT_FLAG, DRAFT_PENDING_HEADER,
   DRAFT_SMIME_HEADER, DRAFT_FORWARD_HEADER, SUPERSEDED_DRAFT_FLAG, hideDraftUntilSent, restoreMessages, storeRawInFolder,
   supersedeDraftVersion, releaseUnreferencedObjects, checkReceiveQuota, importanceMailOption, sensitivityHeaders,
@@ -664,8 +664,8 @@ draftsRouter.post('/:id/unsend', async (req: Request, res: Response) => {
     res.status(409).json({ error: 'Nachricht wird bereits gesendet', state });
     return;
   }
-  // finished without a draft behind it (POST /mail/send): nothing that could be edited again
-  if (!hidden && msg.folderId !== drafts.id && 'rawMessage' in job.data) {
+  // finished (signed or encrypted) without a draft behind it (POST /mail/send): nothing that could be edited again
+  if (!hidden && msg.folderId !== drafts.id && !('message' in job.data)) {
     res.status(409).json({ error: 'Eine signierte oder verschlüsselte Nachricht lässt sich nur abbrechen, nicht wieder bearbeiten', code: 'SMIME_NOT_EDITABLE' });
     return;
   }
@@ -676,9 +676,7 @@ draftsRouter.post('/:id/unsend', async (req: Request, res: Response) => {
     res.status(409).json({ error: 'Nachricht wird bereits gesendet' });
     return;
   }
-  // Outbound copies of the attachments are no longer needed
-  const queued = (job.data as { message?: { attachments?: Array<{ minioPath: string }> } }).message?.attachments ?? [];
-  await Promise.allSettled(queued.map((a) => deleteObject(a.minioPath)));
+  await deleteOutboundAttachments(job.data);
 
   if (hidden && msg.id !== hidden.id) {
     const released = await prisma.$transaction(async (tx) => {

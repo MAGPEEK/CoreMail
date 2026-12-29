@@ -5,13 +5,14 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { installFakePrisma, setTestEnv } from '../test-support/fake-prisma.js';
-import { addKey, resetSmime, smimeModels } from '../test-support/smime-tables.js';
+import { addKey, hideFromAddressList, resetSmime, smimeModels } from '../test-support/smime-tables.js';
 import { testCertificate } from '@coremail/storage/smime/testing/smime-cert';
 
 setTestEnv();
 type Row = Record<string, unknown>;
 let settings: Row | null = null;
 let quoted: Row[] = [];
+let recipientsPerHour = 1000;
 installFakePrisma({
   ...smimeModels,
   domain: { findMany: () => [{ name: 'x.test' }, { name: 'two.test' }] },
@@ -22,9 +23,10 @@ installFakePrisma({
     return quoted.filter((m) => ids.includes(m['id']) || ids.includes(m['messageId'])).filter((m) => !w['folder'] || m['mine']);
   } },
   folder: { findFirst: () => null, findUnique: () => null },
+  serverSettings: { findUnique: () => ({ sendRateRecipientsPerHour: recipientsPerHour }) },
 });
 const s = await import('@coremail/storage');
-const { planSmimeSend, applySmimePlan, recipientStates, hasOwnCertificate } = await import('./smime-send.js');
+const { countLookups, planSmimeSend, applySmimePlan, recipientStates, hasOwnCertificate } = await import('./smime-send.js');
 
 const ME = { kind: 'user', id: 'alice' } as const;
 const TEAM = { kind: 'shared', id: 'team' } as const;
@@ -117,6 +119,39 @@ test('reply and forward of encrypted mail: encrypted, or the user says so', asyn
   }
   for (const ref of [{ inReplyTo: 'plain' }, { inReplyTo: 'gone' }, { inReplyTo: '@' }, { inReplyTo: 'foreign' }, { forwardOf: ' ' }]) {
     assert.equal(await outcome(ref), 'none', JSON.stringify(ref));
+  }
+});
+
+test('a mailbox hidden from the address list looks like an unknown address until the mail goes out', async () => {
+  await hideFromAddressList('bob');
+  const state = async (user: string, a: string) => (await recipientStates(user, [a]))[0]!.state;
+  assert.deepEqual([await state('alice', 'bob@x.test'), await state('alice', 'nobody@x.test'), await state('bob', 'bob@x.test')], ['missing', 'missing', 'organisation']);
+  const missing = async (to: string[]) => { const r = await planSmimeSend(input({ requested: 'encrypt', to })); return r.ok ? r.plan.mode : r.body.missing; };
+  assert.deepEqual(await missing(['bob@x.test', 'carol@x.test']), ['bob@x.test', 'carol@x.test']);
+  assert.equal(await missing(['bob@x.test']), 'encrypt', 'a real mail reaches him encrypted');
+});
+
+test('lookups: as many different addresses an hour as the send limit has recipients', async () => {
+  s.clearSendRateSettingsCache();
+  recipientsPerHour = 5;
+  try {
+    const four = ['a@x.test', 'b@x.test', 'c@x.test', 'd@x.test'];
+    assert.equal(await countLookups('eve', four), 0);
+    assert.equal(await countLookups('eve', [...four, 'E@x.test']), 0, 'the same ones again are free');
+    const wait = await countLookups('eve', ['f@x.test']);
+    assert.ok(wait > 3500 && wait <= 3600);
+    assert.equal(await countLookups('eve', ['e@x.test']), 0);
+    assert.equal(await countLookups('mallory', four), 0, 'each user on its own');
+
+    // a send tells the same as the lookup and counts like it, also when everybody has a certificate
+    const outcomes: string[] = [];
+    for (let n = 0; n < 7; n++) outcomes.push(await outcome({ userId: 'trudy', requested: 'encrypt', to: [`n${n}@x.test`] }));
+    assert.deepEqual(outcomes, [...Array<string>(5).fill('SMIME_RECIPIENT_CERT_MISSING'), 'SMIME_LOOKUP_LIMIT', 'SMIME_LOOKUP_LIMIT']);
+    assert.equal(await outcome({ userId: 'trudy', requested: 'encrypt' }), 'SMIME_LOOKUP_LIMIT', 'the answer does not depend on the address');
+    assert.equal(await outcome({ userId: 'trudy', requested: 'sign' }), 'sign');
+  } finally {
+    recipientsPerHour = 1000;
+    s.clearSendRateSettingsCache();
   }
 });
 

@@ -8,8 +8,13 @@ export function isVcardFile(f: { name?: string | null | undefined; type?: string
 
 /** File name of an exported contact (the server names its download the same way: api-gateway lib/vcard-export.ts). */
 export function vcardFileName(name: string): string {
+  return exportFileName(name, 'Kontakt', 'vcf');
+}
+
+/** `name.ext` without what a file name must not hold (`fallback`: nothing is left). */
+export function exportFileName(name: string, fallback: string, ext: string): string {
   const clean = [...name.replace(/[\p{C}<>:"/\\|?*]/gu, ' ').replace(/\s+/g, ' ').trim()].slice(0, 80).join('').replace(/^[. ]+|[. ]+$/g, '');
-  return `${clean || 'Kontakt'}.vcf`;
+  return `${clean || fallback}.${ext}`;
 }
 
 /** One card of POST /contacts/import/preview. */

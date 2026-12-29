@@ -29,7 +29,7 @@ export const DECLINED_FLAG = '$MeetingDeclined';
 
 export const invitationRouter: RouterType = Router();
 
-const AnswerSchema = z.object({ answer: z.enum(['ACCEPTED', 'TENTATIVE', 'DECLINED']) }).strict();
+export const AnswerSchema = z.object({ answer: z.enum(['ACCEPTED', 'TENTATIVE', 'DECLINED']) }).strict();
 
 const REFUSED: Record<InvitationStoreError, string> = {
   'own-meeting': 'Sie sind selbst Organisator dieses Termins',
@@ -42,6 +42,8 @@ const REFUSED: Record<InvitationStoreError, string> = {
   conflict: 'Der Termin wurde gerade geändert. Bitte noch einmal versuchen.',
 };
 
+const refuse = (res: Response, reason: InvitationStoreError): void => { res.status(409).json({ error: REFUSED[reason], code: 'INVITATION_REFUSED', reason }); };
+
 type OwnMessage = { id: string; folderId: string; flags: string[]; folder: { mailboxId: string; name: string } };
 
 /** An invitee's answer to the organizer, sent as mail of the account (also: a meeting deleted in the calendar). */
@@ -49,6 +51,36 @@ export async function queueInvitationReply(userId: string, reply: ReturnType<typ
   await getOutboundQueue().add('send', {
     messageId: `invitation-${crypto.randomUUID()}`, from: reply.from, to: [reply.to], senderUserId: userId, rawMessage: reply.raw.toString('base64'),
   }, await getOutboundJobOptions());
+}
+
+/**
+ * Store an answer in the user's calendar and mail it to the organizer (mail buttons and calendar menu). Null:
+ * refused, the request is answered; false: stored, but the organizer could not be informed.
+ */
+export async function answerInvitation(
+  req: Request, res: Response, invitation: Invitation, answer: z.infer<typeof AnswerSchema>['answer'], onStored?: () => Promise<unknown>,
+): Promise<boolean | null> {
+  const { userId } = req.apiUser!;
+  const { language } = (await loadPreferences(userId)).regional;
+  // the answer is mail the account sends: quota and hourly send rate come before the calendar write
+  const quota = await checkSendQuota(userId);
+  if (!quota.allowed) { res.status(403).json({ error: quota.message, code: 'MAILBOX_QUOTA_EXCEEDED' }); return null; }
+  const rate = await consumeSendRate({ userId, recipients: 1, protocol: 'calendar', ...(req.ip ? { ipAddress: req.ip } : {}) });
+  if (!rate.allowed) {
+    res.setHeader('Retry-After', String(rate.retryAfterSec));
+    res.status(429).json({ error: 'Sendelimit erreicht — die Antwort wurde nicht gesendet', code: 'SEND_RATE_LIMITED', reason: rate.reason, limit: rate.limit, retryAfter: rate.retryAfterSec });
+    return null;
+  }
+  const stored = await storeInvitationAnswer(invitation, answer);
+  if (!stored.ok) { refuse(res, stored.reason); return null; }
+  await onStored?.();
+  try {
+    await queueInvitationReply(userId, invitationReply(invitation, answer, language));
+    return true;
+  } catch (err) {
+    log.error({ err, userId, uid: invitation.request.event.uid }, 'Invitation answer stored but not queued');
+    return false;
+  }
 }
 
 /** The message and its invitation or cancellation; answers the request itself (null) when there is none to show. */
@@ -110,33 +142,15 @@ invitationRouter.post('/messages/:id/invitation', requireAuth, async (req: Reque
   if (!found) return;
   const { msg, invitation } = found;
   if (!invitation) { res.status(409).json({ error: 'Dieser Termin wurde abgesagt', code: 'NO_INVITATION' }); return; }
-  const refuse = (reason: InvitationStoreError) => { res.status(409).json({ error: REFUSED[reason], code: 'INVITATION_REFUSED', reason }); };
-  if (invitation.problem && !(invitation.problem === 'single-occurrence' && answer === 'DECLINED')) { refuse(invitation.problem); return; }
-  const { language } = (await loadPreferences(userId)).regional;
+  if (invitation.problem && !(invitation.problem === 'single-occurrence' && answer === 'DECLINED')) { refuse(res, invitation.problem); return; }
 
-  // the answer is mail the account sends: quota and hourly send rate come before the calendar write
-  const quota = await checkSendQuota(userId);
-  if (!quota.allowed) { res.status(403).json({ error: quota.message, code: 'MAILBOX_QUOTA_EXCEEDED' }); return; }
-  const rate = await consumeSendRate({ userId, recipients: 1, protocol: 'calendar', ...(req.ip ? { ipAddress: req.ip } : {}) });
-  if (!rate.allowed) {
-    res.setHeader('Retry-After', String(rate.retryAfterSec));
-    res.status(429).json({ error: 'Sendelimit erreicht — die Antwort wurde nicht gesendet', code: 'SEND_RATE_LIMITED', reason: rate.reason, limit: rate.limit, retryAfter: rate.retryAfterSec });
-    return;
-  }
-
-  const stored = await storeInvitationAnswer(invitation, answer);
-  if (!stored.ok) { refuse(stored.reason); return; }
-  await prisma.$transaction((tx) => modifyFlags(tx, [msg.id], (flags) => {
+  const sent = await answerInvitation(req, res, invitation, answer, () => prisma.$transaction((tx) => modifyFlags(tx, [msg.id], (flags) => {
     const rest = flags.filter((f) => f !== DECLINED_FLAG);
     if (answer === 'DECLINED') return flags.includes(DECLINED_FLAG) ? null : [...rest, DECLINED_FLAG];
     return rest.length === flags.length ? null : rest;
-  }, { mailboxId: msg.folder.mailboxId }));
-
-  const reply = invitationReply(invitation, answer, language);
-  try {
-    await queueInvitationReply(userId, reply);
-  } catch (err) {
-    log.error({ err, userId, id: msg.id }, 'Invitation answer stored but not queued');
+  }, { mailboxId: msg.folder.mailboxId })));
+  if (sent === null) return;
+  if (!sent) {
     res.status(503).json({ error: 'Der Kalender ist aktualisiert, aber der Absender wurde nicht informiert. Bitte noch einmal antworten.', code: 'REPLY_NOT_SENT' });
     return;
   }

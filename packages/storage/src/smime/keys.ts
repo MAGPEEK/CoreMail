@@ -12,6 +12,7 @@
 import { X509Certificate, type KeyObject } from 'node:crypto';
 import type { Prisma, SmimeKey } from '@prisma/client';
 import { addressVariants, canonicalAddress } from '../idn.js';
+import { GAL_VISIBLE_WHERE } from '../gal-visible.js';
 import { prisma } from '../prisma/index.js';
 import { parseCert } from './cms-verify.js';
 import {
@@ -147,11 +148,18 @@ export async function decryptionKey(owner: SmimeOwner, ids: readonly RecipientId
   return null;
 }
 
-/** The certificate to encrypt to for an address of this server (mailbox or alias); null for any other address. */
-export async function certificateForAddress(address: string, at = new Date()): Promise<OwnCertificate | null> {
+/**
+ * The certificate to encrypt to for an address of this server (mailbox or alias); null for any
+ * other address. `shownTo`: null also for a mailbox hidden from the address list, unless it is this
+ * user's own or the user has a right on it.
+ */
+export async function certificateForAddress(address: string, at = new Date(), shownTo?: string): Promise<OwnCertificate | null> {
   const spellings = { in: addressVariants(canonicalAddress(address)) };
   const receives = { active: true, OR: [{ email: spellings }, { aliases: { some: { address: spellings, active: true } } }] };
-  const row = await prisma.smimeKey.findFirst({ where: { ...usableAt(at), OR: [{ user: receives }, { shared: receives }] } });
+  const granted = { mailbox: { is: { OR: [{ delegates: { some: { granteeId: shownTo! } } }, { folderPermissions: { some: { granteeId: shownTo!, rights: { not: 0 } } } }] } } };
+  const user = shownTo === undefined ? receives : { ...receives, AND: [{ OR: [GAL_VISIBLE_WHERE, { id: shownTo }, granted] }] };
+  const shared = shownTo === undefined ? receives : { ...receives, AND: [{ OR: [GAL_VISIBLE_WHERE, { permissions: { some: { userId: shownTo } } }, granted] }] };
+  const row = await prisma.smimeKey.findFirst({ where: { ...usableAt(at), OR: [{ user }, { shared }] } });
   return row && toCertificate(row);
 }
 

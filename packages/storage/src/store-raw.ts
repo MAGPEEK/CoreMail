@@ -25,6 +25,7 @@ import { truncateBodyColumn } from './raw-message.js';
 import { createMessageInThread, threadForNewMessage } from './thread.js';
 import { deferMailboxChanges } from './realtime/change-scope.js';
 import { attachmentKey, uploadBuffer } from './minio/index.js';
+import { importedSmimeMeta } from './smime-content.js';
 
 const log = createLogger('storage:store-raw');
 
@@ -72,7 +73,7 @@ async function store(opts: StoreRawOptions): Promise<Message> {
       bodyHtml: truncateBodyColumn(parsed.bodyHtml),
       rawSize: opts.raw.length,
       storagePath,
-      ...(opts.createdAt ? { createdAt: opts.createdAt } : {}),
+      ...(opts.createdAt ? { createdAt: opts.createdAt, ...importedSmimeMeta(parsed) } : {}),
       ...opts.scheduled,
     }, thread);
     await tx.folder.update({

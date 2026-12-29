@@ -21,7 +21,7 @@
  */
 import { createHash } from 'node:crypto';
 import {
-  prisma, createMessage, parseRawMessage, storeRawMessage, truncateBodyColumn, rawContentKey,
+  prisma, createMessage, parseRawMessage, storeRawMessage, truncateBodyColumn, importedSmimeMeta, rawContentKey,
   attachmentKey, uploadBuffer, reservedFolderPrefix, announceFolderListChange,
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
@@ -325,6 +325,7 @@ export async function restoreItems(
           rawSize: raw.length,
           storagePath,
           createdAt: restoredInternalDate(item.internalDate, raw, restoredAt),
+          ...importedSmimeMeta(parsed),
           // Retention gives the restored item a grace period from now (retention/expiry.ts)
           restoredAt,
         });

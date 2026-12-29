@@ -169,7 +169,7 @@ export function replyIcs(logon: LogonState, content: AppointmentContent, partsta
       uid: target.uid, summary: r.str(Tag.NormalizedSubject) ?? r.str(Tag.Subject) ?? '', description: '', location: r.nStr(Named.Location) ?? '',
       start, end, allDay: r.nBool(Named.AppointmentSubType) ?? false, tzid: null, rrule: null, exdates: [], rdates: [],
       recurrenceId: target.instance ? { date: target.instance, dateOnly: false, tzid: null } : null, classification: 'PUBLIC', status: null,
-      sequence: messageSequence, organizer: organizer?.email ?? null, attendees: [], showAs: 'BUSY', alarm: null,
+      sequence: messageSequence, organizer: organizer?.email ?? null, attendees: [], showAs: 'BUSY', alarm: null, categories: [],
     };
   }
   if (!event.organizer) throw new MeetingError('a meeting response without an organizer');

@@ -93,10 +93,22 @@ test('10.9.3: a failing attachment upload after the row is committed does not fa
   }
 });
 
+test('S/MIME mail with a given arrival time carries the server clock for the check of its certificate', async () => {
+  for (const type of ['application/pkcs7-mime; name="smime.p7m"', 'multipart/signed; boundary="b"']) {
+    const raw = Buffer.from(`From: a@x.test\r\nMIME-Version: 1.0\r\nContent-Type: ${type}\r\n\r\n--b\r\n\r\nx\r\n--b\r\nContent-Type: application/pkcs7-signature; name="smime.p7s"\r\n\r\nx\r\n--b--\r\n`);
+    const store = (createdAt?: Date) => storeRawInFolder({ mailboxId: 'mb1', folderId: 'sent', raw, flags: [], ...(createdAt ? { createdAt } : {}) });
+    const { skippedAt, ...rest } = JSON.parse(String((await store(new Date('2020-01-01'))).smimeMeta)) as Record<string, unknown>;
+    assert.ok(Date.now() - Date.parse(String(skippedAt)) < 60_000, type);
+    assert.deepEqual(rest, {}, 'no verdict');
+    assert.equal((await store()).smimeMeta ?? null, null, 'its createdAt is the server clock');
+  }
+});
+
 test('10.9.6 (JMAP) + conversation view: createdAt kept; the thread is set with the row', async () => {
   const at = new Date('2026-01-02T03:04:05Z');
   const root = await storeRawInFolder({ mailboxId: 'mb1', folderId: 'sent', raw: RAW, flags: [], createdAt: at });
   assert.equal(root.createdAt.getTime(), at.getTime());
+  assert.equal(root.smimeMeta ?? null, null);
   assert.equal(root.threadId, root.id, 'nothing known: own thread root');
   assert.equal(db.messages.find((m) => m['id'] === root.id)!['threadId'], root.id);
   const reply = Buffer.from(RAW.toString('latin1').replace('Subject: Hello', 'Subject: Other')

@@ -3,10 +3,11 @@
  * for the webmail (REST) and ActiveSync MeetingResponse:
  *  - `loadInvitation()`        — the request, what the user's calendar holds of it, why it cannot be answered
  *  - `storeInvitationAnswer()` — the event created / updated with the own PARTSTAT, or removed (decline)
+ *  - `storedInvitation()`      — 12.8.0: the same for a meeting answered in the calendar, without its mail
  *  - `invitationReply()`       — the iTIP REPLY mail to the organizer (the caller queues it and counts the send rate)
  */
 import { createLogger } from '@coremail/core';
-import { getProperty, parseCalendarObject, parseDateProperty, parseIcal, patchVEvent, sameEventText, type ParsedVEvent } from '@coremail/core/calendar';
+import { getProperty, normClass, parseCalendarObject, parseDateProperty, parseIcal, patchVEvent, sameEventText, stricterClassification, type ParsedVEvent } from '@coremail/core/calendar';
 import { eventDescriptionHtml, excludeOccurrence, isSeriesOccurrence, restoreOccurrence, upsertOccurrence } from '@coremail/core/calendar-exceptions';
 import { eventOverlapsRange, recurrenceRuleProblem, type StoredEventLike } from '@coremail/core/recurrence';
 import { prisma } from '../prisma/index.js';
@@ -16,6 +17,7 @@ import {
   type ITipPartstat, type ITipRequest,
 } from '../itip-reply.js';
 import { isCancelled } from './cancelled-meetings.js';
+import { setCategories } from './event-ical.js';
 import { insertCalendarEvent, removeCalendarEvent, saveCalendarEvent } from './event-store.js';
 import { descriptionHtmlOfMail } from './formatted-text.js';
 
@@ -43,8 +45,8 @@ type Change = 'replace' | 'answer-only' | 'occurrence' | 'occurrence-answer';
 
 export interface Invitation {
   request: ITipRequest;
-  /** The mail (its HTML becomes the formatted text of the event). */
-  raw: Buffer;
+  /** The mail (its HTML becomes the formatted text of the event); absent: answered in the calendar. */
+  raw?: Buffer;
   /** Bare address of the organizer (the REPLY goes there). */
   organizer: string;
   responder: { email: string; name?: string };
@@ -176,15 +178,17 @@ export async function storeInvitationAnswer(inv: Invitation, partstat: ITipParts
   const changeKey = Date.now().toString(36);
   const attendees = attendeesWithResponse(ev, responder.email, partstat);
   // without a plain text there is nothing the user could edit to get rid of the formatted one
-  const descriptionHtml = partstat === 'DECLINED' ? undefined : !ev.description.trim() ? null : (await descriptionHtmlOfMail(inv.raw)) ?? eventDescriptionHtml(request.vcal) ?? undefined;
+  const descriptionHtml = partstat === 'DECLINED' ? undefined : !ev.description.trim() ? null : (inv.raw && await descriptionHtmlOfMail(inv.raw)) ?? eventDescriptionHtml(request.vcal) ?? undefined;
   // an event answered before 12.7.1 gets the formatted text now, unless its text was edited
   const missingHtml = (held: ParsedVEvent, occurrence?: Date) =>
     descriptionHtml && sameEventText(held.description, ev.description) && !eventDescriptionHtml(existing!.icalData, occurrence) ? { descriptionHtml } : {};
 
   if (existing && (inv.change === 'occurrence' || inv.change === 'occurrence-answer')) {
     const id = ev.recurrenceId!.date;
-    const held = inv.change === 'occurrence-answer' && partstat !== 'DECLINED'
-      ? parseCalendarObject(existing.icalData)?.overrides.find((o) => o.recurrenceId!.date.getTime() === id.getTime()) : undefined;
+    const stored = parseCalendarObject(existing.icalData);
+    const changed = stored?.overrides.find((o) => o.recurrenceId!.date.getTime() === id.getTime());
+    // a date without changes of its own (answered in the calendar) is still the series'
+    const held = inv.change === 'occurrence-answer' && partstat !== 'DECLINED' ? changed ?? stored?.main : undefined;
     if (held) {
       const icalData = upsertOccurrence(existing.icalData, id, {
         attendees: attendeesWithResponse(held, responder.email, partstat),
@@ -198,6 +202,8 @@ export async function storeInvitationAnswer(inv: Invitation, partstat: ITipParts
       : upsertOccurrence(restoreOccurrence(existing.icalData, id) ?? existing.icalData, id, {
         summary: ev.summary, description: ev.description, descriptionHtml: descriptionHtml ?? null, location: ev.location, start: ev.start, end: ev.end, allDay: ev.allDay,
         sequence: ev.sequence ?? 0, attendees, showAs: partstat === 'TENTATIVE' ? 'TENTATIVE' : ev.showAs,
+        // the invitee marked this date private: the organizer's update does not undo that
+        ...(changed ? { classification: changed.classification } : {}),
       });
     if (!icalData) return { ok: false, reason: 'single-occurrence' };
     return written(await saveCalendarEvent({ event: existing, icalData: withRequestStamp(icalData, request.vcal, id), keepColumns: true, overrides: { changeKey }, ...at }));
@@ -230,7 +236,8 @@ export async function storeInvitationAnswer(inv: Invitation, partstat: ITipParts
     log.warn({ userId, uid: ev.uid, ruleProblem }, 'invitation with an unsafe recurrence rule — refused');
     return { ok: false, reason: 'unsafe-rule' };
   }
-  const icalData = calendarObjectForInvitee(request, responder.email, partstat, descriptionHtml);
+  const fresh = calendarObjectForInvitee(request, responder.email, partstat, descriptionHtml);
+  const icalData = existing ? withOwnMarks(fresh, existing) : fresh;
   // the columns come from the stored object, except the user's answer (status / show-as) and a subject fallback
   const overrides = {
     ...answer,
@@ -247,42 +254,85 @@ export async function storeInvitationAnswer(inv: Invitation, partstat: ITipParts
   return written(await insertCalendarEvent({ calendarId: calendar.id, uid: ev.uid, icalData, overrides }));
 }
 
+/** 12.8.0: what the invitee marked in the own copy (private, categories) stays when the organizer's update replaces it. */
+function withOwnMarks(icalData: string, existing: StoredEvent): string {
+  const held = parseCalendarObject(existing.icalData)?.main;
+  const sent = parseCalendarObject(icalData)?.main;
+  const classification = stricterClassification(stricterClassification(existing.classification, held?.classification), sent?.classification);
+  const marked = classification === normClass(sent?.classification) ? icalData : patchVEvent(icalData, { classification }) ?? icalData;
+  return held?.categories.length ? setCategories(marked, held.categories) : marked;
+}
+
 function written(saved: Awaited<ReturnType<typeof saveCalendarEvent>>): { ok: true; eventId: string } | { ok: false; reason: 'invalid' | 'conflict' } {
   if (saved.ok) return { ok: true, eventId: saved.event.id };
   // a concurrent create of the same UID or a change since the invitation was read: the caller asks again
   return { ok: false, reason: saved.reason === 'invalid' ? 'invalid' : 'conflict' };
 }
 
+type MeetingRow = StoredEventLike & { sequence: number; organizer: string | null; status: string };
+/** One date of a series: its original start and when it takes place. */
+interface MeetingDate { id: Date; dtStart: Date; dtEnd: Date }
+
 /**
- * 12.7.1: what an invitee answers when they delete someone else's meeting from their calendar (`occurrence`:
- * one date of it): the stored event as an invitation. Null when nobody is to be told: the meeting is over
- * or cancelled, already declined, or the user is not one of its attendees.
+ * The stored event (`date`: one date of a series) as a meeting somebody else invited one of the addresses `own`
+ * to, with the answer the calendar holds. Null: no such meeting, or it is cancelled.
  */
-export async function declineOnDelete(
-  userId: string,
-  event: StoredEventLike & { sequence: number; organizer: string | null; status: string },
-  occurrence?: { id: Date; dtStart: Date; dtEnd: Date },
-  now = new Date(),
-): Promise<Pick<Invitation, 'request' | 'responder' | 'organizer' | 'existing'> | null> {
-  const stored = parseCalendarObject(event.icalData);
-  if (!stored?.main.uid) return null;
-  const change = occurrence && stored.overrides.find((o) => o.recurrenceId!.date.getTime() === occurrence.id.getTime());
-  const shown = change ?? stored.main;
-  if (shown.attendees.length === 0 || event.status === 'CANCELLED' || shown.status === 'CANCELLED') return null;
-  const { own, name } = await ownIdentity(userId);
+export function invitedTo(
+  stored: { main: ParsedVEvent; overrides: ParsedVEvent[] }, event: Pick<MeetingRow, 'organizer' | 'status'>, own: readonly string[], date?: Date,
+): { shown: ParsedVEvent; organizer: string; email: string; answer: ITipPartstat | null } | null {
+  const shown = (date && stored.overrides.find((o) => o.recurrenceId!.date.getTime() === date.getTime())) ?? stored.main;
+  if (event.status === 'CANCELLED' || shown.status === 'CANCELLED') return null;
   const email = findOwnAttendee(shown, own);
   const organizer = normalizeAddress(event.organizer ?? stored.main.organizer);
-  if (!email || !ADDRESS.test(organizer) || own.includes(organizer) || ownPartstat(shown, email) === 'DECLINED') return null;
-  if (occurrence ? occurrence.dtEnd <= now : !eventOverlapsRange(event, now, FAR_FUTURE)) return null;
-  const ev = {
-    ...shown, uid: stored.main.uid, organizer, sequence: Math.max(event.sequence, shown.sequence ?? 0),
-    ...(occurrence ? { start: occurrence.dtStart, end: occurrence.dtEnd, rrule: null, recurrenceId: { date: occurrence.id, dateOnly: stored.main.allDay, tzid: null } } : {}),
-  };
-  return { request: { vcal: event.icalData, event: ev }, organizer, responder: { email, ...(name ? { name } : {}) }, existing: null };
+  if (!email || !ADDRESS.test(organizer) || own.includes(organizer)) return null;
+  return { shown, organizer, email, answer: ownPartstat(shown, email) };
+}
+
+/** Is any date of the event still to come (or under way)? */
+export function hasDatesLeft(event: StoredEventLike, now = new Date()): boolean {
+  return eventOverlapsRange(event, now, FAR_FUTURE);
 }
 
 /** End of the search for a date still to come; every expansion is bounded by its occurrence limit. */
 const FAR_FUTURE = new Date(Date.UTC(2200, 0, 1));
+
+async function invitationFromCalendar(userId: string, event: MeetingRow, date?: MeetingDate): Promise<Pick<Invitation, 'request' | 'responder' | 'organizer' | 'answer'> | null> {
+  const stored = parseCalendarObject(event.icalData);
+  if (!stored?.main.uid) return null;
+  const { own, name } = await ownIdentity(userId);
+  const invited = invitedTo(stored, event, own, date?.id);
+  if (!invited) return null;
+  const { shown, organizer, email, answer } = invited;
+  const ev = {
+    ...shown, uid: stored.main.uid, organizer, sequence: Math.max(event.sequence, shown.sequence ?? 0),
+    // "tentative" of a date is an earlier answer: another answer goes back to what the series has
+    showAs: shown.showAs === 'TENTATIVE' ? stored.main.showAs : shown.showAs,
+    ...(date ? { start: date.dtStart, end: date.dtEnd, rrule: null, recurrenceId: { date: date.id, dateOnly: stored.main.allDay, tzid: null } } : {}),
+  };
+  return { request: { vcal: event.icalData, event: ev }, organizer, responder: { email, ...(name ? { name } : {}) }, answer };
+}
+
+/**
+ * 12.8.0: a meeting in the user's own calendar (`date`: one date of a series) to answer it there. The version the
+ * calendar holds is the one answered: only the own answer changes. Null when there is nothing to answer.
+ */
+export async function storedInvitation(userId: string, event: MeetingRow & StoredEvent, date?: MeetingDate): Promise<Invitation | null> {
+  const inv = await invitationFromCalendar(userId, event, date);
+  return inv && { ...inv, userId, problem: null, existing: event, change: date ? 'occurrence-answer' : 'answer-only' };
+}
+
+/**
+ * 12.7.1: what an invitee answers when they delete someone else's meeting from their calendar (`date`: one date
+ * of it): the stored event as an invitation. Null when nobody is to be told: the meeting is over
+ * or cancelled, already declined, or the user is not one of its attendees.
+ */
+export async function declineOnDelete(
+  userId: string, event: MeetingRow, date?: MeetingDate, now = new Date(),
+): Promise<Pick<Invitation, 'request' | 'responder' | 'organizer' | 'existing'> | null> {
+  const inv = await invitationFromCalendar(userId, event, date);
+  if (!inv || inv.answer === 'DECLINED' || (date ? date.dtEnd <= now : !hasDatesLeft(event, now))) return null;
+  return { ...inv, existing: null };
+}
 
 /** The REPLY mail to the organizer; `language`: of its subject and sentence. */
 export function invitationReply(inv: Pick<Invitation, 'request' | 'responder' | 'organizer' | 'existing'>, partstat: ITipPartstat, language?: string): { from: string; to: string; raw: Buffer } {

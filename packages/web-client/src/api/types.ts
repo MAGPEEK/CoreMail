@@ -264,6 +264,15 @@ export interface CalendarEvent {
   /** 12.7.1, detail only: formatted text (untrusted HTML, see EventNotes) and who gets mail when the event is deleted. */
   descriptionHtml?: string | null;
   deleteInforms?: 'attendees' | 'organizer' | null;
+  /** 12.8.0, list only: categories (own calendar), what the whole series has when this date was changed, and */
+  categories?: string[];
+  series?: { showAs: ShowAs; classification: 'PUBLIC' | 'PRIVATE' | 'CONFIDENTIAL' };
+  /** the own answer to someone else's meeting (absent: nothing to answer or over), of this date and of the series, */
+  answer?: EventAnswer | null;
+  seriesAnswer?: EventAnswer | null;
+  /** whom a reply goes to (never oneself), and: a grantee may neither change this event nor take a copy. */
+  replyTo?: { organizer: string | null; all: string[] };
+  protected?: boolean;
   /** 9.4: "Anzeigen als" */
   showAs?: ShowAs;
   /** 9.4: reminder of the owner (list: `reminder`, detail: the two fields) */
@@ -273,6 +282,7 @@ export interface CalendarEvent {
 }
 
 export type ShowAs = 'FREE' | 'TENTATIVE' | 'BUSY' | 'OOF';
+export type EventAnswer = 'ACCEPTED' | 'TENTATIVE' | 'DECLINED';
 
 export interface EventAttendee {
   email: string;

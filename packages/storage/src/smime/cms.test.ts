@@ -345,11 +345,15 @@ test('user keying material and authenticated attributes, which openssl does not 
   const attribute = cmsDer(0x30, oid(CMS_OID.contentType), cmsDer(0x31, oid(CMS_OID.data)));
   const cipher = createCipheriv('aes-256-gcm', contentKey, nonce).setAAD(cmsDer(0x31, attribute));
   const encrypted = Buffer.concat([cipher.update(ENTITY), cipher.final()]);
-  const cms = cmsDer(0x30, oid(CMS_OID.authEnvelopedData), cmsDer(0xa0, cmsDer(0x30, integer(0), cmsDer(0x31, recipient),
-    cmsDer(0x30, oid(CMS_OID.data), cmsDer(0x30, oid(CMS_OID.aes256Gcm), cmsDer(0x30, cmsDer(0x04, nonce), integer(16))), cmsDer(0x80, encrypted)),
-    cmsDer(0xa1, attribute), cmsDer(0x04, cipher.getAuthTag()))));
+  const tag = cipher.getAuthTag();
+  const withTag = (mac: Buffer) => cmsDer(0x30, oid(CMS_OID.authEnvelopedData), cmsDer(0xa0, cmsDer(0x30, integer(0), cmsDer(0x31, recipient),
+    cmsDer(0x30, oid(CMS_OID.data), cmsDer(0x30, oid(CMS_OID.aes256Gcm), cmsDer(0x30, cmsDer(0x04, nonce), integer(mac.length))), cmsDer(0x80, encrypted)),
+    cmsDer(0xa1, attribute), cmsDer(0x04, mac))));
+  const cms = withTag(tag);
   assert.deepEqual(recipientIds(cms), [idOf(p256, 'ski')]);
   assert.deepEqual(open(cms, p256), ENTITY);
+  assert.deepEqual(open(withTag(tag.subarray(0, 12)), p256), ENTITY);
+  refused(() => open(withTag(tag.subarray(0, 8)), p256)); // correct, but short enough to be guessed
   for (const part of [ukm, attribute]) {
     const bad = Buffer.from(cms);
     const at = cms.indexOf(part) + part.length - 1;

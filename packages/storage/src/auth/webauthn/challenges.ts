@@ -22,6 +22,8 @@ export interface ChallengeData {
   surface?: 'webmail' | 'admin';
   /** recovery: the PasskeyRecoveryToken row. */
   tokenId?: string;
+  /** reauth: the one action it confirms; absent = any that asks for none (reauth.ts). */
+  action?: string;
   createdAt: number;
 }
 

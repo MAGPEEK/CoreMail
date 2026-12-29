@@ -20,7 +20,7 @@ import { findReadableAttachment, findReadableMessage } from '../lib/mailbox-acce
 import { audit, auditContext, auditNow, type AuditEntry } from '../lib/audit.js';
 import { certificateView, P12_MIN_PASSWORD, SmimeAdminError, smimeFailure, smimeSettings } from '../lib/smime-admin.js';
 import { MAX_RECHECK_BYTES, openStored } from '../lib/smime-info.js';
-import { hasOwnCertificate, recipientStates } from '../lib/smime-send.js';
+import { countLookups, hasOwnCertificate, recipientStates } from '../lib/smime-send.js';
 import { createUserRateLimiter } from '../lib/user-rate-limit.js';
 import { resolveSender } from './mail.js';
 
@@ -107,19 +107,22 @@ smimeRouter.get('/certificate.cer', guard(async (req, res) => {
   res.send(certDer);
 }));
 
-const Export = z.object({ password: z.string().max(1024), currentPassword: z.string().max(1024).optional(), mfaCode: z.string().max(64).optional() });
+const Export = z.object({
+  password: z.string().max(1024), currentPassword: z.string().max(1024).optional(), mfaCode: z.string().max(64).optional(),
+  webauthnFlowId: z.string().max(256).optional(), webauthnResponse: z.unknown().optional(), // POST /auth/passkeys/reauth/options { action: 'smime-export:<certificate id>' }
+});
 
-/** A stolen session alone must not get the key: password or second factor once more. */
-async function stepUp(userId: string, input: { currentPassword?: string | undefined; mfaCode?: string | undefined }): Promise<void> {
-  const result = await verifyReauth(userId, input);
+/** A stolen session alone must not get the key: password, second factor or passkey once more. */
+async function stepUp(userId: string, input: z.infer<typeof Export>, certId: string): Promise<void> {
+  const result = await verifyReauth(userId, input, `smime-export:${certId}`);
   if (result === 'ok') return;
   if (result === 'locked') throw fail(429, 'REAUTH_LOCKED', 'Too many failed attempts');
   const [user, factors] = await Promise.all([
     prisma.user.findUnique({ where: { id: userId }, select: { authSource: true, passwordHash: true, passwordLoginDisabled: true } }), getAuthFactors(userId),
   ]);
-  const possible = (user?.passwordLoginDisabled !== true && (!!user?.passwordHash || user?.authSource === 'LDAP')) || factors.totp || factors.backupCodes > 0;
-  throw possible ? fail(403, 'STEP_UP_REQUIRED', 'Confirm with your password or a code')
-    : fail(409, 'STEP_UP_UNAVAILABLE', 'The account has neither a password nor a second factor; ask your administrator');
+  const possible = (user?.passwordLoginDisabled !== true && (!!user?.passwordHash || user?.authSource === 'LDAP')) || factors.totp || factors.backupCodes > 0 || factors.passkeys > 0;
+  throw possible ? fail(403, 'STEP_UP_REQUIRED', 'Confirm with your password, a code or a passkey')
+    : fail(409, 'STEP_UP_UNAVAILABLE', 'The account has no password, second factor or passkey; your administrator can export the certificate');
 }
 
 smimeRouter.post('/certificate/export', limiter('smime-export', 20, 3600), guard(async (req, res) => {
@@ -129,7 +132,7 @@ smimeRouter.post('/certificate/export', limiter('smime-export', 20, 3600), guard
   const audited = entry(req, 'key.export', { fingerprint: cert.fingerprint, addresses: cert.addresses });
   let file: Buffer;
   try {
-    await stepUp(req.apiUser!.userId, input);
+    await stepUp(req.apiUser!.userId, input, cert.id);
     const ca = await mailCa();
     file = writeP12(await loadKey(cert.id), ca && new X509Certificate(cert.certDer).verify(ca.publicKey) ? [ca.raw] : [], input.password);
   } catch (err) {
@@ -152,6 +155,12 @@ const Recipients = z.object({ addresses: z.array(Address).max(100), from: Addres
 smimeRouter.post('/recipients', limiter('smime-recipients', 120, 60), guard(async (req, res) => {
   const { addresses, from } = parse(Recipients, req.body);
   const { userId, email } = req.apiUser!;
+  const retryAfter = await countLookups(userId, addresses);
+  if (retryAfter) {
+    res.setHeader('Retry-After', String(retryAfter));
+    res.status(429).json({ error: 'Too many recipients looked up', code: 'SMIME_LOOKUP_LIMIT', retryAfter });
+    return;
+  }
   const user = { id: userId, email, displayName: null };
   const shared = from && canonicalAddress(from) !== canonicalAddress(email) ? from : null;
   const as = await resolveSender(user, shared, null);

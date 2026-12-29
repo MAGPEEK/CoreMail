@@ -92,15 +92,21 @@ async function deliver(raw: Buffer, rcptTo: string): Promise<{ row: W; meta: W |
   const row = messages.at(-1)!;
   return { row, meta: row['smimeMeta'] ? JSON.parse(String(row['smimeMeta'])) as W : null };
 }
+/** An encrypted mail keeps its arrival time for the signature inside. */
+function isEncrypted(meta: W | null, what?: string): void {
+  const { checkedAt, ...rest } = meta!;
+  assert.deepEqual(rest, ENCRYPTED, what);
+  assert.ok(Date.now() - Date.parse(String(checkedAt)) < 60_000);
+}
 
 const ENCRYPTED = { v: SMIME_VERDICT_VERSION, encrypted: true, signed: false, status: null, reason: null };
 
 test('encrypted mail is recorded for user and shared mailboxes, with and without the smime-type parameter', async () => {
   for (const rcpt of ['bob@corp.test', 'team@corp.test']) {
-    assert.deepEqual((await deliver(mail('application/pkcs7-mime; smime-type=enveloped-data; name="smime.p7m"', enveloped()), rcpt)).meta, ENCRYPTED, rcpt);
-    assert.deepEqual((await deliver(mail('application/x-pkcs7-mime; name="smime.p7m"', enveloped()), rcpt)).meta, ENCRYPTED, rcpt);
-    assert.deepEqual((await deliver(mail('application/pkcs7-mime; smime-type=authEnveloped-data; name="smime.p7m"', AUTH_ENVELOPED), rcpt)).meta, ENCRYPTED, rcpt);
-    assert.deepEqual((await deliver(mail('application/pkcs7-mime; smime-type=authEnveloped-data; name="smime.p7m"', 'AAAA'), rcpt)).meta, ENCRYPTED, 'unknown bytes: the declared type');
+    isEncrypted((await deliver(mail('application/pkcs7-mime; smime-type=enveloped-data; name="smime.p7m"', enveloped()), rcpt)).meta, rcpt);
+    isEncrypted((await deliver(mail('application/x-pkcs7-mime; name="smime.p7m"', enveloped()), rcpt)).meta, rcpt);
+    isEncrypted((await deliver(mail('application/pkcs7-mime; smime-type=authEnveloped-data; name="smime.p7m"', AUTH_ENVELOPED), rcpt)).meta, rcpt);
+    isEncrypted((await deliver(mail('application/pkcs7-mime; smime-type=authEnveloped-data; name="smime.p7m"', 'AAAA'), rcpt)).meta, 'unknown bytes: the declared type');
     assert.equal((await deliver(Buffer.from('From: alice@ext.test\r\nSubject: s\r\n\r\nhi\r\n'), rcpt)).meta, null, 'ordinary mail');
   }
 });
@@ -133,7 +139,7 @@ test('old settings with everything on: the mail arrives as received', async () =
   settings = { autoSign: true, autoEncrypt: true, decryptIncoming: true, verifyIncoming: true };
   const raw = mail('application/pkcs7-mime; smime-type=enveloped-data; name="smime.p7m"', enveloped());
   const { row, meta } = await deliver(raw, 'bob@corp.test');
-  assert.deepEqual(meta, ENCRYPTED);
+  isEncrypted(meta);
   assert.equal(objects.get(String(row['storagePath']))!.toString(), `Return-Path: <alice@ext.test>\r\n${raw.toString()}`);
 });
 

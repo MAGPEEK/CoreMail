@@ -6,14 +6,18 @@
 import { useId, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
+import { KeyRound } from 'lucide-react';
 import { api, apiFetch, fetchBlob, saveBlob } from '../../api/client.js';
+import { listPasskeys, reauthOptions } from '../../api/passkeys.js';
 import { Modal } from '../Modal.js';
 import { ContactCertDialog } from '../smime/ContactCertDialog.js';
 import { CheckField, Group, SelectField } from './controls.js';
 import { ApiError, apiErrorFromBody, toastError } from '../../lib/errors.js';
 import { confirmDialog } from '../../lib/confirm.js';
+import { reauthBodyOf, reauthChoices, type ReauthBody } from '../../lib/reauthChoices.js';
 import { clean } from '../../lib/smimeLine.js';
 import { groupFingerprint, type ContactCert, type OwnCertificates, type SmimeSettings } from '../../lib/smime.js';
+import { webauthnAuthenticate, webauthnErrorMessage, webauthnSupported } from '../../lib/webauthn.js';
 import { useRegional } from '../../store/preferences.js';
 import { formatDate } from '../../lib/regionalFormat.js';
 import { fmt, useT } from '../../i18n/useT.js';
@@ -26,28 +30,46 @@ const EXPORT_ERRORS: Record<string, TranslationKey> = {
   STEP_UP_UNAVAILABLE: 'stg_smime_err_unavailable', SMIME_NO_OWN_CERT: 'stg_smime_no_own',
 };
 
-function ExportDialog({ onClose }: { onClose: () => void }) {
+function ExportDialog({ certId, onClose }: { certId: string; onClose: () => void }) {
   const t = useT();
+  const qc = useQueryClient();
   const titleId = useId();
   const [password, setPassword] = useState('');
   const [repeat, setRepeat] = useState('');
   const [secret, setSecret] = useState('');
-  const [useCode, setUseCode] = useState(false);
+  const [codeWanted, setCodeWanted] = useState(false);
   const [error, setError] = useState<string>();
+  // the queries of the passkeys panel and of the MFA settings
+  const mfa = useQuery({ queryKey: ['mfa-status'], queryFn: () => api.get<Parameters<typeof reauthChoices>[0]>('/auth/mfa/status'), staleTime: 0 });
+  const passkeys = useQuery({ queryKey: ['passkeys'], queryFn: listPasskeys, staleTime: 0 });
+  const by = reauthChoices(mfa.data, passkeys.data?.passwordLoginDisabled, webauthnSupported());
+  const useCode = codeWanted || !by.password;
+  const typed = by.password || by.mfaCode;
   const run = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (withPasskey: boolean) => {
+      let reauth: ReauthBody = reauthBodyOf(useCode ? secret.trim() : secret, useCode ? 'mfa' : 'password');
+      if (withPasskey) {
+        const o = await reauthOptions(`smime-export:${certId}`);
+        reauth = { webauthnFlowId: o.flowId, webauthnResponse: await webauthnAuthenticate(o.publicKey).catch((err) => { throw new Error(webauthnErrorMessage(err)); }) };
+      }
       const res = await apiFetch('/smime/certificate/export', {
-        method: 'POST', body: JSON.stringify({ password, ...(useCode ? { mfaCode: secret.trim() } : { currentPassword: secret }) }),
+        method: 'POST', body: JSON.stringify({ password, ...reauth }),
       }, 'application/json');
       if (!res.ok) throw apiErrorFromBody(await res.json().catch(() => null), res.status);
       saveBlob(await res.blob(), 'mail-certificate.p12');
     },
     onSuccess: onClose,
     onError: (err) => {
+      void qc.invalidateQueries({ queryKey: ['smime-certificate'] }); // renewed meanwhile: the confirmation names the certificate
       const key = err instanceof ApiError ? EXPORT_ERRORS[err.code ?? ''] : undefined;
       setError(key ? t(key) : (err as Error).message);
     },
   });
+  const start = (withPasskey: boolean) => {
+    if (password.length < 12) setError(t('stg_smime_err_weak'));
+    else if (password !== repeat) setError(t('stg_smime_err_mismatch'));
+    else run.mutate(withPasskey);
+  };
   const input = (label: TranslationKey, value: string, set: (v: string) => void, autoComplete: string, type = 'password') => (
     <label className="block mt-3">
       <span className="block text-fg-muted mb-1">{t(label)}</span>
@@ -57,26 +79,29 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
   return (
     <Modal onClose={onClose} labelledBy={titleId} overlayClassName="fixed inset-0 z-[200] flex items-center justify-center bg-scrim/40 p-4"
       className="bg-surface text-fg rounded-xl border border-line shadow-2xl w-[28rem] max-w-full max-h-full overflow-y-auto p-5 text-sm">
-      <form onSubmit={(e) => {
-        e.preventDefault();
-        if (password.length < 12) setError(t('stg_smime_err_weak'));
-        else if (password !== repeat) setError(t('stg_smime_err_mismatch'));
-        else run.mutate();
-      }}>
+      <form onSubmit={(e) => { e.preventDefault(); if (typed) start(false); }}>
         <h2 id={titleId} className="text-base font-semibold">{t('stg_smime_export_title')}</h2>
         <p className="mt-2 text-fg-muted">{t('stg_smime_export_hint')}</p>
         {input('stg_smime_file_password', password, setPassword, 'new-password')}
         {input('stg_smime_file_password2', repeat, setRepeat, 'new-password')}
-        {useCode
+        {typed && (useCode
           ? input('stg_smime_code', secret, setSecret, 'one-time-code', 'text')
-          : input('stg_smime_current_password', secret, setSecret, 'current-password')}
-        <button type="button" className="mt-1 text-xs text-accent-fg hover:underline" onClick={() => { setUseCode((v) => !v); setSecret(''); }}>
-          {t(useCode ? 'stg_smime_use_password' : 'stg_smime_use_code')}
-        </button>
+          : input('stg_smime_current_password', secret, setSecret, 'current-password'))}
+        {by.password && by.mfaCode && (
+          <button type="button" className="mt-1 text-xs text-accent-fg hover:underline" onClick={() => { setCodeWanted((v) => !v); setSecret(''); }}>
+            {t(useCode ? 'stg_smime_use_password' : 'stg_smime_use_code')}
+          </button>
+        )}
+        {by.passkey && (
+          <button type="button" onClick={() => start(true)} disabled={run.isPending} className="btn-secondary mt-3 text-xs inline-flex items-center gap-1.5 disabled:opacity-50">
+            <KeyRound size={12} aria-hidden="true" /> {t('pk_reauth_with_passkey')}
+          </button>
+        )}
+        {!typed && !by.passkey && mfa.isSuccess && <p className="mt-3">{t('stg_smime_err_unavailable')}</p>}
         {error && <p role="alert" className="mt-2 text-danger-fg">{error}</p>}
         <div className="mt-4 flex flex-wrap justify-end gap-2">
           <button type="button" onClick={onClose} className="btn-secondary">{t('cancel')}</button>
-          <button type="submit" className="btn-primary" disabled={run.isPending}>{t('stg_smime_export_button')}</button>
+          {typed && <button type="submit" className="btn-primary" disabled={run.isPending}>{t('stg_smime_export_button')}</button>}
         </div>
       </form>
     </Modal>
@@ -176,7 +201,7 @@ export function SmimeSettingsPanel() {
       <input ref={fileInput} type="file" accept=".cer,.crt,.p7b,.pem,.der" hidden
         onChange={(e) => { setFile(e.target.files?.[0]); e.target.value = ''; }} />
       {file && <ContactCertDialog source={{ kind: 'file', file }} onClose={() => setFile(undefined)} />}
-      {exporting && <ExportDialog onClose={() => setExporting(false)} />}
+      {exporting && active && <ExportDialog certId={active.id} onClose={() => setExporting(false)} />}
     </Group>
   );
 }

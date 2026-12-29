@@ -10,7 +10,7 @@ import {
   recordMailFlow, newTraceId, rawHeaderFacts,
   type SendLimitVerdict, type SendRateDecision,
 } from '@coremail/storage';
-import { getOutboundJobOptions } from '@coremail/storage/queue-options';
+import { addOutboundJob, deleteOutboundAttachments, getOutboundJobOptions } from '@coremail/storage/queue-options';
 import { createBullMqConnection, getRedisClient, createLogger } from '@coremail/core';
 import { registerMethod } from '../dispatcher.js';
 import { CAP_SUBMISSION } from '../capabilities.js';
@@ -246,7 +246,7 @@ export function releaseTime(params: Record<string, string | null> | null, now: D
 async function enqueue(account: AccountContext, ctx: MethodContext, c: CreateInput & { raw: Buffer }, jobId: string): Promise<void> {
   const delay = Math.max(0, c.sendAt.getTime() - Date.now());
   const traceId = newTraceId(); // 10.13: correlation id (MAIL_FLOW trace.id)
-  await outboundQueue().add('send', {
+  await addOutboundJob(outboundQueue(), {
     messageId: jobId,
     traceId,
     from: c.envelope.mailFrom.email,
@@ -355,7 +355,10 @@ registerMethod('EmailSubmission/set', CAP_SUBMISSION, async (args, ctx) => {
     if (sub.undoStatus !== 'pending') { notUpdated[id] = setError('cannotUnsend'); continue; }
     try {
       const job = await outboundQueue().getJob(sub.jobId);
-      if (job) await job.remove();
+      if (job) {
+        await job.remove();
+        await deleteOutboundAttachments(job.data);
+      }
       sub.undoStatus = 'canceled';
       await save(account.accountId, sub);
       updated[id] = null;

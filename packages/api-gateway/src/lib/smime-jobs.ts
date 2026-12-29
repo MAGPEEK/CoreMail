@@ -1,8 +1,8 @@
 /**
  * S/MIME maintenance (docs/plans/smime-security.md 2.2): every 15 minutes, soon after a
- * mailbox was created or deleted, and for "Issue missing now".
+ * mailbox was created, changed or deleted, and for "Issue missing now".
  *
- *   without a lock (repeatable): keys of deleted mailboxes, revocation list
+ *   without a lock (repeatable): keys of deleted and deactivated mailboxes, revocation list
  *   one gateway at a time:       certificates of the mailboxes, one key after the other
  *
  * Requests wait in Redis: they survive a restart and reach the gateway that holds the lock.
@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { createLogger, getRedisClient } from '@coremail/core';
 import { prisma, retireOwnerlessKeys, SmimeKeyUnreadableError, type SmimeOwner } from '@coremail/storage';
 import { audit } from './audit.js';
-import { crlDue, errorCode, maintainMailbox, rebuildCrlQuietly, revokeAllIssued, smimeSettings, SYSTEM } from './smime-admin.js';
+import { crlDue, errorCode, maintainMailbox, rebuildCrlQuietly, revokeAllIssued, revokeInactiveBoxes, smimeSettings, SYSTEM } from './smime-admin.js';
 
 const log = createLogger('api:smime-jobs');
 
@@ -57,6 +57,7 @@ export async function runSmimeMaintenance(): Promise<void> {
 
   const revoked = await retireOwnerlessKeys();
   if (revoked > 0) audit({ ...SYSTEM, action: 'smime.key.revoke', targetType: 'mailbox', changes: { count: revoked, reason: 'mailbox-deleted' } });
+  await revokeInactiveBoxes();
   if (!hasCa) {
     await revokeAllIssued(); // the deletion of the CA was interrupted
     await drop();
@@ -130,7 +131,7 @@ async function run(): Promise<void> {
   }
 }
 
-/** A mailbox was created or deleted: a run follows shortly, the caller does not wait. Does nothing before the start. */
+/** A mailbox was created, deleted, (de)activated or got other addresses: a run follows shortly, the caller does not wait. Does nothing before the start. */
 export function smimeMailboxesChanged(): void {
   if (!started || timer) return;
   timer = setTimeout(() => { timer = undefined; void run(); }, SOON_MS);

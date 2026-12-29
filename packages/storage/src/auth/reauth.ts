@@ -26,8 +26,8 @@ export interface ReauthInput {
 
 export type ReauthResult = 'ok' | 'missing' | 'invalid' | 'locked';
 
-/** 10.6: (userId, flowId, response) → valid passkey assertion of this user. */
-export type ReauthWebAuthnVerifier = (userId: string, flowId: unknown, response: unknown) => Promise<boolean>;
+/** 10.6: (userId, flowId, response, action) → valid passkey assertion of this user for that action. */
+export type ReauthWebAuthnVerifier = (userId: string, flowId: unknown, response: unknown, action?: string) => Promise<boolean>;
 let webauthnVerifier: ReauthWebAuthnVerifier | null = null;
 
 /**
@@ -38,7 +38,8 @@ export function registerReauthWebAuthnVerifier(fn: ReauthWebAuthnVerifier | null
   webauthnVerifier = fn;
 }
 
-export async function verifyReauth(userId: string, input: ReauthInput): Promise<ReauthResult> {
+/** `action`: a passkey assertion must have been started for exactly this action (none for most callers). */
+export async function verifyReauth(userId: string, input: ReauthInput, action?: string): Promise<ReauthResult> {
   const password = typeof input.currentPassword === 'string' ? input.currentPassword : '';
   const code = typeof input.mfaCode === 'string' ? input.mfaCode.trim() : '';
   const withPasskey = input.webauthnResponse !== undefined && input.webauthnResponse !== null;
@@ -54,7 +55,7 @@ export async function verifyReauth(userId: string, input: ReauthInput): Promise<
   let ok = false;
   try {
   if (withPasskey) {
-    ok = webauthnVerifier ? await webauthnVerifier(userId, input.webauthnFlowId, input.webauthnResponse).catch(() => false) : false;
+    ok = webauthnVerifier ? await webauthnVerifier(userId, input.webauthnFlowId, input.webauthnResponse, action).catch(() => false) : false;
   } else if (password) {
     const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true, passwordLoginDisabled: true } });
     // 10.6: a passkey-only account cannot confirm with its (disabled) password

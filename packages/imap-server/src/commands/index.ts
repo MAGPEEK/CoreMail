@@ -1,6 +1,6 @@
 import {
   prisma, createMessageInThread, threadForNewMessage, copyMessages, moveMessages, modifyFlags, expunge, verifyMailCredentials, isMailboxWriteBlocked, OVER_QUOTA_MESSAGE, inBatches,
-  parseRawMessage, storeRawMessage, truncateBodyColumn, parseMimeTree, headerBytes, bodyBytes,
+  parseRawMessage, storeRawMessage, truncateBodyColumn, importedSmimeMeta, parseMimeTree, headerBytes, bodyBytes,
   attachmentKey, uploadBuffer, loadThreadReferences, deleteFolderMovingMail, announceFolderListChange,
   canCreateItems, canCreateSubfolder, canDeleteItem, canEditItem, canManageFolder, canReadFolder, canSeeFolder, hasAnyWriteRight,
   hasWriteRightSomewhere, reparentedFolders, folderNameCollision, refreshFolderCounters, renewFolders,
@@ -546,7 +546,7 @@ export async function handleAppend(
       flags,
       messageId: parsed.messageId,
       // RFC 9051 §6.3.12: the date-time argument sets the internal date.
-      ...(internalDate ? { createdAt: internalDate } : {}),
+      ...(internalDate ? { createdAt: internalDate, ...importedSmimeMeta(parsed) } : {}),
       ...creatorOf(session, folder.target),
   }, thread));
   const newUid = created.uid;

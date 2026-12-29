@@ -114,6 +114,46 @@ test('export refused: weak password, no confirmation, no certificate, no way to 
   assert.deepEqual(last, [429, 'REAUTH_LOCKED']);
 });
 
+test('export with a passkey: once for each assertion, and only of the own account', async () => {
+  const wa = await import('@coremail/storage/auth/webauthn');
+  const { SoftAuthenticator } = await import('@coremail/storage/auth/webauthn/testing');
+  const { createFakePrisma } = await import('@coremail/storage/auth/testing');
+  const tables = createFakePrisma() as unknown as typeof models;
+  Object.assign(db.users.find((u) => u['id'] === 'alice')!, { authSource: 'OIDC', passwordHash: null });
+  models['webAuthnCredential'] = tables['webAuthnCredential']!;
+  const serverSettings = models['serverSettings'];
+  models['serverSettings'] = { ...serverSettings, findUnique: () => ({ id: 'singleton', publicHostname: 'mail.x.test', useHttps: true, httpPort: 443, passkeysEnabled: true, passkeyRelatedOrigins: [] }) };
+  wa.invalidateRpConfigCache();
+  try {
+    const key = new SoftAuthenticator({ rpId: 'mail.x.test', origin: 'https://mail.x.test' });
+    const o = await wa.passkeyRegistrationOptions({ id: 'alice', email: 'alice@x.test' }, { purpose: 'register' });
+    assert.equal((await wa.verifyPasskeyRegistration({ userId: 'alice', flowId: o.flowId, response: key.register(o.publicKey as unknown as Row), name: 'Key' })).ok, true);
+    const { id } = (await call('alice', 'GET', '/smime/certificate')).json['active'] as Row;
+    const confirm = async (action: string | undefined = `smime-export:${id}`) => {
+      const r = (await wa.passkeyReauthOptions('alice', null, action || undefined))!;
+      return { password: 'a long password', webauthnFlowId: r.flowId, webauthnResponse: key.assert(r.publicKey as unknown as Row) };
+    };
+    const body = await confirm();
+    assert.equal((await post('/certificate/export', body)).status, 200);
+    assert.deepEqual(answers(await post('/certificate/export', body)), [403, 'STEP_UP_REQUIRED'], 'used up');
+    for (const action of ['', 'smime-export:other']) assert.deepEqual(answers(await post('/certificate/export', await confirm(action))), [403, 'STEP_UP_REQUIRED'], 'started for something else');
+    await addKey({ kind: 'user', id: 'bob' }, 'bob@x.test');
+    assert.deepEqual(answers(await post('/certificate/export', await confirm(), 'bob')), [409, 'STEP_UP_UNAVAILABLE'], 'the passkey of somebody else');
+  } finally {
+    delete models['webAuthnCredential'];
+    if (serverSettings) models['serverSettings'] = serverSettings; else delete models['serverSettings'];
+    wa.invalidateRpConfigCache();
+  }
+});
+
+test('recipients: at most as many addresses an hour as a user may write to', async () => {
+  const many = (from: number) => ({ addresses: Array.from({ length: 100 }, (_, i) => `n${from + i}@x.test`) });
+  for (let n = 0; n < 1000; n += 100) assert.equal((await post('/recipients', many(n), 'team')).status, 200);
+  const r = await post('/recipients', many(1000), 'team');
+  assert.deepEqual([...answers(r), r.headers.get('retry-after')], [429, 'SMIME_LOOKUP_LIMIT', String(r.json['retryAfter'])]);
+  assert.equal((await post('/recipients', many(0), 'team')).status, 200);
+});
+
 test('recipients: the sender\'s certificate also for a shared mailbox, and what is known of each address', async () => {
   await addKey({ kind: 'shared', id: 'team' }, 'team@x.test');
   await s.saveContactCertificate('alice', 'paul@ext.test', s.candidatesFromFile(paul.certDer)[0]!, 'ACCEPTED');

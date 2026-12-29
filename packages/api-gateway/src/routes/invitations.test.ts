@@ -377,3 +377,32 @@ test('a cancellation mail: shown as cancelled, no answer; its button removes the
   raw = cancel(3).replace('ORGANIZER:mailto:olga@ex.com', 'ORGANIZER:mailto:bob@ex.com');
   assert.equal(await shown(), null);
 });
+
+test('12.8.0: an update of the organizer keeps what the invitee marked: private, categories, a private date', async () => {
+  const { setCategories, storeInvitationAnswer, loadInvitation } = { ...await import('@coremail/storage'), ...await import('@coremail/storage/calendar') };
+  const { upsertOccurrence } = await import('@coremail/core/calendar-exceptions');
+  const { parseCalendarObject } = await import('@coremail/core/calendar');
+  await call('POST', 'ACCEPTED');
+  const mark = (e: Row) => Object.assign(e, { classification: 'PRIVATE', icalData: setCategories(patchVEvent(String(e['icalData']), { classification: 'PRIVATE' })!, ['Kunde']) });
+  mark(events[0]!);
+  raw = RAW.replace('SEQUENCE:0', 'SEQUENCE:1').replace('T100000Z', 'T110000Z').replace('T103000Z', 'T113000Z').replace('SUMMARY:', 'CATEGORIES:Olga\r\nSUMMARY:');
+  assert.equal((await call('POST', 'ACCEPTED')).status, 200);
+  assert.deepEqual([events[0]!['classification'], events[0]!['categories'], (events[0]!['dtStart'] as Date).toISOString()], ['PRIVATE', ['Kunde'], '2027-01-11T11:00:00.000Z']);
+  // one date of a series, marked private; the organizer moves it
+  events = [];
+  raw = RAW.replace('SUMMARY:', 'RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:');
+  await call('POST', 'ACCEPTED');
+  const at = new Date('2027-01-18T10:00:00Z');
+  events[0]!['icalData'] = upsertOccurrence(String(events[0]!['icalData']), at, { classification: 'PRIVATE' });
+  raw = RAW.replace('SEQUENCE:0', 'SEQUENCE:1').replace('DTSTART:20270111T100000Z', 'RECURRENCE-ID:20270118T100000Z\r\nDTSTART:20270118T110000Z').replace('DTEND:20270111T103000Z', 'DTEND:20270118T113000Z');
+  assert.equal((await storeInvitationAnswer((await loadInvitation('u1', Buffer.from(raw)))!, 'ACCEPTED')).ok, true);
+  const [moved] = parseCalendarObject(String(events[0]!['icalData']))!.overrides;
+  assert.deepEqual([moved!.start.toISOString(), moved!.classification], ['2027-01-18T11:00:00.000Z', 'PRIVATE']);
+});
+
+test('12.8.0: a forwarded copy of an event (.ics) offers no answer', async () => {
+  const { eventCopyIcs } = await import('@coremail/core/calendar-exceptions');
+  raw = RAW.replace(ICS, eventCopyIcs(ICS)!).replaceAll('; method=REQUEST', '');
+  assert.match(raw, /METHOD:PUBLISH/);
+  assert.equal(await shown(), null);
+});

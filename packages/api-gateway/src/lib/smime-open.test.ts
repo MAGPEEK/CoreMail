@@ -210,17 +210,36 @@ test('too large: before the original is read, and by its real size', async () =>
 test('busy: two for each user, four in the process, 120 a minute; the place is given back', async () => {
   const release: (() => void)[] = [];
   onRead = () => new Promise((done) => release.push(done));
-  const msg = store(encrypt(plain(), bob));
-  const held = ['u1', 'u1', 'u2', 'u2'].map((u) => openForReader(msg, u));
+  const [msg, second, third] = [1, 2, 3].map(() => store(encrypt(plain(), bob))) as [Parameters<typeof openForReader>[0], Parameters<typeof openForReader>[0], Parameters<typeof openForReader>[0]];
+  const held = ['u1', 'u2'].flatMap((u) => [openForReader(msg, u), openForReader(second, u)]);
   while (release.length < 4) await new Promise((done) => setTimeout(done, 5));
-  assert.deepEqual(await Promise.all([openForReader(msg, 'u1'), openForReader(msg, 'u3')]), Array(2).fill({ ok: false, reason: 'busy' }));
-  const waiting = openForReader(msg, 'u1');
+  assert.deepEqual(await Promise.all([openForReader(third, 'u1'), openForReader(third, 'u3')]), Array(2).fill({ ok: false, reason: 'busy' }));
+  const waiting = openForReader(third, 'u1');
   onRead = async () => undefined;
   release.forEach((r) => r());
   assert.ok((await Promise.all([...held, waiting])).every((r) => r?.ok));
 
   for (const k of counts.keys()) counts.set(k, 120);
   assert.deepEqual(await openForReader(msg, 'u1'), { ok: false, reason: 'busy' });
+});
+
+test('inline images asked for together open their mail once; nothing is kept afterwards', async () => {
+  let reads = 0;
+  onRead = async () => { reads++; };
+  const msg = store(encrypt(plain(), bob));
+  const all = await Promise.all(Array.from({ length: 30 }, () => openForReader(msg, 'bob')));
+  assert.ok(all.every((r) => r?.ok) && reads === 1);
+  await opened(msg);
+  await Promise.all([opened(msg, 'x1'), opened(msg, 'x2')]);
+  assert.equal(reads, 4, 'again for a later request, and for each reader');
+});
+
+test('volume: 600 MB a minute for each user, whatever the number of messages', async () => {
+  const msg = store(encrypt(plain(), bob), 'in-bob', { rawSize: 25e6 }); // the size of the row counts
+  const results: (string | true)[] = [];
+  for (let i = 0; i < 25; i++) { const r = await openForReader(msg, 'heavy'); results.push(r?.ok ? true : r!.reason); }
+  assert.deepEqual([results.filter((r) => r === true).length, results.at(-1)], [24, 'busy']);
+  await opened(msg, 'other');
 });
 
 test('malware check: only the attachments under neutral names; its answers', async () => {

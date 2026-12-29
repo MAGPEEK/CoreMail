@@ -116,10 +116,11 @@ export function eventDescriptionHtml(icalText: string, recurrenceId?: Date): str
 /**
  * 12.7.1: an object a client sent (CalDAV PUT) with only the formatted texts that fit it: a client that does
  * not know X-ALT-DESC sends it back as it was while the user changed DESCRIPTION. `hidden`: the writer was not
- * shown the formatted texts (granteeView), so those of unchanged descriptions stay. Unchanged input when none.
+ * shown the formatted texts (granteeView), so those of unchanged descriptions stay, and 12.8.0 the owner's
+ * CATEGORIES in any case. Unchanged input when none.
  */
 export function withKnownDescriptionHtml(storedText: string, sentText: string, hidden = false): string {
-  if (!/^X-ALT-DESC\b/im.test(hidden ? storedText : sentText)) return sentText;
+  if (!(hidden ? /^(X-ALT-DESC|CATEGORIES)\b/im.test(storedText + sentText) : /^X-ALT-DESC\b/im.test(sentText))) return sentText;
   const stored = parseIcal(storedText);
   const sent = parseIcal(sentText);
   if (!stored || !sent) return sentText;
@@ -136,6 +137,11 @@ export function withKnownDescriptionHtml(storedText: string, sentText: string, h
     const old = before.get(idOf(ev, sent)) ?? before.get(undefined);
     const html = componentDescriptionHtml(ev);
     if (!old) continue;
+    const categories = hidden ? getProperties(old, 'CATEGORIES') : [];
+    if (hidden && (categories.length > 0 || getProperty(ev, 'CATEGORIES'))) {
+      ev.properties = [...ev.properties.filter((p) => p.name !== 'CATEGORIES'), ...categories];
+      changed = true;
+    }
     const same = sameEventText(textOf(ev), textOf(old));
     if (html === null) {
       const kept = hidden && same ? getProperties(old, 'X-ALT-DESC') : [];
@@ -147,6 +153,46 @@ export function withKnownDescriptionHtml(storedText: string, sentText: string, h
     changed = true;
   }
   return changed ? serializeComponent(sent) + '\r\n' : sentText;
+}
+
+/** What a copy of an event that is handed on keeps. */
+const HANDED_ON = new Set([
+  'UID', 'DTSTAMP', 'DTSTART', 'DTEND', 'DURATION', 'RRULE', 'RDATE', 'EXDATE', 'RECURRENCE-ID', 'CREATED', 'LAST-MODIFIED', 'SEQUENCE',
+  'SUMMARY', 'DESCRIPTION', 'LOCATION', 'GEO', 'URL', 'ORGANIZER', 'CLASS', 'STATUS', 'TRANSP', 'PRIORITY',
+]);
+const HANDED_ON_ROOT = new Set(['VERSION', 'PRODID', 'CALSCALE']);
+
+/**
+ * 12.8.0: the event as a file to keep or pass on (`occurrence`: one date of a series, as a single event). A
+ * copy nobody can answer: without the attendees and never a METHOD:REQUEST. Reminders, categories, the formatted
+ * text (it may hold personal links) and everything internal stay with the owner. Null when the object is
+ * unreadable or has no such date.
+ */
+export function eventCopyIcs(icalText: string, occurrence?: Date): string | null {
+  const text = occurrence ? upsertOccurrence(icalText, occurrence, {}) : icalText;
+  const root = text ? parseIcal(text) : null;
+  const master = root?.name === 'VCALENDAR' ? findMainVEvent(root) : null;
+  if (!root || !master) return null;
+  if (occurrence) {
+    const one = root.components[overrideIndex(loadSeries(text!)!, occurrence)]!;
+    const uid = getProperty(one, 'UID');
+    // another identity than the series: a calendar that holds the series takes the file as its own event
+    one.properties = one.properties.filter((p) => p.name !== 'RECURRENCE-ID' && p.name !== 'UID');
+    one.properties.unshift({ name: 'UID', params: {}, value: `${formatUtcDateTime(occurrence)}-${uid?.value ?? ''}` });
+    root.components = root.components.filter((c) => c === one || c.name === 'VTIMEZONE');
+  }
+  root.components = root.components.filter((c) => c.name === 'VEVENT' || c.name === 'VTIMEZONE');
+  root.properties = root.properties.filter((p) => HANDED_ON_ROOT.has(p.name));
+  for (const ev of root.components) {
+    if (ev.name !== 'VEVENT') continue;
+    ev.properties = ev.properties.filter((p) => HANDED_ON.has(p.name));
+    ev.components = [];
+  }
+  // RFC 5546 §3.2.1: a published event names its organizer
+  if (root.components.every((c) => c.name !== 'VEVENT' || getProperty(c, 'ORGANIZER'))) {
+    root.properties.push({ name: 'METHOD', params: {}, value: 'PUBLISH' });
+  }
+  return serializeComponent(root) + '\r\n';
 }
 
 /** Remove one occurrence: EXDATE on the master, a stored override for it is dropped. Null when not a series. */

@@ -32,6 +32,7 @@ A "Zum Inhalt springen" link is the first focusable element and moves focus to `
   dialog ("Benachrichtigungen") that takes focus and returns it to the bell on Escape / close.
 - **Folder rows**: the "…" button (hover / focus) opens the folder context menu; from the keyboard
   the context-menu key or Shift+F10 on a folder opens it (a tree item holds no nested tab stops).
+- **Calendar entries** (12.8): the same keys open the menu of a focused event; the focus returns to it on close.
 - Targets are at least 24 x 24 px (checkbox and flag of the list rows included); the focus ring is
   the global `:focus-visible` outline in the accent text token.
 

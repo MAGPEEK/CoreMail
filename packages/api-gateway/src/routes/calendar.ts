@@ -7,7 +7,9 @@ import {
   canAccessCalendar, listAccessibleCalendars,
   enqueueInvitation, buildEventUid, consumeInvitationRate, deleteCancelsMeeting, isOrganizerCopy, type EventData, type AttendeeData,
   checkSendQuota, declineOnDelete, invitationReply, mailHtmlAsDescription,
+  hasDatesLeft, invitedTo, normalizeAddress, normalizeCategories, recipientAddresses, storedInvitation,
 } from '@coremail/storage';
+import { setCategories } from '@coremail/storage/calendar';
 import { requireAuth } from '../middleware/auth.js';
 import { audit, auditContext } from '../lib/audit.js';
 import { notifyUserInbox } from '../lib/internal-notify.js';
@@ -20,12 +22,13 @@ import {
   stricterClassification, granteeView, MASKED_SUMMARY,
   type AlarmSpec, type ShowAs, type VEventFields, type VEventPatch,
 } from '@coremail/core/calendar';
-import { eventDescriptionHtml, excludeOccurrence, isSeriesOccurrence, upsertOccurrence } from '@coremail/core/calendar-exceptions';
+import { eventCopyIcs, eventDescriptionHtml, excludeOccurrence, isSeriesOccurrence, upsertOccurrence } from '@coremail/core/calendar-exceptions';
 import { expandStoredEvent, recurrenceRuleProblem } from '../lib/recurrence.js';
 import { busyForUser, freeBusyDirectory, MAX_BUSY_BLOCKS } from '../lib/calendar-busy.js';
 import { calendarSchedulingRouter } from './calendar-scheduling.js';
 import { findReadableAttachment } from '../lib/mailbox-access.js';
-import { queueInvitationReply } from './invitations.js';
+import { contentDisposition } from '../lib/attachment-download.js';
+import { AnswerSchema, answerInvitation, queueInvitationReply } from './invitations.js';
 import { splitIcsObjects } from '../lib/ics-import.js';
 
 /**
@@ -113,10 +116,11 @@ function recurrenceAllowed(res: Response, rrule: string | null, start: Date): bo
 }
 
 /** 9.4: reminder of the stored master VEVENT (owner views only — alarms are private). */
-function eventReminder(icalData: string): { minutes: number; byMail: boolean } | null {
-  const alarm = parseCalendarObject(icalData)?.main.alarm ?? null;
+function reminderOf(parsed: ReturnType<typeof parseCalendarObject>): { minutes: number; byMail: boolean } | null {
+  const alarm = parsed?.main.alarm ?? null;
   return alarm ? { minutes: alarm.minutes, byMail: alarm.byMail === true } : null;
 }
+const eventReminder = (icalData: string) => reminderOf(parseCalendarObject(icalData));
 
 /** The rule of a stored series; rows CalDAV wrote up to v6.0.0 have it only in their object (rrule column null). */
 function seriesRule(event: { rrule: string | null; recurring: boolean; icalData: string }): string | null {
@@ -143,10 +147,10 @@ function occurrenceParam(req: Request): Date | null | undefined {
   return isNaN(d.getTime()) ? null : d;
 }
 
-/** A stored event in an answer: the raw object only for its owner (12.7.1: it may hold the formatted text of the owner's mail). */
-function eventRowFor<T extends { icalData: string }>(row: T, isOwner: boolean): Omit<T, 'icalData'> {
-  const { icalData, ...rest } = row;
-  return isOwner ? { ...rest, icalData } : rest;
+/** A stored event in an answer: the raw object and the categories only for its owner (12.7.1: it may hold the formatted text of the owner's mail). */
+function eventRowFor<T extends { icalData: string; categories: string[] }>(row: T, isOwner: boolean): Omit<T, 'icalData' | 'categories'> {
+  const { icalData, categories, ...rest } = row;
+  return isOwner ? { ...rest, icalData, categories } : rest;
 }
 
 /** Stored attendee list (JSON column) → its entries. */
@@ -155,6 +159,13 @@ function attendeeEntries(list: unknown): Array<Record<string, unknown>> {
 }
 
 const attendeeEmails = (list: unknown): string[] => attendeeEntries(list).map((a) => String(a['email'] ?? ''));
+
+/** 12.8.0: the people of a meeting a reply goes to, never the reader's own addresses (`own`); null when there is nobody else. */
+function replyTargets(ev: { organizer: string | null; attendees: unknown }, own: ReadonlySet<string>): { organizer: string | null; all: string[] } | null {
+  const others = (list: string[]) => [...new Set(list.map(normalizeAddress))].filter((a) => a.includes('@') && !own.has(a));
+  const all = others([ev.organizer ?? '', ...attendeeEmails(ev.attendees)]);
+  return all.length > 0 ? { organizer: others([ev.organizer ?? ''])[0] ?? null, all } : null;
+}
 
 interface OccurrenceView {
   dtStart: Date;
@@ -960,26 +971,51 @@ calendarRouter.get('/events', async (req: Request, res: Response) => {
       allDay: inst.allDay,
       recurrenceId: inst.recurrenceId,
       instanceId: inst.recurrenceId ? `${ev.id}:${inst.recurrenceId}` : ev.id,
+      // a changed occurrence: what the whole series has
+      ...(inst.override ? { series: { showAs: ev.showAs, classification: ev.classification } } : {}),
     })),
   );
   instances.sort((a, b) => a.dtStart.getTime() - b.dtStart.getTime());
 
-  // 9.4: reminders (for the webmail's reminder popups) — owners only, one parse per event
-  const reminders = new Map(events
+  const own = new Set(events.some((ev) => ev.organizer || attendeeEntries(ev.attendees).length > 0) ? await recipientAddresses(userId) : []);
+  const now = new Date();
+  // owners only, one parse per event: 9.4 the reminder (for the webmail's reminder popups), 12.8.0 the categories
+  // and the answers to somebody else's meeting (absent: nothing to answer, or it is over)
+  const ownData = new Map(events
     .filter((ev) => ownerByCalendar.get(ev.calendarId) === true)
-    .map((ev) => [ev.id, eventReminder(ev.icalData)] as const));
+    .map((ev) => {
+      const parsed = parseCalendarObject(ev.icalData);
+      const invited = parsed && invitedTo(parsed, ev, [...own]);
+      const series = invited && (ev.recurring || ev.rrule) && hasDatesLeft(ev, now) ? { seriesAnswer: invited.answer } : {};
+      return [ev.id, { parsed, own: { reminder: reminderOf(parsed), categories: parsed?.main.categories ?? [], ...series } }] as const;
+    }));
+  const answerOf = (ev: (typeof instances)[number]) => {
+    const parsed = ownData.get(ev.id)?.parsed;
+    const invited = parsed && ev.dtEnd > now ? invitedTo(parsed, ev, [...own], ev.recurrenceId ? new Date(ev.recurrenceId) : undefined) : null;
+    return invited ? { answer: invited.answer } : {};
+  };
 
   // Grantees (granteeView): PRIVATE → details replaced by "Beschäftigt"; CONFIDENTIAL → hidden.
   // The raw iCal is only returned to the owner (it would leak masked PRIVATE details).
   const seen = new Map<string, ReturnType<typeof granteeSees>>(); // one decision per event and occurrence class
-  const visible = instances.flatMap((ev) => {
-    const { icalData, ...rest } = ev;
-    if (ownerByCalendar.get(ev.calendarId) === true) return [{ ...rest, icalData, reminder: reminders.get(ev.id) ?? null }];
+  const protectedEvents = new Map<string, boolean>();
+  const isProtected = (ev: (typeof instances)[number]): boolean => {
+    const known = protectedEvents.get(ev.id) ?? !granteeMayWrite(ev.icalData, events.find((e) => e.id === ev.id)!.classification);
+    protectedEvents.set(ev.id, known);
+    return known;
+  };
+  const visible = instances.flatMap((ev): object[] => {
+    const { icalData, ...row } = ev;
+    const replyTo = replyTargets(ev, own);
+    const rest = { ...row, ...(replyTo ? { replyTo } : {}) };
+    if (ownerByCalendar.get(ev.calendarId) === true) return [{ ...rest, icalData, ...ownData.get(ev.id)!.own, ...answerOf(ev) }];
     const key = `${ev.id}\n${ev.classification}`;
     const sees = seen.get(key) ?? granteeSees(icalData, ev.classification);
     seen.set(key, sees);
     if (sees === 'hidden') return [];
-    return [sees === 'masked' ? { ...rest, ...MASKED_EVENT_FIELDS } : rest];
+    if (sees === 'masked') return [{ ...row, ...MASKED_EVENT_FIELDS, protected: true }];
+    // 12.8.0: a series with a private date: a grantee cannot change it or take a copy
+    return [isProtected(ev) ? { ...rest, protected: true } : rest];
   });
 
   res.json(visible);
@@ -1060,6 +1096,44 @@ calendarRouter.get('/events/:id', async (req: Request, res: Response) => {
   });
 });
 
+// 12.8.0 — GET /api/v1/calendar/events/:id/ics[?occurrence=]: a copy of the event to save or forward (eventCopyIcs)
+calendarRouter.get('/events/:id/ics', async (req: Request, res: Response) => {
+  const occurrence = occurrenceParam(req);
+  if (occurrence === null) { res.status(400).json({ error: 'Invalid occurrence' }); return; }
+  const event = await prisma.calendarEvent.findUnique({ where: { id: (req.params as { id: string }).id }, select: EVENT_WRITE_SELECT });
+  const access = event && await canAccessCalendar(req.apiUser!.userId, event.calendarId, 'READ');
+  const view = event && access ? granteeView(event.icalData, event.classification, access.isOwner) : null;
+  if (!event || !view) { res.status(404).json({ error: 'Event not found' }); return; }
+  if (view.masked) { res.status(403).json({ error: 'Private Termine kann nur der Eigentümer speichern oder weiterleiten' }); return; }
+  const ics = eventCopyIcs(view.data, occurrence);
+  if (!ics) { res.status(404).json({ error: 'Occurrence not found' }); return; }
+  res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+  res.setHeader('Content-Disposition', contentDisposition('attachment', `${event.summary || 'Termin'}.ics`));
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.send(ics);
+});
+
+// 12.8.0 — POST /api/v1/calendar/events/:id/response[?occurrence=] { answer }: the user's own answer to a meeting
+// in the own calendar, stored and mailed like an answer from the invitation mail; a decline removes the event or date
+calendarRouter.post('/events/:id/response', async (req: Request, res: Response) => {
+  const parsed = AnswerSchema.safeParse(req.body ?? {});
+  const occurrence = occurrenceParam(req);
+  if (!parsed.success || occurrence === null) { res.status(400).json({ error: 'Invalid request' }); return; }
+  const { userId } = req.apiUser!;
+  const { answer } = parsed.data;
+  const event = await prisma.calendarEvent.findUnique({ where: { id: (req.params as { id: string }).id }, select: EVENT_WRITE_SELECT });
+  // nobody answers for somebody else, also not with write access
+  if (!event || !(await canAccessCalendar(userId, event.calendarId, 'READ'))?.isOwner) { res.status(404).json({ error: 'Event not found' }); return; }
+  const view = occurrence && isSeriesOccurrence(event.icalData, occurrence) ? occurrenceView(event, occurrence) : null;
+  if (occurrence && !view) { res.status(404).json({ error: 'Occurrence not found' }); return; }
+  const invitation = await storedInvitation(userId, event, view && occurrence ? { id: occurrence, dtStart: view.dtStart, dtEnd: view.dtEnd } : undefined);
+  if (!invitation) { res.status(409).json({ error: 'Auf diesen Termin können Sie nicht antworten', code: 'NO_INVITATION' }); return; }
+  const informed = await answerInvitation(req, res, invitation, answer);
+  if (informed === null) return;
+  log.info({ userId, eventId: event.id, answer, occurrence: !!occurrence }, 'Meeting answered in the calendar');
+  res.json({ ok: true, answer, ...(informed ? {} : { organizerInformed: false }) });
+});
+
 // POST /api/v1/calendar/events  (WRITE permission on target calendar)
 const AttendeeSchema = z.object({
   email: z.string().email(),
@@ -1090,6 +1164,9 @@ const EventSchema = z.object({
   // 9.4: "Anzeigen als"
   showAs: z.enum(['FREE', 'TENTATIVE', 'BUSY', 'OOF']).optional(),
 });
+
+// 12.8.0: the owner's categories of the whole event; private, never mailed
+const EventPatchSchema = patchSchema(EventSchema.extend({ categories: z.array(z.string().max(255)).max(50).optional() }));
 
 calendarRouter.post('/events', async (req: Request, res: Response) => {
   const userId = req.apiUser!.userId;
@@ -1249,7 +1326,7 @@ calendarRouter.post('/import', express.text({ type: ['text/calendar', 'applicati
 calendarRouter.put('/events/:id', async (req: Request, res: Response) => {
   const userId = req.apiUser!.userId;
   const { id } = req.params as { id: string };
-  const parsed = patchSchema(EventSchema).safeParse(req.body);
+  const parsed = EventPatchSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: 'Invalid request' }); return; }
 
   const occurrence = occurrenceParam(req);
@@ -1269,6 +1346,8 @@ calendarRouter.put('/events/:id', async (req: Request, res: Response) => {
     res.status(403).json({ error: 'Private Termine kann nur der Eigentümer ändern' });
     return;
   }
+  const categories = parsed.data.categories && normalizeCategories(parsed.data.categories);
+  if (categories && !access.isOwner) { res.status(403).json({ error: 'Kategorien kann nur der Eigentümer ändern' }); return; }
   // 9.5: an attendee's copy of someone else's meeting changes only itself — no
   // invitation update in the organizer's name
   const organizerCopy = await isOrganizerCopy(event.organizer, { userId, email: req.apiUser!.email, calendarOwnerId: access.ownerId });
@@ -1383,7 +1462,7 @@ calendarRouter.put('/events/:id', async (req: Request, res: Response) => {
     sequence: newSequence,
   };
   const attendeeList = newAttendees as Array<{ email: string; cn?: string; partstat?: string }>;
-  const icalData = patchVEvent(event.icalData, {
+  const patched = patchVEvent(event.icalData, {
     ...patch, ...(attendeesChanged ? { attendees: attendeeList } : {}),
   }) ?? buildVCalendar({
     uid: event.uid,
@@ -1401,6 +1480,7 @@ calendarRouter.put('/events/:id', async (req: Request, res: Response) => {
     ...(parsed.data.showAs !== undefined ? { showAs: parsed.data.showAs } : {}),
     ...(alarm ? { alarm } : {}),
   });
+  const icalData = categories ? setCategories(patched, categories) : patched;
 
   // only what the request decides is written; the other columns (organizer, status, attendees with
   // their iTIP reply bookkeeping, show-as unless sent) stay as the row has them
@@ -1419,6 +1499,7 @@ calendarRouter.put('/events/:id', async (req: Request, res: Response) => {
       sequence: newSequence,
       ...(parsed.data.showAs !== undefined ? { showAs: parsed.data.showAs } : {}),
       ...(attendeesChanged ? { attendees: newAttendees as object[] } : {}),
+      ...(categories ? { categories } : {}),
     },
   });
   if (!saved.ok) { saveFailed(res, saved.reason); return; }
@@ -1548,7 +1629,8 @@ function occurrenceFields(view: OccurrenceView, master: StoredEvent) {
  * Text, time, show-as and classification of the occurrence; recurrence, attendees
  * and the reminder belong to the series and are not changed here. The attendees
  * are notified from the organizer's copy only (9.5); an attendee's copy changes
- * only itself and notifies nobody.
+ * only itself and notifies nobody. 12.8.0: nor does a change of show-as or classification
+ * alone, which are the calendar owner's.
  */
 async function updateOccurrence(
   req: Request,
@@ -1567,7 +1649,8 @@ async function updateOccurrence(
     : { start: view.dtStart, end: view.dtEnd };
   if (!range) { res.status(400).json({ error: 'Invalid date range' }); return; }
 
-  const sequence = event.sequence + (organizerCopy ? 1 : 0);
+  const notify = organizerCopy && (datesTouched || data.summary !== undefined || data.description !== undefined || data.location !== undefined);
+  const sequence = event.sequence + (notify ? 1 : 0);
   const icalData = upsertOccurrence(event.icalData, occurrence, {
     ...(data.summary !== undefined ? { summary: data.summary } : {}),
     ...(data.description !== undefined ? { description: data.description } : {}),
@@ -1575,16 +1658,16 @@ async function updateOccurrence(
     ...(datesTouched ? { start: allDay ? range.start.toISOString().slice(0, 10) : range.start, end: allDay ? range.end.toISOString().slice(0, 10) : range.end, allDay } : {}),
     ...(data.showAs !== undefined ? { showAs: data.showAs } : {}),
     ...(data.classification !== undefined ? { classification: data.classification } : {}),
-    sequence,
+    ...(notify ? { sequence } : {}),
   });
   if (!icalData) { res.status(404).json({ error: 'Occurrence not found' }); return; }
   // 10.5 review: the update mails count against the send rate — refused before anything is stored
-  if (organizerCopy && event.organizer && !(await invitationRateAllowed(req, res, event.attendees))) return;
+  if (notify && event.organizer && !(await invitationRateAllowed(req, res, event.attendees))) return;
   const saved = await saveCalendarEvent({ event, icalData, keepColumns: true, ifUpdatedAt: event.updatedAt, overrides: { sequence } });
   if (!saved.ok) { saveFailed(res, saved.reason); return; }
   const updated = saved.event;
   const changed = occurrenceView(updated, occurrence) ?? view;
-  if (organizerCopy) void notifyAttendees(updated, 'REQUEST', { ...occurrenceFields(changed, updated), recurrenceId: occurrence });
+  if (notify) void notifyAttendees(updated, 'REQUEST', { ...occurrenceFields(changed, updated), recurrenceId: occurrence });
   res.json({ ...eventRowFor(updated, isOwner), recurrenceId: occurrence.toISOString(), dtStart: changed.dtStart, dtEnd: changed.dtEnd });
 }
 

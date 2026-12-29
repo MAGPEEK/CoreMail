@@ -21,7 +21,7 @@
  * Pure mapping; named property IDs come from the mailbox's registry.
  */
 import {
-  findMainVEvent, getProperties, parseCalendarObject, parseIcal, unescapeText, wallClockToUtcMs,
+  parseCalendarObject, wallClockToUtcMs,
   type ParsedVEvent,
 } from '@coremail/core/calendar';
 import { expandOccurrences } from '@coremail/core/recurrence';
@@ -159,22 +159,6 @@ export interface Appointment {
   attachments: AttachmentState[];
 }
 
-/** CATEGORIES of the master component (PidNameKeywords: trimmed, no duplicates, at most 255 characters each). */
-function categories(icalData: string): string[] {
-  const root = parseIcal(icalData);
-  const main = root ? findMainVEvent(root) : null;
-  if (!main) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const p of getProperties(main, 'CATEGORIES')) {
-    for (const raw of p.value.split(/(?<!\\),/)) {
-      const v = unescapeText(raw).trim().slice(0, 255);
-      if (v && !seen.has(v.toLowerCase())) { seen.add(v.toLowerCase()); out.push(v); }
-    }
-  }
-  return out;
-}
-
 function recipientsOf(ev: ParsedVEvent): RecipientState[] {
   const list: RecipientState[] = [];
   const add = (type: number, email: string, name: string | undefined, flags: number, track: number): void => {
@@ -276,8 +260,8 @@ export function appointmentOf(logon: LogonState, folderCounter: bigint, counter:
   bag.set(Tag.NativeBody, NATIVE_BODY_PLAIN);
   bag.set(Tag.Sensitivity, SENSITIVITY[main.classification]);
   set(Named.Location, main.location);
-  const keywords = categories(record.icalData);
-  if (keywords.length > 0) set(Named.Keywords, keywords);
+  // 12.8.0: private to the calendar's owner
+  if (!record.owner && logon.mailbox.kind === 'own' && main.categories.length > 0) set(Named.Keywords, main.categories);
 
   // Meeting
   const recipients = recipientsOf(main);

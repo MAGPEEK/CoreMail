@@ -396,6 +396,11 @@ test('second factor: a passkey also works as second factor; re-auth with a passk
   assert.equal(await auth.verifyReauth(uid, { webauthnFlowId: ro.flowId, webauthnResponse: a.assert(ro.publicKey as unknown as Json, { uv: false }) }), 'invalid');
   const ro2 = (await wa.passkeyReauthOptions(uid))!;
   assert.equal(await auth.verifyReauth(uid, { webauthnFlowId: ro2.flowId, webauthnResponse: a.assert(ro2.publicKey as unknown as Json) }), 'ok');
+  // started for one action, it confirms no other
+  for (const [asked, spent, result] of [['export:a', 'export:a', 'ok'], ['export:a', 'export:b', 'invalid'], ['export:a', undefined, 'invalid'], [undefined, 'export:a', 'invalid']] as const) {
+    const o = (await wa.passkeyReauthOptions(uid, null, asked))!;
+    assert.equal(await auth.verifyReauth(uid, { webauthnFlowId: o.flowId, webauthnResponse: a.assert(o.publicKey as unknown as Json) }, spent), result, `${asked} → ${spent}`);
+  }
   // the flow is single use
   assert.equal(await auth.verifyReauth(uid, { webauthnFlowId: ro2.flowId, webauthnResponse: a.assert(ro2.publicKey as unknown as Json) }), 'invalid');
 });

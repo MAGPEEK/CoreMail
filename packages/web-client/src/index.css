@@ -200,7 +200,7 @@
     --fg-subtle: 93 100 112;
     --line: 226 229 233;
     --line-strong: 122 129 141;
-    --color-accent-fg: 0 109 119;
+    --color-accent-fg: 0 109 119 !important; /* the theme sets it inline */
     --cm-oof-edge: #3d1554;
   }
   /* The app shell is viewport-high with overflow hidden/auto: every container of the grid, and
@@ -250,6 +250,27 @@
   .coremail-printing .fc-event.cm-show-tentative {
     border-left-width: 3px !important;
   }
+  /* 12.8.0: one event (components/calendar/EventPrint.tsx): only its sheet, all of it */
+  .coremail-printing-event body {
+    background: white !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .coremail-printing-event body > :not(.coremail-print-sheet) {
+    display: none !important;
+  }
+  .coremail-printing-event .coremail-print-sheet {
+    display: block;
+  }
+  .coremail-print-sheet [role='region'] {
+    max-height: none !important;
+    overflow: visible !important;
+    border: 0 !important;
+    padding: 0 !important;
+  }
+}
+.coremail-print-sheet {
+  display: none;
 }
 
 

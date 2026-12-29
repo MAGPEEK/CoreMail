@@ -219,8 +219,10 @@ passkeyUserRouter.post('/registration/verify', authed(async (req, res, { userId 
   res.status(201).json({ credential: r.credential });
 }));
 
-passkeyUserRouter.post('/reauth/options', authed(async (_req, res, { userId, sessionId }) => {
-  const opts = await passkeyReauthOptions(userId, sessionId);
+passkeyUserRouter.post('/reauth/options', authed(async (req, res, { userId, sessionId }) => {
+  const parsed = z.object({ action: z.string().min(1).max(100).optional() }).safeParse(req.body ?? {});
+  if (!parsed.success) { res.status(400).json({ error: 'Invalid action' }); return; }
+  const opts = await passkeyReauthOptions(userId, sessionId, parsed.data.action);
   if (!opts) { res.status(404).json({ error: 'No passkey registered', code: 'NO_PASSKEY' }); return; }
   res.json(opts);
 }));

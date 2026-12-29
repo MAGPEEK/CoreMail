@@ -15,4 +15,4 @@ export * from './challenges.js';
 export * from './ceremonies.js';
 export * from './migration.js';
 
-registerReauthWebAuthnVerifier((userId, flowId, response) => verifyPasskeyReauth(userId, flowId, response));
+registerReauthWebAuthnVerifier(verifyPasskeyReauth);

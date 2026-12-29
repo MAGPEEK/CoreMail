@@ -25,8 +25,8 @@ const log = createLogger('api:smime');
 const DAY = 86_400_000;
 const CERT_DAYS = 730;
 const RENEW_BEFORE = 30 * DAY;
-const CRL_VALID = 30 * DAY;
-const CRL_RENEW_AFTER = 7 * DAY;
+const CRL_VALID = 7 * DAY;
+const CRL_RENEW_AFTER = DAY;
 /** A revocation this close to the last list may be missing in it (clocks of several gateways). */
 const CRL_MARGIN = 5 * 60_000;
 /** More addresses are not read back from a certificate (storage cms-verify.ts). */
@@ -279,6 +279,21 @@ async function revokeStale(box: SmimeBox, ids: readonly string[], certs: readonl
   if (list) await rebuildCrlQuietly();
 }
 
+/** Deactivated mailboxes: nobody signs in their name any more. The keys stay, old mail is readable; the maintenance issues a new certificate after the reactivation. */
+export async function revokeInactiveBoxes(): Promise<void> {
+  const box = { select: { id: true, email: true } };
+  const rows = await prisma.smimeKey.findMany({
+    where: { status: { not: 'REVOKED' }, notAfter: { gte: new Date() }, OR: [{ user: { active: false } }, { shared: { active: false } }] },
+    select: { id: true, fingerprint: true, addresses: true, user: box, shared: box },
+  });
+  const reason = 'mailbox-deactivated';
+  for (const { id, user, shared, ...cert } of rows) {
+    await revokeCertificate(id, reason);
+    const { email, id: owner } = (user ?? shared)!;
+    audit(auditCertificate('revoke', { owner: { kind: user ? 'user' : 'shared', id: owner }, email }, cert, SYSTEM, { reason }));
+  }
+}
+
 /** A new key and certificate; the active one becomes SUPERSEDED. null: another certificate became active meanwhile (`unlessChanged`). */
 async function issue(box: SmimeBox, certs: readonly OwnCertificate[], actor: Actor, unlessChanged: boolean): Promise<OwnCertificate | null> {
   const [o, ca] = [await org(), await loadMailCa()];
@@ -349,6 +364,7 @@ const KU_SIGN = 0x80 | 0x40; // digitalSignature | nonRepudiation
  * "trusted" for this server, so the certificate may name no address of anybody else.
  */
 export async function importCertificate(box: SmimeBox, file: Buffer, password: string, actor: Actor): Promise<OwnCertificate> {
+  if (!box.active) throw new SmimeAdminError(409, 'MAILBOX_INACTIVE', 'The mailbox is deactivated');
   let p12: ReturnType<typeof readP12>;
   try {
     p12 = readP12(file, password);

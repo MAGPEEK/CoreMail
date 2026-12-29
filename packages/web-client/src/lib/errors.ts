@@ -49,6 +49,7 @@ const CODE_MESSAGES: Record<string, string> = {
   SHARE_GRANTEE_INVALID:   'Diese Person kann nicht ausgewählt werden. Bitte prüfen Sie die Angabe.',
   ASSIGNEE_INVALID:        'Die Aufgabe kann dieser Person nicht zugewiesen werden.',
   CROSS_OWNER_MOVE:        'Das Verschieben in eine Liste oder ein Notizbuch einer anderen Person ist nicht möglich.',
+  SMIME_LOOKUP_LIMIT:      'Es wurden zu viele verschiedene Empfänger geprüft. Bitte versuchen Sie es später erneut.',
   WEBAUTHN_UNAVAILABLE:    'Für diese Anmeldung ist kein Sicherheitsschlüssel verfügbar. Bitte wählen Sie einen anderen Weg.',
 };
 

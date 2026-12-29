@@ -16,6 +16,7 @@ one client is seen by every other one.
 | Anzeigen als | `TRANSP` + `X-MICROSOFT-CDO-BUSYSTATUS` (`FREE`, `TENTATIVE`, `BUSY`, `OOF`) and the `showAs` column |
 | Erinnerung (+ per E-Mail) | `VALARM` `ACTION:DISPLAY` (+ `ACTION:EMAIL` to the owner) |
 | Sichtbarkeit (privat) | `CLASS` + `classification` (`PRIVATE`: others see only "Beschäftigt") |
+| Categories (event menu, 12.8) | `CATEGORIES` + the `categories` column, names as on contacts and notes; see below |
 
 ### Recurrence
 
@@ -44,7 +45,9 @@ Clicking an occurrence asks *Nur dieses Ereignis* / *Die gesamte Serie*.
 `RECURRENCE-ID` and `EXDATE` are written in the form of the series' `DTSTART` (date for all-day
 series, local time with the series `TZID`, else UTC), so CalDAV clients match them to their
 occurrence (`@coremail/core/calendar-exceptions`). Attendees receive a `REQUEST` or `CANCEL` for
-just that occurrence (`RECURRENCE-ID`); series invitations carry the `EXDATE`s.
+just that occurrence (`RECURRENCE-ID`); series invitations carry the `EXDATE`s. 12.8.0: show-as and visibility belong
+to the owner of the calendar. Changing only them (an occurrence or the series) mails nobody, does not count against the
+send rate and does not raise `SEQUENCE`.
 
 Overrides written by a CalDAV client (Thunderbird, Apple Calendar, DAVx⁵) are shown by the
 webmail the same way. ActiveSync has no calendar folder in CoreMail (mail only), so occurrences
@@ -110,6 +113,14 @@ be queued the event is gone all the same; the answer then has `organizerInformed
 confirmation shows it. CalDAV, ActiveSync and MAPI clients send their own replies: a delete there sends nothing, and
 neither does the deletion of a whole calendar.
 
+### Categories (12.8)
+
+`CATEGORIES` of the calendar object, set for the whole event (`PUT /calendar/events/:id { categories }`, at most 50 names).
+They are private to the owner: grantees do not see them (REST, CalDAV, MAPI) and cannot set them (REST 403); what a
+grantee saves from a CalDAV client keeps the owner's. An update of the organizer keeps the categories and the private
+mark the invitee gave the own copy. The column `categories` mirrors the object and is written with the next change of
+an event; readers take the names from the object. The webmail does not draw them in the grid.
+
 ### Rooms and resources (removed in 10.0.0)
 
 CoreMail 10.0.0 removed room and equipment mailboxes completely: no resource mailboxes, no
@@ -151,6 +162,19 @@ The rules live in storage `calendar/invitation-response.ts` and are shared with 
   (response `moved`). A failed move does not fail the answer.
 
 Not included: invitations in shared mailboxes cannot be answered in the webmail.
+
+### Answering in the calendar (12.8)
+
+`POST /calendar/events/:id/response[?occurrence=] { answer }` answers a meeting that is already in the user's **own**
+calendar, with the same code as the mail buttons (quota, rate, version check, `REPLY` through `smtp-outbound`; storage
+`storedInvitation`). Only the own answer changes; a decline removes the event or that date. The answer to one date of a
+series is a `REPLY` with `RECURRENCE-ID` and leaves the answer to the series alone.
+
+- 404: not in an own calendar (write access to someone else's is not enough), or no such date.
+- 409 `NO_INVITATION`: own meeting, cancelled, or not invited; 409 `INVITATION_REFUSED`: changed in between, nothing is sent.
+- `organizerInformed: false`: stored, but the reply could not be queued.
+
+The mail of the invitation stays where it is.
 
 ### Cancellations (12.7.1)
 
@@ -194,6 +218,32 @@ Grantees see the plain text (REST `null`, CalDAV without `X-ALT-DESC`); what the
 they change the description. It is stored as received: every
 reader must sanitize it. The webmail shows it through `sanitizeMailHtml()` like a mail, without external pictures.
 
+## Event menu (12.8)
+
+Right-click, long press where the browser sends one (Android), or the context menu key / Shift+F10 on an event
+(`web-client/src/lib/calendarEventMenu.ts` decides which entries, `hooks/useEventMenu.tsx` runs them):
+
+| Entry | Offered | Notes |
+|---|---|---|
+| Open, Print | always | prints this date only; a masked event prints as "Beschäftigt" |
+| Accept, Decline, Maybe | someone else's meeting in the own calendar, not cancelled, not over | the check mark is the current answer |
+| Reply, Reply all | there is an organizer / somebody else | never to oneself |
+| Forward, Save as .ics | not for private events of others | `GET /calendar/events/:id/ics`, see below |
+| Show as, Private | write access | mails nobody; confidential counts as private |
+| Categorize | own calendar, category module on | the whole series |
+| Duplicate | a calendar to write to | opens the form with the content, without people and categories; the changed dates of a series and the formatted text are not copied |
+| Delete | write access | as before |
+
+For a series, open and delete have one entry for this date and one for the series; the others open a submenu with the two.
+
+`GET /calendar/events/:id/ics[?occurrence=]` is a copy nobody can answer: without attendees, `METHOD:PUBLISH` (or no
+method without an organizer), never `REQUEST`; no reminders, categories, formatted text or `X-` properties. One date
+of a series becomes a single event with its own `UID`. A grantee gets 403 for a private event (or a series with a
+private date) and 404 for a confidential one.
+
+`GET /calendar/events` carries what the menu needs: `categories`, `answer` / `seriesAnswer` (own calendar, absent when there
+is nothing to answer), `replyTo`, `series` (values of the series when this date was changed) and `protected` (grantees).
+
 ## Calendar views
 
 Free space: a click marks the day or time, a right-click opens the menu with "New event". A touch opens the form directly.
@@ -219,10 +269,12 @@ these events come out black on white (Abwesend keeps the dashed border).
 | `POST /calendar/events` | create (`showAs`, `reminderMinutes`, `reminderByMail`, `rrule`, `attendees`) |
 | `PUT /calendar/events/:id[?occurrence=]` | change the series / one occurrence |
 | `DELETE /calendar/events/:id[?occurrence=]` | delete the series / one occurrence |
+| `POST /calendar/events/:id/response[?occurrence=]` | answer a meeting in the own calendar |
+| `GET /calendar/events/:id/ics[?occurrence=]` | a copy as .ics file |
 | `POST /calendar/freebusy` | free/busy per address |
 | `POST /calendar/schedule-suggestions` | meeting-time suggestions |
 
-Tests: `core/src/calendar/exceptions.test.ts`, `free-busy.test.ts`,
+Tests: `core/src/calendar/exceptions.test.ts`, `event-copy.test.ts`, `free-busy.test.ts`,
 `api-gateway/src/routes/calendar.test.ts`, storage `calendar/organizer-copy.test.ts`,
 `web-client/src/lib/recurrence.test.ts`; e2e `scripts/e2e/steps/dav.mjs`
 (series exception via CalDAV ⇄ REST), `rest.mjs` (meeting-time suggestions; `/calendar/rooms` is gone)

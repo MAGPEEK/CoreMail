@@ -44,7 +44,7 @@ import {
 } from '../lib/search-query.js';
 import { EMPTY_SUGGESTIONS, loadSuggestions, normalizeSuggestQuery, type SuggestDb } from '../lib/search-suggest.js';
 import { listedFolders } from '../lib/client-hidden-folders.js';
-import { isWebmailFeatureEnabled, deleteOutboundAttachments, recordMailFlow, newTraceId } from '@coremail/storage';
+import { addOutboundJob, isWebmailFeatureEnabled, deleteOutboundAttachments, recordMailFlow, newTraceId } from '@coremail/storage';
 
 export const replyLookup = prismaReplyLookup(
   prisma as unknown as Parameters<typeof prismaReplyLookup>[0],
@@ -1455,7 +1455,7 @@ export async function performSend(userId: string, input: SendRequest): Promise<S
     );
 
     // ── BullMQ job: structured message (v3.17.30+) ───────────────────────────
-    // No more rawMessage (base64 blob) — the worker builds the RFC 5322 buffer
+    // Except for signed and encrypted mail the worker builds the RFC 5322 buffer
     // itself. DKIM signing happens via the nodemailer transport option.
     // (smtpRecipients: the bare envelope addresses, computed above)
 
@@ -1472,7 +1472,7 @@ export async function performSend(userId: string, input: SendRequest): Promise<S
     const sendAt = scheduledAt ?? (holdMs > 0 ? new Date(now + holdMs) : null);
     const traceId = newTraceId(); // 10.13: correlation id of this message (MAIL_FLOW trace.id)
     try {
-      await getOutboundQueue().add('send', {
+      await addOutboundJob(getOutboundQueue(), {
         messageId:    jobId,
         traceId,
         from:         effectiveFromEmail,

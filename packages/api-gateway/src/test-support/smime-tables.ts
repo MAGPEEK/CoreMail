@@ -10,6 +10,8 @@ const fake = createSmimeFake() as unknown as Record<string, Model>;
 /** For `installFakePrisma(...)`: Object.assign(state.models, smimeModels). */
 export const smimeModels = { smimeKey: fake['smimeKey']!, smimeOrg: fake['smimeOrg']!, smimeContactCert: fake['smimeContactCert']! };
 
+export const hideFromAddressList = (userId: string) => fake['user']!['updateMany']!({ where: { id: userId }, data: { mailFlowPolicy: { hiddenFromGal: true } } });
+
 export async function resetSmime(): Promise<void> {
   for (const t of ['smimeKey', 'smimeOrg', 'smimeContactCert', 'user', 'sharedMailbox', 'emailAlias']) await fake[t]!['deleteMany']!({ where: {} });
 }

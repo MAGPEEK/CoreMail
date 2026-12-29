@@ -12,7 +12,7 @@
  */
 import { Queue } from 'bullmq';
 import { createBullMqConnection } from '@coremail/core';
-import { buildOutboundJobOptions, loadQueueSettings, type QueueSettingsLike } from '@coremail/storage/queue-options';
+import { addOutboundJob, buildOutboundJobOptions, loadQueueSettings, type QueueSettingsLike } from '@coremail/storage/queue-options';
 
 export const OUTBOUND_QUEUE_NAME = 'smtp-outbound';
 
@@ -46,6 +46,6 @@ function outboundQueue(): Queue {
 /** Enqueue a raw message; throws when Redis is unreachable (caller reports an EAS error). */
 export async function enqueueRawOutbound(job: RawOutboundJob): Promise<string> {
   const settings = await loadQueueSettings(); // schema defaults when the DB is unreachable
-  const added = await outboundQueue().add('send', job, outboundJobOptions(job.messageId, settings));
+  const added = await addOutboundJob(outboundQueue(), job, outboundJobOptions(job.messageId, settings));
   return added.id ?? job.messageId;
 }

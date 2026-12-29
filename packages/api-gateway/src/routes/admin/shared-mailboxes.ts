@@ -190,7 +190,10 @@ adminSharedMailboxesRouter.put('/:id', async (req: Request, res: Response) => {
       select: SELECT,
     });
     // 9.1: (de)activation changes the access of every grantee.
-    if (p.data.active !== undefined) await publishPermissionChange(await sharedMailboxGrantees(id));
+    if (p.data.active !== undefined) {
+      smimeMailboxesChanged(); // its certificate is revoked, or a new one issued
+      await publishPermissionChange(await sharedMailboxGrantees(id));
+    }
     // 9.4: a quota change reaches the open webmail of every member
     if (p.data.quotaBytes !== undefined || p.data.quotaWarningBytes !== undefined || p.data.quotaProhibitSendBytes !== undefined) {
       announceUserEvent(await sharedMailboxGrantees(id), { type: 'quota' });

@@ -1,11 +1,10 @@
 import { canWrite } from '../lib/sharing.js';
-import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type DragEvent, type MouseEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { PanelLeft, Pencil, Plus, Repeat, Trash2, X } from 'lucide-react';
+import { PanelLeft, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { ContextMenu, type ContextMenuItem } from '../components/ContextMenu.js';
 import { confirmDialog } from '../lib/confirm.js';
-import { deleteAlreadyDone, deleteConfirmKeys, type DeletedEvent } from '../lib/calendarDelete.js';
-import { deletePath, eventMenuEntries, type EventMenuAction } from '../lib/calendarEventMenu.js';
+import { useEventMenu } from '../hooks/useEventMenu.js';
 import { onFreeSpace, rangeHolds, slotAtPoint } from '../lib/calendarSlot.js';
 import { Modal } from '../components/Modal.js';
 import { useShortcutHandlers } from '../hooks/useShortcuts.js';
@@ -67,8 +66,11 @@ const LOCALE_MAP = { de: deLocale, en: enLocale, es: esLocale, it: itLocale };
  */
 type EventDialogState =
   | null
-  | { mode: 'create'; defaults: { calendarId?: string; dtStart?: string; dtEnd?: string; allDay?: boolean } }
+  | { mode: 'create'; defaults: NonNullable<ComponentProps<typeof EventEditDialog>['defaults']> }
   | { mode: 'edit'; eventId: string; occurrence: string | null };
+
+/** The entry whose menu opens: focus goes back to it; `keyboard`: the menu takes the focus at once. */
+interface MenuOrigin { el: HTMLElement; keyboard: boolean }
 
 export function CalendarPage() {
   const t = useT();
@@ -94,7 +96,7 @@ export function CalendarPage() {
   // 9.4: a click on an occurrence asks "only this one / the whole series"
   const [occurrenceChoice, setOccurrenceChoice] = useState<{ eventId: string; occurrence: string; summary: string } | null>(null);
   const [agendaOpen, setAgendaOpen] = useState(false);
-  const [eventMenu, setEventMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
+  const [eventMenu, setEventMenu] = useState<{ x: number; y: number; items: ContextMenuItem[]; from?: MenuOrigin } | null>(null);
   const [shareDialogOpen, setShareDialogOpen] = useState(false);
   // 9.5: a phone starts in the day view (the month grid does not fit 320 px)
   const compactScreen = useLayoutMode() === 'single';
@@ -252,41 +254,17 @@ export function CalendarPage() {
       .catch((e: Error) => { info.revert(); toast.error(e.message || t('dlg_ev_move_failed')); });
   };
 
-  // 10.17.0: right-click on an event: open or delete it (an occurrence: this one or the whole series)
-  type MenuEvent = { id: string; title: string; recurrenceId: string | null; readOnly: boolean; hasAttendees: boolean };
-  const runEventAction = async (ev: MenuEvent, action: EventMenuAction) => {
-    if (action.kind === 'open') {
-      if (action.scope === 'occurrence' && ev.recurrenceId) navigate(calendarOccurrencePath(ev.id, ev.recurrenceId));
-      else navigate(calendarEventPath(ev.id));
-      return;
-    }
-    const path = deletePath(ev.id, action.scope, ev.recurrenceId);
-    // who gets mail depends on whose meeting it is: only the server knows; unreadable → the plain question
-    const informs = ev.hasAttendees ? await api.get<CalendarEvent>(path).then((e) => e.deleteInforms, () => null) : null;
-    const ok = await confirmDialog({
-      title: action.scope === 'occurrence' ? t('confirm_occurrence_delete_title') : fmt(t('confirm_event_delete_title'), { name: ev.title }),
-      message: deleteConfirmKeys(action.scope, informs).map((k) => t(k)).join(' '),
-      confirmLabel: t('confirm_delete'),
-    });
-    if (!ok) return;
-    try {
-      const deleted = await api.delete<DeletedEvent>(path)
-        .catch((e: unknown) => { if (!deleteAlreadyDone(e)) throw e; return null; });
-      if (deleted?.organizerInformed === false) toast.error(t('dlg_ev_deleted_uninformed'), { duration: 8000 });
-      else toast.success(t(action.scope === 'occurrence' ? 'dlg_ev_occ_deleted' : 'dlg_ev_deleted'));
-      queryClient.removeQueries({ queryKey: ['event', ev.id] });
-      void queryClient.invalidateQueries({ queryKey: ['calendar-events'] });
-    } catch (e) {
-      toastError(e);
-    }
-  };
+  // 10.17.0: right-click on an event, 12.8.0 all its actions (hooks/useEventMenu.tsx)
+  const { menuFor, printView } = useEventMenu({
+    calendars: calendars ?? [], defaultCalendarId: defaultWritableCalId, onDuplicate: (defaults) => setEventDialog({ mode: 'create', defaults }),
+  });
   // 10.23: a task of a list shared read-only cannot be deleted from here
   const { data: taskLists } = useQuery({ queryKey: ['task-lists'], queryFn: () => api.get<TaskList[]>('/task-lists'), staleTime: 60_000 });
-  const openTaskMenu = (taskId: string, title: string, x: number, y: number) => {
+  const openTaskMenu = (taskId: string, title: string, x: number, y: number, from: MenuOrigin) => {
     const listId = tasks?.find((x2) => x2.id === taskId)?.listId;
     const mayDelete = canWrite(taskLists?.find((l) => l.id === listId));
     setEventMenu({
-      x, y,
+      x, y, from,
       items: [
         { label: t('cal_task_open'), icon: <Pencil size={16} aria-hidden="true" />, onClick: () => navigate(taskPath(taskId)) },
         ...(!mayDelete ? [] : [{
@@ -307,25 +285,17 @@ export function CalendarPage() {
   const openTaskMenuRef = useRef(openTaskMenu);
   openTaskMenuRef.current = openTaskMenu;
 
-  const openEventMenu = (ev: MenuEvent, x: number, y: number) => {
-    const entries = eventMenuEntries(ev);
-    if (!entries) return;
-    const label = (a: EventMenuAction): string => a.kind === 'open'
-      ? t(a.scope === 'occurrence' ? 'cal_menu_open_occ' : a.scope === 'series' ? 'cal_menu_open_series' : 'cal_menu_open')
-      : t(a.scope === 'occurrence' ? 'dlg_ev_delete_occ' : a.scope === 'series' ? 'cal_menu_delete_series' : 'delete');
-    setEventMenu({
-      x, y,
-      items: entries.map((e) => ({
-        label: label(e.action),
-        icon: e.action.kind === 'delete' ? <Trash2 size={16} aria-hidden="true" />
-          : e.action.scope === 'series' ? <Repeat size={16} aria-hidden="true" /> : <Pencil size={16} aria-hidden="true" />,
-        danger: e.action.kind === 'delete',
-        disabled: e.disabled,
-        ...(e.disabled ? { title: t('cal_menu_read_only') } : {}),
-        ...(e.separatorBefore ? { separator: 'before' as const } : {}),
-        onClick: () => { void runEventAction(ev, e.action); },
-      })),
-    });
+  /** The menu of a calendar entry (`instanceId`), built from the current list. */
+  const openEventMenu = (instanceId: string, x: number, y: number, from: MenuOrigin) => {
+    const ev = events?.find((e) => (e.instanceId ?? e.id) === instanceId);
+    const items = ev && menuFor(ev);
+    if (items) setEventMenu({ x, y, items, from });
+  };
+  const closeEventMenu = () => {
+    const el = eventMenu?.from?.el;
+    const active = document.activeElement;
+    if (el?.isConnected && (!active || active === document.body || active.closest('[data-coremail-contextmenu]'))) el.focus({ preventScroll: true });
+    setEventMenu(null);
   };
 
   // FullCalendar keeps an event's element across refreshes (eventDidMount runs once): the listener
@@ -391,7 +361,7 @@ export function CalendarPage() {
           editable: !isReadOnly,
           startEditable: !isReadOnly,
           durationEditable: !isReadOnly,
-          extendedProps: { calendarId: ev.calendarId, isReadOnly, recurrenceId: ev.recurrenceId ?? null, showAsVars: look.cssVars, eventId: ev.id, hasAttendees: (ev.attendees?.length ?? 0) > 0 },
+          extendedProps: { calendarId: ev.calendarId, isReadOnly, recurrenceId: ev.recurrenceId ?? null, showAsVars: look.cssVars, eventId: ev.id },
         };
       }),
     ...taskEvents,
@@ -583,17 +553,17 @@ export function CalendarPage() {
           eventResize={moveEvent}
           eventDidMount={(info) => {
             applyShowAsVars(info.el, info.event.extendedProps['showAsVars']);
-            info.el.addEventListener('contextmenu', (e) => {
+            const open = (x: number, y: number, keyboard: boolean) => {
+              const from = { el: info.el, keyboard };
+              if (info.event.id.startsWith('task-')) openTaskMenuRef.current(info.event.id.slice(5), info.event.title, x, y, from);
+              else openEventMenuRef.current(info.event.id, x, y, from);
+            };
+            info.el.addEventListener('contextmenu', (e) => { e.preventDefault(); open(e.clientX, e.clientY, false); });
+            info.el.addEventListener('keydown', (e) => {
+              if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return;
               e.preventDefault();
-              if (info.event.id.startsWith('task-')) { openTaskMenuRef.current(info.event.id.slice(5), info.event.title, e.clientX, e.clientY); return; }
-              // the current data of this entry, not the one from when its element was first rendered
-              const cur = calendarRef.current?.getApi().getEventById(info.event.id) ?? info.event;
-              const p = cur.extendedProps;
-              openEventMenuRef.current({
-                id: eventIdOf(cur), title: cur.title,
-                recurrenceId: (p['recurrenceId'] as string | null | undefined) ?? null,
-                readOnly: p['isReadOnly'] === true, hasAttendees: p['hasAttendees'] === true,
-              }, e.clientX, e.clientY);
+              const box = info.el.getBoundingClientRect();
+              open(box.left + 16, box.bottom, true);
             });
           }}
           height="100%"
@@ -640,7 +610,8 @@ export function CalendarPage() {
         />
       )}
 
-      {eventMenu && <ContextMenu x={eventMenu.x} y={eventMenu.y} items={eventMenu.items} onClose={() => setEventMenu(null)} />}
+      {eventMenu && <ContextMenu key={`${eventMenu.x}-${eventMenu.y}`} x={eventMenu.x} y={eventMenu.y} items={eventMenu.items} onClose={closeEventMenu} autoFocus={eventMenu.from?.keyboard ?? false} />}
+      {printView}
 
       {occurrenceChoice && (
         <OccurrenceChoice

@@ -4,8 +4,9 @@
  * The caller has decided that `userId` may read the message. The key is one of the mailbox
  * the message lies in, never one of the reader's own. Only the root of the message is
  * opened. Nothing decrypted is stored, cached or logged, and every failure looks the same.
+ * Requests for a mail that is just being opened for the same reader (its inline images) share that work.
  */
-import { createLogger } from '@coremail/core';
+import { createLogger, FixedWindowCounter } from '@coremail/core';
 import {
   prisma, checkSmime, cmsKind, decryptionKey, downloadBuffer, isSmimeSignaturePart, maxOutgoingMessageBytes, openEnveloped,
   ownerOfMailbox, parseRawMessage, recipientIds, replaceEntity, smimeEntity, SmimeKeyUnreadableError, unwrapSigned,
@@ -31,6 +32,11 @@ export const READ_LIMIT_MS = 60_000;
 
 const rate = createUserRateLimiter({ scope: 'smime-open', limit: 120, windowSec: 60 });
 const running: string[] = [];
+
+/** What a user may open per minute; the mail that uses up the rest still opens. 1 MB takes this process about 25 ms: a quarter of a core. */
+const MB_PER_MINUTE = 600;
+const volume = new FixedWindowCounter();
+const inFlight = new Map<string, Promise<OpenResult | null>>();
 
 /** The result of `work`, or null when it takes longer. */
 export async function within<T>(work: Promise<T>, ms: number): Promise<T | null> {
@@ -123,11 +129,20 @@ async function open(msg: Source, maxBytes: number): Promise<OpenResult | null> {
  * null: the root of the message is neither encrypted nor opaque signed. Callers ask only for
  * messages whose columns look like it (smimeEntity): every call reads the original and counts.
  */
-export async function openForReader(msg: Source, userId: string): Promise<OpenResult | null> {
+export function openForReader(msg: Source, userId: string): Promise<OpenResult | null> {
+  const key = `${userId} ${msg.folderId} ${msg.id}`;
+  const work = inFlight.get(key) ?? openOnce(msg, userId).finally(() => inFlight.delete(key));
+  inFlight.set(key, work);
+  return work;
+}
+
+async function openOnce(msg: Source, userId: string): Promise<OpenResult | null> {
   const maxBytes = await maxOutgoingMessageBytes();
   if (msg.rawSize > maxBytes) return { ok: false, reason: 'too-large' };
   if (!(await rate.hit(userId)).allowed || !await takeSlot(userId)) return { ok: false, reason: 'busy' };
   try {
+    if (volume.peek(userId, Date.now()) >= MB_PER_MINUTE) return { ok: false, reason: 'busy' };
+    volume.hit(userId, 60_000, Date.now(), msg.rawSize / 1e6);
     const result = await open(msg, maxBytes);
     if (result && !result.ok) log.info({ messageId: msg.id, reason: result.reason }, 'S/MIME message not opened');
     return result;

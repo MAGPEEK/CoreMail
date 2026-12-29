@@ -77,7 +77,9 @@ export const renamePasskey = (id: string, name: string) =>
   authed<{ credential: PasskeyInfo }>(`/auth/passkeys/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ name }) });
 export const removePasskey = (id: string, reauth: Reauth) =>
   authed<{ ok: boolean }>(`/auth/passkeys/${encodeURIComponent(id)}`, { method: 'DELETE', body: JSON.stringify(reauth) });
-export const reauthOptions = () => authed<CeremonyOptions>('/auth/passkeys/reauth/options', { method: 'POST', body: '{}' });
+/** `action`: the assertion confirms only that (the server compares it). */
+export const reauthOptions = (action?: string) =>
+  authed<CeremonyOptions>('/auth/passkeys/reauth/options', { method: 'POST', body: JSON.stringify({ action }) });
 
 /**
  * Signal API after sign-in / a deletion (§5.1.10): the complete list of the

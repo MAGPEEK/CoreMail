@@ -192,6 +192,12 @@ test('rename, delete with re-auth, passkey re-auth for an app password, signal d
   }, { token });
   assert.equal(ap.status, 201, JSON.stringify(ap.body));
 
+  const bound = await call('POST', '/auth/passkeys/reauth/options', { action: 'smime-export:c1' }, { token });
+  assert.equal((await call('POST', '/auth/app-passwords', {
+    name: 'other', webauthnFlowId: bound.body['flowId'], webauthnResponse: a.assert(bound.body['publicKey'] as Json),
+  }, { token })).body['code'], 'REAUTH_FAILED', 'started for an export');
+  assert.equal((await call('POST', '/auth/passkeys/reauth/options', { action: 1 }, { token })).status, 400);
+
   const sig = await call('GET', '/auth/passkeys/signal', undefined, { token });
   assert.deepEqual(sig.body['allAcceptedCredentialIds'], [a.credentialId]);
   assert.equal(sig.body['name'], 'alice@example.org');

@@ -573,6 +573,19 @@ export interface ParsedVEvent {
   attendees: ParsedAttendee[];
   showAs: ShowAs;
   alarm: AlarmSpec | null;
+  /** 12.8.0: CATEGORIES (trimmed, no duplicates, at most 255 characters each). */
+  categories: string[];
+}
+
+function componentCategories(ev: IcalComponent): string[] {
+  const out = new Map<string, string>();
+  for (const p of getProperties(ev, 'CATEGORIES')) {
+    for (const raw of p.value.split(/(?<!\\),/)) {
+      const v = unescapeText(raw).trim().slice(0, 255);
+      if (v && !out.has(v.toLowerCase())) out.set(v.toLowerCase(), v);
+    }
+  }
+  return [...out.values()];
 }
 
 function mailto(v: string): string {
@@ -638,6 +651,7 @@ export function parseVEventComponent(ev: IcalComponent, root: IcalComponent | nu
     })).filter((a) => a.email.includes('@')),
     showAs: componentShowAs(ev),
     alarm: componentAlarm(ev),
+    categories: componentCategories(ev),
   };
 }
 
@@ -1023,6 +1037,7 @@ export interface EventView {
  *  - CONFIDENTIAL (column or master CLASS): null → hidden
  *  - PRIVATE master: every VEVENT masked to the allowlist + SUMMARY "Busy"
  *  - 12.7.1: never the formatted text (X-ALT-DESC): it comes from the owner's mail and may hold personal links
+ *  - 12.8.0: never the owner's CATEGORIES
  *  - PUBLIC master: overridden instances with their own CLASS:PRIVATE/CONFIDENTIAL are masked
  */
 export function granteeView(icalData: string, classification: string | null, isOwner: boolean): EventView | null {
@@ -1037,17 +1052,17 @@ export function granteeView(icalData: string, classification: string | null, isO
 
   const events = root.name === 'VEVENT' ? [root] : root.components.filter((c) => c.name === 'VEVENT');
   let masked = false;
-  let formatted = false;
+  let changed = false;
   for (const ev of events) {
-    const kept = ev.properties.filter((p) => p.name !== 'X-ALT-DESC');
-    formatted ||= kept.length < ev.properties.length;
+    const kept = ev.properties.filter((p) => p.name !== 'X-ALT-DESC' && p.name !== 'CATEGORIES');
+    changed ||= kept.length < ev.properties.length;
     ev.properties = kept;
     const cls = ev === master || masterCls === 'PRIVATE' ? masterCls : componentClass(ev);
     if (cls === 'PUBLIC') continue;
     maskComponent(ev); // an override marked CONFIDENTIAL is shown as "busy" like PRIVATE
     masked = true;
   }
-  if (!masked) return { data: formatted ? serializeComponent(root) + '\r\n' : icalData, masked: false };
+  if (!masked) return { data: changed ? serializeComponent(root) + '\r\n' : icalData, masked: false };
   if (root.name === 'VCALENDAR') {
     root.properties = root.properties.filter((p) => MASK_KEEP_VCALENDAR.has(p.name));
     root.components = root.components.filter((c) => c.name === 'VEVENT' || c.name === 'VTIMEZONE');

@@ -375,7 +375,10 @@ adminMailboxesRouter.put('/:id', async (req: Request, res: Response) => {
     announceUserEvent(id, { type: 'quota' });
   }
   // 10.12.1: the mailbox goes away for (or comes back to) its delegates and folder grantees at once
-  if (active !== undefined && active !== user.active) await publishPermissionChange(await ownerMailboxGrantees(id));
+  if (active !== undefined && active !== user.active) {
+    smimeMailboxesChanged(); // its certificate is revoked, or a new one issued
+    await publishPermissionChange(await ownerMailboxGrantees(id));
+  }
   // v7.0.0: an admin password reset or a deactivation ends all web/API sessions
   // (app passwords are kept unless revokeAppPasswords is set; inactive users
   // cannot use them anyway).

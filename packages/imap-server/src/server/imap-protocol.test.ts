@@ -2459,11 +2459,14 @@ describe('state checks, flags, APPEND date and HEADER search', () => {
     const { client, db } = await login(t);
 
     const ok = await appendRaw(client, 'Sent', 'Subject: dated\r\n\r\nx\r\n', '(\\Seen) "03-Feb-2026 10:20:30 +0100"');
+    await appendRaw(client, 'Sent', 'Subject: undated\r\n\r\nx\r\n');
     const bad = await client.cmd('APPEND Sent "yesterday" {1+}\r\nx');
 
     assert.equal(ok.status, 'OK', ok.tagged);
     const stored = db.messages.find((m) => m.subject === 'dated');
     assert.equal(stored?.createdAt.toISOString(), '2026-02-03T09:20:30.000Z');
+    const mark = (subject: string) => (db.messages.find((m) => m.subject === subject) as { smimeMeta?: string } | undefined)?.smimeMeta;
+    assert.deepEqual([mark('dated'), mark('undated')], ['server clock', undefined], 'S/MIME is not judged at the client\'s date');
     assert.equal(bad.status, 'BAD');
   });
 

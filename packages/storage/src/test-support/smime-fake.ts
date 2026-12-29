@@ -35,6 +35,8 @@ export function createSmimeFake() {
       if (op === 'lte') return (v as Date) <= (arg as Date);
       if (op === 'gte') return (v as Date) >= (arg as Date);
       if (op === 'has') return (v as unknown[]).includes(arg);
+      if (op === 'is') return plain(v) && match(v, arg as Row);
+      if (op === 'some') return ((v ?? []) as Row[]).some((r) => match(r, arg as Row));
       if (op === 'startsWith') return typeof v === 'string' && v.startsWith(arg as string);
       throw new Error(`smime-fake: operator ${op}`);
     });

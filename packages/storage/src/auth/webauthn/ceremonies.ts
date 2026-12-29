@@ -586,7 +586,7 @@ export async function completePasskeyLogin(flowId: unknown, rawResponse: unknown
 // ── Re-authentication with a passkey ──────────────────────────────────────────
 
 /** Re-auth options: the user's passkeys, UV required. Null without passkeys. */
-export async function passkeyReauthOptions(userId: string, sessionId?: string | null): Promise<CeremonyOptions<PublicKeyCredentialRequestOptionsJSON> | null> {
+export async function passkeyReauthOptions(userId: string, sessionId?: string | null, action?: string): Promise<CeremonyOptions<PublicKeyCredentialRequestOptionsJSON> | null> {
   const rows = await prisma.webAuthnCredential.findMany({ where: { userId, kind: 'passkey' }, select: { credentialId: true, transports: true } });
   if (rows.length === 0) return null;
   const rp = await getRpConfig();
@@ -597,14 +597,14 @@ export async function passkeyReauthOptions(userId: string, sessionId?: string | 
     userVerification: 'required',
   });
   const flowId = newFlowId();
-  await storeChallenge(flowId, { challenge: publicKey.challenge, purpose: 'reauth', rpId: rp.rpID, userId, ...(sessionId ? { sessionId } : {}) });
+  await storeChallenge(flowId, { challenge: publicKey.challenge, purpose: 'reauth', rpId: rp.rpID, userId, ...(sessionId ? { sessionId } : {}), ...(action ? { action } : {}) });
   return { flowId, publicKey };
 }
 
-/** verifyReauth() hook: a passkey assertion of this user for a `reauth` flow. */
-export async function verifyPasskeyReauth(userId: string, flowId: unknown, rawResponse: unknown): Promise<boolean> {
+/** verifyReauth() hook: a passkey assertion of this user for a `reauth` flow started for the same action. */
+export async function verifyPasskeyReauth(userId: string, flowId: unknown, rawResponse: unknown, action?: string): Promise<boolean> {
   const data = await takeChallenge(flowId);
-  if (!data || data.purpose !== 'reauth' || data.userId !== userId) return false;
+  if (!data || data.purpose !== 'reauth' || data.userId !== userId || data.action !== action) return false;
   const response = asAuthenticationResponse(rawResponse);
   if (!response) return false;
   const row = await credentialById(response.id);

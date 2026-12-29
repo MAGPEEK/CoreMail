@@ -164,6 +164,18 @@ test('addresses: aliases, internationalised domains, inactive mailboxes and alia
   assert.equal(await found(`anna@${ascii}`, inDays(366)), null, 'expired');
   assert.ok(await keys.signingKey(user, `anna@${label}.example`), 'either spelling');
 
+  // hidden from the address list: found for sending, shown to nobody but its own user
+  const shown = async (address: string, userId: string) => (await keys.certificateForAddress(address, new Date(), userId))?.id ?? null;
+  assert.deepEqual([await shown(`info@${ascii}`, 'x'), await shown(`sales@${ascii}`, 'x')], [a.id, s.id]);
+  await prisma.user.updateMany({ where: { id: user.id }, data: { mailFlowPolicy: { hiddenFromGal: true } } as object });
+  await prisma.sharedMailbox.updateMany({ where: { id: shared.id }, data: { mailFlowPolicy: { hiddenFromGal: true } } as object });
+  assert.deepEqual([await shown(`info@${ascii}`, 'x'), await shown(`sales@${ascii}`, 'x'), await shown(`info@${ascii}`, user.id)], [null, null, a.id]);
+  assert.deepEqual([await found(`info@${ascii}`), await found(`sales@${ascii}`)], [a.id, s.id]);
+  await prisma.sharedMailbox.updateMany({ where: { id: shared.id }, data: { permissions: [{ userId: 'member' }], mailbox: { folderPermissions: [{ granteeId: 'reader', rights: 1 }, { granteeId: 'x', rights: 0 }] } } as object });
+  await prisma.user.updateMany({ where: { id: user.id }, data: { mailbox: { delegates: [{ granteeId: 'deputy' }] } } as object });
+  assert.deepEqual([await shown(`sales@${ascii}`, 'member'), await shown(`sales@${ascii}`, 'reader'), await shown(`info@${ascii}`, 'deputy')], [s.id, s.id, a.id], 'who has a right on it');
+  assert.deepEqual([await shown(`sales@${ascii}`, 'x'), await shown(`sales@${ascii}`, 'deputy'), await shown(`info@${ascii}`, 'member')], [null, null, null]);
+
   await prisma.emailAlias.updateMany({ where: { address: `info@${ascii}` }, data: { active: false } });
   assert.equal(await found(`info@${ascii}`), null);
   assert.deepEqual(await keys.ownerAddresses(user), [`anna@${ascii}`]);

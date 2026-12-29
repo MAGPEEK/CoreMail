@@ -1010,3 +1010,153 @@ test('12.7.1: only the owner gets the formatted text (it may hold personal links
   assert.equal((await call('GET', '/events/html-1')).json.descriptionHtml, null);
   events.splice(events.indexOf(row), 1);
 });
+
+/** alice's copy of a meeting of olga (outside): a weekly series with an accepted answer, or a single event. */
+function invited(id: string, over: Row = {}, rrule?: string): Row {
+  const row = storedMeeting(id, 'cal1', 'olga@ext.test', ['alice@example.com', 'carl@ext.test'], new Date(Math.floor(FUTURE / 1000) * 1000).toISOString()) as Row;
+  const [start, end] = [row['dtStart'] as Date, row['dtEnd'] as Date];
+  return Object.assign(row, {
+    sequence: 2, ...(rrule ? { recurring: true, rrule } : {}),
+    icalData: buildVCalendar({
+      uid: `${id}@ext.test`, summary: id, start, end, sequence: 2, ...(rrule ? { rrule } : {}), organizer: { email: 'olga@ext.test' },
+      attendees: [{ email: 'alice@example.com', ...(rrule ? { partstat: 'ACCEPTED' } : {}) }, { email: 'carl@ext.test' }],
+    }), ...over,
+  });
+}
+const listed = async (id: string): Promise<any[]> => (await call('GET', `/events?start=${new Date(FUTURE - 86_400_000).toISOString()}&end=${new Date(FUTURE + 40 * 86_400_000).toISOString()}`)).json.filter((e: Row) => e['id'] === id);
+const answer = (id: string, a: string, query = '') => call('POST', `/events/${id}/response${query}`, { answer: a });
+
+test('12.8.0: a meeting is answered in the calendar: own copy, REPLY to the organizer, a decline removes it', async () => {
+  queued.length = 0;
+  const row = invited('c-1');
+  assert.deepEqual([(await listed('c-1'))[0].answer, (await listed('c-1'))[0].replyTo], [null, { organizer: 'olga@ext.test', all: ['olga@ext.test', 'carl@ext.test'] }]);
+  assert.deepEqual((await answer('c-1', 'TENTATIVE')).json, { ok: true, answer: 'TENTATIVE' });
+  assert.deepEqual([row['showAs'], row['sequence'], (await listed('c-1'))[0].answer], ['TENTATIVE', 2, 'TENTATIVE']);
+  assert.deepEqual([queued[0]!.from, queued[0]!.to, queued[0]!.senderUserId], ['alice@example.com', ['olga@ext.test'], 'alice']);
+  assert.match(lastReply(), /METHOD:REPLY[\s\S]*SEQUENCE:2[\s\S]*PARTSTAT=TENTATIVE[^\r\n]*alice@example\.com/);
+  assert.equal((await answer('c-1', 'ACCEPTED')).status, 200);
+  assert.deepEqual([row['showAs'], row['status']], ['BUSY', 'CONFIRMED']);
+  // a change of the organizer or another client in between: nothing is sent
+  beforeWrite = () => { row['updatedAt'] = new Date(1); };
+  assert.deepEqual([(await answer('c-1', 'DECLINED')).status, queued.length], [409, 2]);
+  queueDown = true;
+  assert.deepEqual((await answer('c-1', 'DECLINED')).json, { ok: true, answer: 'DECLINED', organizerInformed: false });
+  queueDown = false;
+  assert.equal(events.some((e) => e['id'] === 'c-1'), false);
+  assert.equal((await answer('c-1', 'ACCEPTED')).status, 404);
+});
+
+test('12.8.0: one date of a series is answered alone; declining it leaves the series', async () => {
+  queued.length = 0;
+  const row = invited('c-2', {}, 'FREQ=WEEKLY;COUNT=4');
+  const start = row['dtStart'] as Date;
+  const at = (n: number) => `?occurrence=${encodeURIComponent(new Date(start.getTime() + n * 7 * 86_400_000).toISOString())}`;
+  assert.equal((await answer('c-2', 'TENTATIVE', at(1))).status, 200);
+  assert.match(lastReply(), /RECURRENCE-ID[\s\S]*PARTSTAT=TENTATIVE/);
+  assert.deepEqual((await listed('c-2')).map((e) => [e.answer, e.seriesAnswer, e.showAs, e.sequence]), [
+    ['ACCEPTED', 'ACCEPTED', 'BUSY', 2], ['TENTATIVE', 'ACCEPTED', 'TENTATIVE', 2], ['ACCEPTED', 'ACCEPTED', 'BUSY', 2], ['ACCEPTED', 'ACCEPTED', 'BUSY', 2]]);
+  assert.equal((await answer('c-2', 'ACCEPTED', at(1))).status, 200);
+  assert.deepEqual((await listed('c-2')).map((e) => [e.answer, e.showAs])[1], ['ACCEPTED', 'BUSY']);
+  assert.equal((await answer('c-2', 'DECLINED', at(2))).status, 200);
+  assert.equal((await listed('c-2')).length, 3);
+  assert.equal((await answer('c-2', 'DECLINED', at(2))).status, 404, 'the date is gone');
+  assert.equal(queued.length, 3);
+  assert.equal((await answer('c-2', 'DECLINED')).status, 200);
+  assert.equal((await listed('c-2')).length, 0);
+});
+
+test('12.8.0: nothing to answer: own meeting, cancelled, not invited, someone else\'s calendar; an alias counts as oneself', async () => {
+  const storage = await import('@coremail/storage');
+  queued.length = 0;
+  storedMeeting('n-own', 'cal1', 'alice.alias@example.com', ['carl@ext.test'], new Date(FUTURE).toISOString());
+  invited('n-cancelled', { status: 'CANCELLED' });
+  invited('n-stranger')['icalData'] = buildVCalendar({ uid: 'n-stranger@ext.test', summary: 'x', start: new Date(FUTURE), end: new Date(FUTURE + 1), organizer: { email: 'olga@ext.test' }, attendees: [{ email: 'carl@ext.test' }] });
+  for (const id of ['n-own', 'n-cancelled', 'n-stranger']) {
+    assert.equal('answer' in (await listed(id))[0], false, id);
+    const r = await answer(id, 'ACCEPTED');
+    assert.deepEqual([r.status, r.json.code], [409, 'NO_INVITATION'], id);
+  }
+  assert.deepEqual((await listed('n-own'))[0].replyTo, { organizer: null, all: ['carl@ext.test'] }, 'no reply to oneself');
+  // bob's copy in bob's calendar, alice may write there and is invited too
+  invited('n-bob', { calendarId: 'calBob' });
+  assert.equal((await answer('n-bob', 'ACCEPTED')).status, 404);
+  invited('n-alias', { icalData: buildVCalendar({ uid: 'n-alias@ext.test', summary: 'x', start: new Date(FUTURE), end: new Date(FUTURE + 1), organizer: { email: 'olga@ext.test' }, attendees: [{ email: 'alice.alias@example.com' }] }) });
+  assert.equal((await answer('n-alias', 'ACCEPTED')).status, 200);
+  assert.equal(queued.at(-1)!.from, 'alice.alias@example.com');
+  assert.equal((await call('POST', '/events/n-alias/response', { answer: 'x' })).status, 400);
+  // over the hourly limit: refused before anything changes
+  queued.length = 0;
+  storage.resetSendRateState();
+  storage.setSendRateHooks({ onLimitHit: async () => undefined });
+  ratePolicy = { maxMessagesPerHour: 0, maxRecipientsPerHour: 1 };
+  try {
+    await answer('n-alias', 'ACCEPTED');
+    const refused = await answer('n-alias', 'DECLINED');
+    assert.deepEqual([refused.status, refused.json.code, queued.length], [429, 'SEND_RATE_LIMITED', 1]);
+    assert.ok(events.some((e) => e['id'] === 'n-alias'));
+  } finally {
+    ratePolicy = null;
+    storage.setSendRateHooks(null);
+    storage.resetSendRateState();
+  }
+});
+
+test('12.8.0: show-as, private and categories are the owner\'s own: no mail, no SEQUENCE, not counted', async () => {
+  const storage = await import('@coremail/storage');
+  const row = invited('p-1', {}, 'FREQ=WEEKLY;COUNT=4');
+  Object.assign(row, { organizer: 'alice@example.com', icalData: String(row['icalData']).replace('ORGANIZER:mailto:olga@ext.test', 'ORGANIZER:mailto:alice@example.com') });
+  const at = `?occurrence=${encodeURIComponent((row['dtStart'] as Date).toISOString())}`;
+  const rate = storage.setSendRateHooks;
+  notified.length = 0;
+  ratePolicy = { maxMessagesPerHour: 0, maxRecipientsPerHour: 1 }; // two guests: any mail would be refused
+  storage.resetSendRateState();
+  rate({ onLimitHit: async () => undefined });
+  try {
+    for (const [path, body] of [['', { showAs: 'OOF' }], ['', { classification: 'PRIVATE' }], ['', { categories: ['Kunde', ' kunde', 'Reise, privat'] }],
+      ['', { classification: 'PUBLIC' }], [at, { showAs: 'FREE' }], [at, { classification: 'PRIVATE' }]] as const) {
+      assert.equal((await call('PUT', `/events/p-1${path}`, body)).status, 200, JSON.stringify(body));
+    }
+    await notifiedSettled();
+    assert.deepEqual([notified.length, row['sequence']], [0, 2]);
+    assert.equal((await call('PUT', `/events/p-1${at}`, { summary: 'Neu' })).status, 429, 'a real change is mailed');
+  } finally {
+    ratePolicy = null;
+    rate(null);
+    storage.resetSendRateState();
+  }
+  const [first, second] = await listed('p-1');
+  assert.deepEqual([first.showAs, first.classification, first.series], ['FREE', 'PRIVATE', { showAs: 'OOF', classification: 'PUBLIC' }]);
+  assert.deepEqual([second.showAs, second.classification, second.series], ['OOF', 'PUBLIC', undefined]);
+  assert.deepEqual([first.categories, row['categories']], [['Kunde', 'Reise, privat'], ['Kunde', 'Reise, privat']]);
+  assert.equal(String(row['icalData']).match(/CATEGORIES:Kunde,Reise\\, privat/g)!.length, 2, 'also on the changed date');
+});
+
+test('12.8.0: a grantee sees no categories and sets none, and takes no copy of a private event', async () => {
+  const row = invited('g-1', { calendarId: 'calBob' }, 'FREQ=WEEKLY;COUNT=2');
+  const { setCategories } = await import('@coremail/storage/calendar');
+  row['icalData'] = setCategories(String(row['icalData']), ['Geheim']);
+  const lists = await (globalThis as any).fetch(`${base}/events?calendarId=calBob&start=${new Date(FUTURE - 1).toISOString()}&end=${new Date(FUTURE + 9 * 86_400_000).toISOString()}`, { headers: { Authorization: `Bearer ${token}` } }).then((r: Response) => r.json());
+  assert.equal(lists.length >= 2, true);
+  assert.equal(lists.some((e: Row) => 'answer' in e), false);
+  const detail = await call('GET', '/events/g-1');
+  row['categories'] = ['Geheim']; // only the PUT reads the whole row (the fake ignores `select`)
+  const put = await call('PUT', '/events/g-1', { location: 'Raum 1' });
+  assert.equal(put.status, 200);
+  assert.equal((await call('PUT', '/events/g-1', { categories: [] })).status, 403);
+  const ics = () => fetch(`${base}/events/g-1/ics`, { headers: { Authorization: `Bearer ${token}` } });
+  const copy = await ics();
+  assert.deepEqual([copy.status, copy.headers.get('content-type')], [200, 'text/calendar; charset=utf-8']);
+  assert.match(copy.headers.get('content-disposition')!, /^attachment; filename="g-1\.ics"/);
+  const text = await copy.text();
+  assert.match(text, /METHOD:PUBLISH[\s\S]*SUMMARY:g-1/);
+  assert.doesNotMatch(JSON.stringify([lists, detail.json, put.json]) + text, /Geheim|ATTENDEE|\bX-/);
+  assert.match(String(row['icalData']), /CATEGORIES:Geheim/);
+  row['classification'] = 'PRIVATE';
+  assert.equal((await ics()).status, 403);
+  row['classification'] = 'CONFIDENTIAL';
+  assert.equal((await ics()).status, 404);
+  row['calendarId'] = 'calCarl';
+  row['classification'] = 'PUBLIC';
+  assert.equal((await ics()).status, 404);
+  assert.equal((await call('GET', '/events/nope/ics')).status, 404);
+});

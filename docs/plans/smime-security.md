@@ -114,11 +114,14 @@ Consequences that follow and must not be hidden:
   renewal **and the old certificate is revoked** (the address may go to somebody else).
 - **Automatic**: with "Issue certificates automatically" (default on) the maintenance run (every 15
   minutes, also started by "Issue missing now") issues for every active mailbox without a valid active
-  certificate, renews what is due, re-signs the CRL when it is older than 7 days and wipes the keys of
+  certificate, renews what is due, re-signs the CRL when it is older than one day and wipes the keys of
   deleted mailboxes. One Redis lock; RSA keys are generated asynchronously, one at a time.
 - **Shared mailboxes** get a certificate like users. Who may read the mailbox gets its mail decrypted;
   who may send as it or on its behalf signs with its key (From is the shared address).
-- A deactivated mailbox keeps its certificate until it expires; none is issued or renewed for it.
+- A deactivated mailbox: its certificates are revoked (reason `mailbox-deactivated`, CRL at once) and none
+  is issued for it. Old mail stays readable. After reactivation the maintenance issues a new one; a
+  revoked imported certificate does not come back. Creating, deleting, (de)activating a mailbox and
+  changing its aliases start the maintenance; a change by the directory sync waits for the next run.
 
 ### 2.3 Revocation
 
@@ -128,7 +131,7 @@ Consequences that follow and must not be hidden:
 - **An own CRL makes sense, a small one.** Reason: exported keys leave the server and people leave the
   organisation; without a CRL a lost phone's key stays valid outside for up to two years. Limits, stated
   honestly: only people who imported the CA certificate look at it, and many phone programs do not
-  check CRLs at all [M]. Form: one full CRL (no delta, no OCSP), `nextUpdate` 30 days, re-signed weekly
+  check CRLs at all [M]. Form: one full CRL (no delta, no OCSP), `nextUpdate` 7 days, re-signed daily
   and at every revocation, served without sign-in at `GET /pki/mail-ca.crl` over plain HTTP (a CRL address
   must not depend on the certificate it helps to check [M: RFC 5280 4.2.1.13]; `/pki/` is exempt from the
   HTTPS redirect).
@@ -141,8 +144,9 @@ Consequences that follow and must not be hidden:
   2048 to 8192 bit or EC P-256/P-384, and allow e-mail. It becomes the active certificate; the issued one
   is superseded. Import by the user in the webmail: later (section 8).
 - **Export of a `.p12`** (certificate, key, CA certificate) for desktop and phone programs:
-  - by the **user** in the webmail for the own mailbox, after entering the current password or a second
-    factor code (question 2);
+  - by the **user** in the webmail for the own mailbox, after entering the current password, a second
+    factor code or using a passkey (question 2; the passkey step is the existing re-authentication:
+    single use, bound to the user and to the export of this certificate). An account with none of them gets it from an administrator;
   - by **Organization Management** for any mailbox and for shared mailboxes, with a session verified by
     a second factor; the mailbox gets a notice "Your mail certificate was exported by an administrator".
   - The password for the file is chosen at export (at least 12 characters), never stored or logged. File:
@@ -150,6 +154,7 @@ Consequences that follow and must not be hidden:
     Old systems that read only the 1990s format are not served.
   - Every export is audited (`smime.key.export`: actor, mailbox, fingerprint) and sets `exportedAt`.
     From then on the server no longer assumes that only the webmail reads mail to this certificate (7.3).
+    Mail that arrived before may use the modern form; both dialogs say that other programs may not open it.
 - **Delete key** (Organization Management, second factor): wipes the private key of one certificate.
   Mail encrypted to it can then be read only with an exported file. The dialog says so.
 
@@ -243,7 +248,10 @@ New rules:
 - **Own certificates.** A correct signature is `trusted` when the signer's certificate (SHA-256
   fingerprint) is one this server holds (`SmimeKey`, issued or imported, any status), the From address
   is one of its addresses, the certificate was valid at arrival and was not revoked before arrival.
-  Revoked before arrival → `valid-untrusted`, reason `revoked`. This is the own CA as trust anchor,
+  Revoked before arrival → `valid-untrusted`, reason `revoked`. **Arrival is the server's clock.** Mail
+  that comes in with a date given by a client (IMAP APPEND, JMAP import, restore of a backup) is judged at
+  the time of the import, signed and encrypted mail alike: an old mail whose certificate has expired or
+  was revoked since then reads that way, never `trusted`. This is the own CA as trust anchor,
   limited more tightly than name constraints could: not "anything the CA key signed for these domains"
   but "exactly the certificates this server made or took in". No path building, and the verifier needs
   no name-constraint code. The signer name shown is the mailbox's display name, not the certificate's.
@@ -346,7 +354,8 @@ New rules:
   CBC content can be altered by an attacker; without remote loading the altered text has no channel
   except a link the user clicks.
 - **No automatic reaction that depends on decryption**: no automatic reply, receipt, rule, forward or
-  preview fetch is triggered by decrypted content. Read receipts follow the outer header as before.
+  preview fetch is triggered by decrypted content. For encrypted mail no read receipt goes out by
+  itself, for signed mail only one to the signer (`RECEIPT_NOT_AUTOMATIC`); the user can still send one.
 - **Encrypted but not signed** is said: "Encrypted. Not signed: the sender is not confirmed." Reason: a
   captured message can be sent again by anybody; only the signature inside ties content to a sender.
   A signature inside whose address is not the From address reads as mismatch (stage 1 rule).
@@ -364,7 +373,8 @@ New rules:
   here because the same key signs: a padding oracle would also forge signatures.
 - **Cost limits**: originals above the server's maximum message size are not opened (`too-large`); at
   most 2 decryptions per user and 4 per process at a time (`busy`, the client retries), 120 per user
-  and minute; at most 500 recipient entries read; ASN.1 size, node and depth limits set for the maximum
+  and minute, together at most 600 MB per user and minute (counted per process, like the cost); requests
+  for the same mail by the same reader at the same moment (its inline images) share one decryption; at most 500 recipient entries read; ASN.1 size, node and depth limits set for the maximum
   message size (the library's defaults are too small, see trial); one private-key operation per open.
 - Algorithms read: RSA v1.5 and RSA-OAEP (SHA-1/SHA-256), ECDH P-256/P-384; AES-128/192/256 CBC and GCM;
   3DES for old mail. Nothing else.
@@ -375,7 +385,9 @@ New rules:
 
 `performSend` in the api-gateway (webmail send, send from draft, undo hold, scheduled send) builds the
 message as today, then signs and encrypts it and queues the **finished message** as `rawMessage` (the
-path SMTP submission uses). The worker adds DKIM and delivers as today; it needs no change and never
+path SMTP submission uses). A message over 96 KB waits in the object store
+(`outbound-queue/<jobId>/`, job field `rawKey`), not in Redis; the same for SMTP submission, ActiveSync,
+JMAP, MAPI and released quarantine mail. The worker reads it, adds DKIM and delivers as today; it never
 sees a key. The Sent copy is the same finished message, in both places that store one (direct send, and
 send from a draft or after a hold). So the queue (Redis) and the Sent folder hold only what left the
 server; a scheduled send waits as ciphertext. The message is built in memory with its attachments, as
@@ -396,7 +408,8 @@ delivery.
 - **An explicit choice is never lowered.** Not possible → `409` with a code, the client asks:
   - `SMIME_NO_OWN_CERT`: "Your mailbox has no certificate."
   - `SMIME_RECIPIENT_CERT_MISSING` with the addresses: "No certificate for: … Send signed only /
-    Remove these recipients / Cancel."
+    Remove these recipients / Cancel." The list says the same as `/smime/recipients` (9.3); every send with
+    `encrypt` counts its recipients against the same limit (`429 SMIME_LOOKUP_LIMIT`).
   - `SMIME_BCC`: "Bcc is not possible in an encrypted mail."
 - **Reply and forward to an encrypted message** require `encrypt`. The server checks it itself (the
   answered message is found by `inReplyTo` in the acting mailbox): another choice → `409
@@ -707,8 +720,8 @@ interface SmimeInfo {
 | `PUT /settings` | any of `sign`, `autoEncrypt`, `verifyIncoming` → as GET | 400 |
 | `GET /certificate` | → `{ active: Cert \| null, earlier: Cert[], ca: { fingerprint, notAfter } \| null }`, `Cert = { id, fingerprint, addresses, notBefore, notAfter, source, status, exportedAt }` | |
 | `GET /certificate.cer` | → DER, `application/pkix-cert` (public part) | 404 `SMIME_NO_OWN_CERT` |
-| `POST /certificate/export` | `{ password, currentPassword? , mfaCode? }` → `.p12`, `application/x-pkcs12`, `no-store` | 400 `WEAK_PASSWORD` (< 12), 403 `STEP_UP_REQUIRED`, 404 `SMIME_NO_OWN_CERT`, 409 `STEP_UP_UNAVAILABLE` (account without password and second factor), 429 |
-| `POST /recipients` | `{ addresses: string[] }` (≤ 100) → `{ own: boolean, recipients: [{ address, state }] }` | 400, 429 |
+| `POST /certificate/export` | `{ password, currentPassword? , mfaCode?, webauthnFlowId?, webauthnResponse? }` → `.p12`, `application/x-pkcs12`, `no-store` | 400 `WEAK_PASSWORD` (< 12), 403 `STEP_UP_REQUIRED`, 404 `SMIME_NO_OWN_CERT`, 409 `STEP_UP_UNAVAILABLE` (account without password, second factor and passkey), 429 |
+| `POST /recipients` | `{ addresses: string[] }` (≤ 100) → `{ own: boolean, recipients: [{ address, state }] }`. A mailbox hidden from the address list reads like an unknown address, except to its own user and to whoever has a right on it | 400, 429 (also `SMIME_LOOKUP_LIMIT`, `retryAfter`: at most as many different addresses an hour as the send limit has recipients) |
 | `GET /contacts` | → `[{ id, address, fingerprint, trust, notAfter, acceptedAt }]` | |
 | `POST /contacts/inspect` | `{ messageId }` or `{ attachmentId }` or multipart `file` → `{ candidates: [{ fingerprint, addresses, subjectName, issuerName, selfSigned, notBefore, notAfter, problem, current: { fingerprint, trust } \| null }] }` | 404, 422 `NO_CERTIFICATE` |
 | `POST /contacts` | the same source + `{ fingerprint, address }` → the stored contact | 409 `FINGERPRINT_MISMATCH`, 422 `CERT_NOT_USABLE` (+ `problem`), 422 `ADDRESS_MISMATCH` |

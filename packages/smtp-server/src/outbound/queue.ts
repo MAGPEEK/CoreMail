@@ -3,7 +3,7 @@ import { Readable } from 'stream';
 import nodemailer, { type SendMailOptions } from 'nodemailer';
 import { createBullMqConnection, createLogger } from '@coremail/core';
 import {
-  prisma, downloadBuffer, deleteOutboundAttachments, buildOutboundJobOptions, getOutboundJobOptions, loadQueueSettings, isExpiredInQueue,
+  prisma, addOutboundJob, downloadBuffer, deleteOutboundAttachments, buildOutboundJobOptions, getOutboundJobOptions, loadQueueSettings, isExpiredInQueue,
   outboundRetryDelay, queueStartMs, receiptAddressOf, afterForeignSend, importanceMailOption, normalizeImportance,
   CRLF_STREAM_TRANSPORT, RULE_FORWARDED_HEADER, inlineDataImages,
   normalizeSensitivity, sensitivityHeaders, createTraceRecorder, traceStage, recordMailFlow, headerFromAddress,
@@ -31,8 +31,8 @@ const log = createLogger('smtp:outbound-queue');
 //
 // Since v3.17.30: api-gateway passes structured messages (no more base64 blob
 // in the Redis job). The worker builds the RFC 5322 buffer with nodemailer.
-// SMTP submission (ports 465/587) still uses rawMessage (base64) — email
-// clients already deliver complete RFC 5322 messages.
+// Finished messages (mail clients, signed or encrypted webmail) come as rawMessage
+// (base64) or, when long, as rawKey (storage addOutboundJob).
 
 export interface StructuredAttachment {
   filename:    string;
@@ -120,7 +120,8 @@ export interface OutboundJob {
   // Jobs queued by older versions may still carry them; they are ignored.
   // Exactly one of the following fields must be set:
   message?:    StructuredMessage;  // web client path (v3.17.30+)
-  rawMessage?: string;             // base64, SMTP submission path (clients)
+  rawMessage?: string;             // base64: finished messages (clients, signed or encrypted mail)
+  rawKey?:     string;             // object key of a long one (storage addOutboundJob)
   /**
    * Set by the BCP quarantine release (api-gateway). Local recipients are then
    * stored with `quarantineRelease` so the transport-rule quarantine action does
@@ -242,9 +243,10 @@ export async function buildRawFromMessage(
   return Buffer.concat(chunks);
 }
 
-/** Clean up a queue job's MinIO attachments after successful delivery. */
-async function cleanupMinioAttachments(msg: StructuredMessage): Promise<void> {
-  await deleteOutboundAttachments({ message: msg });
+/** The finished message of a job, from the job itself or the object store; null: the job carries a structured one. */
+export async function rawOfJob(data: Pick<OutboundJob, 'rawMessage' | 'rawKey'>): Promise<Buffer | null> {
+  if (data.rawMessage) return Buffer.from(data.rawMessage, 'base64');
+  return data.rawKey ? downloadBuffer(data.rawKey) : null;
 }
 
 // ── BullMQ queue ──────────────────────────────────────────────────────────────
@@ -268,7 +270,7 @@ export async function enqueueOutbound(job: OutboundJob): Promise<string> {
   const queue = getOutboundQueue();
   // QueueSettings (retry + retention) — admin changes apply without restart (60 s cache)
   const opts = await getOutboundJobOptions();
-  const result = await queue.add('send', job, {
+  const result = await addOutboundJob(queue, job, {
     ...opts,
     jobId: `${job.messageId}-${Date.now()}`,
   });
@@ -862,16 +864,15 @@ export function startOutboundWorker(): Worker<OutboundJob> {
 
       // ── Build RFC 5322 buffer ─────────────────────────────────────────────
       // Either from a structured message (web client path, v3.17.30+)
-      // or from base64 raw data (SMTP submission path, clients).
+      // or finished (SMTP submission, signed or encrypted webmail); a read error is retried.
       let buffer: Buffer;
       if (job.data.message) {
         buffer = await buildRawFromMessage(job.data.message);
         log.debug({ jobId: job.id }, 'RFC 5322 buffer built from structured message');
-      } else if (job.data.rawMessage) {
-        buffer = Buffer.from(job.data.rawMessage, 'base64');
-        log.debug({ jobId: job.id }, 'RFC 5322 buffer decoded from base64 raw data');
       } else {
-        throw new UnrecoverableError('OutboundJob without message and rawMessage — invalid job');
+        const raw = await rawOfJob(job.data);
+        if (!raw) throw new UnrecoverableError('OutboundJob without a message — invalid job');
+        buffer = raw;
       }
 
       // 9.4 review: a held message (scheduled send, undo hold, FUTURERELEASE) is
@@ -945,11 +946,7 @@ export function startOutboundWorker(): Worker<OutboundJob> {
   // ── MinIO cleanup after completion ────────────────────────────────────────
   worker.on('completed', (job) => {
     log.info({ jobId: job.id }, 'Delivery completed');
-    if (job.data.message?.attachments.length) {
-      void cleanupMinioAttachments(job.data.message).catch(
-        (e: unknown) => log.warn({ err: e, jobId: job.id }, 'MinIO cleanup failed')
-      );
-    }
+    void deleteOutboundAttachments(job.data);
   });
 
   worker.on('failed', (job, err) => {
@@ -998,7 +995,7 @@ export function handleFailedJob(
         await prisma.message.updateMany({ where: { scheduledJobId: jobId, scheduledStatus: 'PENDING' }, data: { scheduledStatus: 'FAILED' } });
       })().catch((e: unknown) => log.warn({ err: e, jobId }, 'scheduledStatus=FAILED update failed'));
     }
-    // Attachments stay: the admin "Retry" of a dead letter needs them. Deleted when the
+    // The stored message and attachments stay: the admin "Retry" of a dead letter needs them. Deleted when the
     // dead letter is removed (admin delete/flush, dead-letter cleaner), else the expiry rule.
     // QueueSettings.notifyOnDeadLetter → notice to the admins (throttled)
     void deadLetter({
@@ -1018,8 +1015,6 @@ export function handleFailedJob(
     if (bounceList.length > 0) {
       const list = bounceList;
       // v8.1: RET/ENVID/NOTIFY/ORCPT honoured; SMTP-path jobs return the original (headers by default).
-      const originalRaw = job.data.rawMessage ? Buffer.from(job.data.rawMessage, 'base64') : undefined;
-      const original = originalRaw ? rawSubjectAndId(originalRaw) : { subject: '', messageId: null };
       // Recorded BEFORE the NDR is sent (at most once): an admin "Retry" of
       // this dead letter tries these recipients again, but never sends them
       // a second final NDR.
@@ -1034,6 +1029,9 @@ export function handleFailedJob(
         } catch (e) {
           log.warn({ err: e, jobId: job.id }, 'Recording bounced recipients failed');
         }
+        // without the original the sender still learns of the failure
+        const originalRaw = await rawOfJob(data).catch((e: unknown) => { log.warn({ err: e, jobId: job.id }, 'Original of the bounce not readable'); return null; });
+        const original = originalRaw ? rawSubjectAndId(originalRaw) : { subject: '', messageId: null };
         try {
           await deps.bounce({
             ...(job.data.dsn ? { dsn: job.data.dsn } : {}),
