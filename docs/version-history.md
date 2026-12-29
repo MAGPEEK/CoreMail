@@ -7,6 +7,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 ## Recent releases
 
 - **v12.8.0** — Signed and encrypted mail (S/MIME) with certificates from the admin panel, right-click menu of calendar events, contacts as vCard ([release notes](releases/v12.8.0.md)).
+- **v12.7.2** — Webmail: draft text is kept when the window is resized or a tablet is turned ([release notes](releases/v12.7.2.md)).
 - **v12.7.1** — Calendar: meetings cancelled by the organizer disappear, declines reach the organizer, formatted invitation texts, new event by double click ([release notes](releases/v12.7.1.md)).
 - **v12.7.0** — Webmail: answer meeting invitations (accept, maybe, decline), right-click menu on free calendar space, invitation texts with working links ([release notes](releases/v12.7.0.md)).
 - **v12.6.4** — Webmail: the save button of the signature settings stands at the end of the page ([release notes](releases/v12.6.4.md)).

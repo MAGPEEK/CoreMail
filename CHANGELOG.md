@@ -39,7 +39,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Fixed
 
-- Webmail: a draft looked empty after the window crossed the narrow layout.
+- Webmail: a change of the layout while writing dropped spaces at the end of a line and collapsed double spaces.
 - Webmail calendar on phones: new event, view switch and further commands were out of reach.
 - Webmail: the inline calendar part of an invitation was listed as a nameless attachment.
 
@@ -47,6 +47,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 - The former server-side S/MIME signing and encryption is removed; it never produced a verifiable signature.
 - DKIM oversigns absent header fields of signed or encrypted mail.
+
+---
+
+## [12.7.2] — 2026-12-29 — Drafts survive a change of the layout
+
+### Fixed
+
+- Webmail: when the window crossed the narrow layout while writing (resized, tablet turned), the compose area came back empty
+  and typing on replaced the saved draft with the empty one.
 
 ---
 
