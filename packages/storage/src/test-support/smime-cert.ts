@@ -14,7 +14,13 @@ export interface TestCert { certDer: Buffer; privateKey: KeyObject }
 
 export const newTestKey = (): KeyObject => generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
 
-export function testCertificate(o: { cn?: string; addresses?: string[]; from?: Date; to?: Date; privateKey?: KeyObject; issuer?: TestCert } = {}): TestCert {
+export function testCertificate(o: { cn?: string; addresses?: string[]; from?: Date; to?: Date; privateKey?: KeyObject; issuer?: TestCert;
+  /** x509.KeyUsageFlags; default: signing and key encipherment. null: no such extension */
+  keyUsage?: number | null;
+  /** extended key usage; default: e-mail. null: no such extension */
+  eku?: string[] | null;
+  ca?: boolean;
+} = {}): TestCert {
   const privateKey = o.privateKey ?? newTestKey();
   const spki = AsnConvert.parse(createPublicKey(privateKey).export({ type: 'spki', format: 'der' }), x509.SubjectPublicKeyInfo);
   const subject = new x509.Name([new x509.RelativeDistinguishedName([
@@ -29,8 +35,9 @@ export function testCertificate(o: { cn?: string; addresses?: string[]; from?: D
     validity: new x509.Validity({ notBefore: o.from ?? new Date(Date.now() - DAY), notAfter: o.to ?? new Date(Date.now() + 365 * DAY) }),
     subjectPublicKeyInfo: spki,
     extensions: new x509.Extensions([
-      extension(x509.id_ce_keyUsage, new x509.KeyUsage(x509.KeyUsageFlags.digitalSignature | x509.KeyUsageFlags.keyEncipherment), true),
-      extension(x509.id_ce_extKeyUsage, new x509.ExtendedKeyUsage([x509.id_kp_emailProtection])),
+      ...(o.keyUsage === null ? [] : [extension(x509.id_ce_keyUsage, new x509.KeyUsage(o.keyUsage ?? (x509.KeyUsageFlags.digitalSignature | x509.KeyUsageFlags.keyEncipherment)), true)]),
+      ...(o.eku === null ? [] : [extension(x509.id_ce_extKeyUsage, new x509.ExtendedKeyUsage(o.eku ?? [x509.id_kp_emailProtection]))]),
+      ...(o.ca ? [extension(x509.id_ce_basicConstraints, new x509.BasicConstraints({ cA: true }), true)] : []),
       extension(x509.id_ce_subjectKeyIdentifier, new x509.SubjectKeyIdentifier(createHash('sha1').update(Buffer.from(spki.subjectPublicKey)).digest())),
       ...(o.addresses?.length
         ? [extension(x509.id_ce_subjectAltName, new x509.SubjectAlternativeName(o.addresses.map((rfc822Name) => new x509.GeneralName({ rfc822Name }))))]

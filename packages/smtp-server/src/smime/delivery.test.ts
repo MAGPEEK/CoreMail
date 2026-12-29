@@ -6,6 +6,7 @@
  */
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { X509Certificate } from 'node:crypto';
 import forge from 'node-forge';
 
 process.env['DATABASE_URL'] ??= 'postgresql://test:test@localhost:5432/test';
@@ -18,7 +19,9 @@ const none = async () => null;
 const messages: W[] = [];
 let settings: W | null = null;
 let transportRules: W[] = [];
-beforeEach(() => { messages.length = 0; settings = null; transportRules = []; });
+/** the certificate of this server with a fingerprint */
+let own: (fingerprint: string) => W | null = () => null;
+beforeEach(() => { messages.length = 0; settings = null; transportRules = []; own = () => null; });
 const quota = { active: true, quotaBytes: null, usedBytes: 0n, quotaWarningBytes: null, quotaProhibitSendBytes: null };
 const mailbox = { id: 'mb1', folders: [{ id: 'f-in', name: 'INBOX' }] };
 const user = { ...quota, id: 'u1', email: 'bob@corp.test', mailbox };
@@ -40,6 +43,7 @@ const prisma: W = {
   folder: { update: async () => ({}) },
   attachment: { create: async ({ data }: { data: W }) => data },
   smimeSettings: { findUnique: async () => settings },
+  smimeKey: { findUnique: async ({ where }: { where: { fingerprint: string } }) => own(where.fingerprint) },
   sharedMailboxPerm: { findMany: async () => [] },
   transportRule: { findMany: async () => transportRules },
   mailRule: { findMany: async () => [] },
@@ -101,17 +105,28 @@ test('encrypted mail is recorded for user and shared mailboxes, with and without
   }
 });
 
-test('an opaque signed mail is signed, not encrypted — also in a shared mailbox', async () => {
+test('an opaque signed mail is signed, not encrypted, and checked — also in a shared mailbox', async () => {
   const raw = mail('application/pkcs7-mime; smime-type=signed-data; name="smime.p7m"', signCms(PART, cert, keys.privateKey, { embedded: true }));
   for (const rcpt of ['bob@corp.test', 'team@corp.test']) {
     const { meta } = await deliver(raw, rcpt);
-    assert.deepEqual([meta!['encrypted'], meta!['signed'], meta!['status'], meta!['reason']], [false, true, null, 'unsupported'], rcpt);
+    assert.deepEqual([meta!['encrypted'], meta!['signed'], meta!['status'], meta!['reason']], [false, true, 'valid-untrusted', 'untrusted-issuer'], rcpt);
   }
   settings = { verifyIncoming: false };
   const { skippedAt, ...off } = (await deliver(raw, 'bob@corp.test')).meta!;
   assert.deepEqual(off, { ...ENCRYPTED, encrypted: false, signed: true }, 'check switched off: still a signed mail');
   assert.ok(Date.now() - Date.parse(String(skippedAt)) < 60_000, 'marked for a later check');
-  assert.equal((await deliver(raw, 'team@corp.test')).meta!['reason'], 'unsupported', 'a user setting does not reach the shared mailbox');
+  assert.equal((await deliver(raw, 'team@corp.test')).meta!['reason'], 'untrusted-issuer', 'a user setting does not reach the shared mailbox');
+});
+
+test('a certificate of this server confirms the sender; when they cannot be read the check is made up for later', async () => {
+  const raw = signedMail(signCms(PART, cert, keys.privateKey));
+  own = (fingerprint) => (fingerprint === new X509Certificate(forge.pki.certificateToPem(cert)).fingerprint256.replaceAll(':', '').toLowerCase()
+    ? { addresses: ['ceo@victim.example'], revokedAt: null, user: { displayName: 'Carla Example' }, shared: null } : null);
+  const { meta } = await deliver(raw, 'bob@corp.test');
+  assert.deepEqual([meta!['status'], meta!['signerName']], ['trusted', 'Carla Example']);
+  own = () => { throw new Error('no database'); };
+  const later = (await deliver(raw, 'bob@corp.test')).meta!;
+  assert.deepEqual([later['signed'], later['status'], later['reason'], typeof later['skippedAt']], [true, null, null, 'string']);
 });
 
 test('old settings with everything on: the mail arrives as received', async () => {

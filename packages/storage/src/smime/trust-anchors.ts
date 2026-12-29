@@ -7,7 +7,7 @@ import { parseCert, type CertInfo } from './cms-verify.js';
 
 /**
  * PEM certificates of the authorities trusted for e-mail. Empty: the public list
- * is not decided yet, so no signature is 'trusted'. After a change of the list
+ * is not decided yet; signatures with a certificate this server holds need none (smime/verify.ts). After a change of the list
  * raise SMIME_VERDICT_VERSION (smime/verify.ts), or stored verdicts keep the old one.
  */
 export const EMAIL_TRUST_ANCHORS_PEM: readonly string[] = [];

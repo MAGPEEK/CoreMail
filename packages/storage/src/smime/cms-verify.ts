@@ -1,6 +1,6 @@
 /**
- * Verification of a detached CMS SignedData (RFC 5652) and of the signer's
- * certificate with Node's `crypto` only.
+ * Verification of a CMS SignedData (RFC 5652), detached or with its content, and of
+ * the signer's certificate with Node's `crypto` only.
  *
  * Why not node-forge: `forge.pkcs7` has no `verify()` implementation and cannot
  * parse EC certificates. The subset needed here is small enough to implement on a
@@ -10,8 +10,8 @@
  * Supported: RSA PKCS#1 v1.5, RSASSA-PSS, ECDSA; SHA-1/224/256/384/512;
  * issuerAndSerialNumber and subjectKeyIdentifier signer ids; definite and
  * indefinite (BER) lengths. Strict where a lax reader can be tricked: exactly one
- * signer, no embedded content, signed attributes with content type and digest,
- * one digest algorithm throughout.
+ * signer, content either outside or inside and never both, signed attributes with
+ * content type and digest, one digest algorithm throughout.
  *
  * Trust is fail-closed, not a full RFC 5280 validation: a certificate that needs a
  * check missing here (name constraints, an unknown critical extension) is not
@@ -21,9 +21,13 @@
  */
 import { createHash, verify as cryptoVerify, X509Certificate, constants, type KeyObject } from 'node:crypto';
 
-/** Largest CMS object looked at (a signature with its certificates has a few KB). */
+/** Largest CMS object looked at, without embedded content (a signature with its certificates has a few KB). */
 export const MAX_CMS_BYTES = 1024 * 1024;
 const MAX_CERTS = 32;
+/** Addresses read from one certificate. */
+const MAX_ADDRESSES = 500;
+const MAX_TEXT = 200;
+const MAX_CAPABILITIES = 64;
 const MAX_NODES = 50_000;
 const MAX_DEPTH = 40;
 /** CA certificates between signer and anchor. */
@@ -117,10 +121,16 @@ const OID = {
   contentType: '1.2.840.113549.1.9.3',
   messageDigest: '1.2.840.113549.1.9.4',
   signingTime: '1.2.840.113549.1.9.5',
+  capabilities: '1.2.840.113549.1.9.15',
+  encryptionKeyPreference: '1.2.840.113549.1.9.16.2.11',
+  vendorKeyPreference: '1.3.6.1.4.1.311.16.4', // the same meaning, older than the standard attribute
   rsaEncryption: '1.2.840.113549.1.1.1',
+  rsaOaep: '1.2.840.113549.1.1.7',
   mgf1: '1.2.840.113549.1.1.8',
   rsaPss: '1.2.840.113549.1.1.10',
   commonName: '2.5.4.3',
+  organization: '2.5.4.10',
+  emailAddress: '1.2.840.113549.1.9.1',
   subjectKeyIdentifier: '2.5.29.14',
   keyUsage: '2.5.29.15',
   subjectAltName: '2.5.29.17',
@@ -151,8 +161,8 @@ const SIG_DIGEST: Record<string, { key: 'rsa' | 'ec'; digest: string }> = {
 const STRONG_DIGESTS = new Set(['sha256', 'sha384', 'sha512']);
 const STRONG_CURVES = new Set(['prime256v1', 'secp384r1', 'secp521r1', 'brainpoolP256r1', 'brainpoolP384r1', 'brainpoolP512r1']);
 
-/** The one digest of an AlgorithmIdentifier of RSASSA-PSS (hash and mask generation), null when they differ. */
-function pssDigest(buf: Buffer, alg: Tlv | undefined): string | null {
+/** The one digest of an AlgorithmIdentifier of RSASSA-PSS or RSAES-OAEP (hash and mask generation), null when they differ. */
+function rsaParamsDigest(buf: Buffer, alg: Tlv | undefined): string | null {
   const params = kids(kids(alg)[1]);
   const field = (tag: number) => kids(params.find((p) => p.tag === tag))[0];
   const hash = field(0xa0);
@@ -168,11 +178,16 @@ export interface CertInfo {
   der: Buffer;
   x509: X509Certificate;
   issuerDer: Buffer;
+  /** issuer and subject are the same name; no proof of anything */
+  selfIssued: boolean;
   serialHex: string;   // canonical: lower-case, no leading zeros
   ski: Buffer | null;
   /** every rfc822Name of the subject alternative name */
   emails: string[];
   commonName: string | null;
+  /** names, organisation and address as stated in the certificate, for display only */
+  subjectText: string;
+  issuerText: string;
   /** first octet of the key usage bits; null = no key usage extension */
   keyUsage: number | null;
   /** extended key usage; null = no such extension */
@@ -183,10 +198,13 @@ export interface CertInfo {
   unchecked: string | null;
   notBefore: Date;
   notAfter: Date;
+  key: 'ok' | 'weak' | 'refused';
   /** key or issuer's signature below today's minimum */
   weak: boolean;
 }
 
+export const KU_KEY_ENCIPHERMENT = 0x20;
+export const KU_KEY_AGREEMENT = 0x08;
 const KU_SIGN = 0x80 | 0x40; // digitalSignature | nonRepudiation (contentCommitment)
 const KU_CERT_SIGN = 0x04;
 const CHECKED_EXTENSIONS = new Set([OID.keyUsage, OID.subjectAltName, OID.basicConstraints, OID.extKeyUsage,
@@ -198,13 +216,25 @@ function canonSerial(bytes: Buffer): string {
 
 /** Text of a DirectoryString. */
 function directoryString(buf: Buffer, t: Tlv): string {
-  const bytes = content(buf, t);
+  const bytes = content(buf, t).subarray(0, 8 * MAX_TEXT); // shown is less
   if (t.tag === 0x1e) return Buffer.from(bytes.subarray(0, bytes.length & ~1)).swap16().toString('utf16le');
   return bytes.toString(t.tag === 0x0c ? 'utf8' : 'latin1');
 }
 
+/** Text from outside on one line: no control, format (bidi, zero width) or separator characters, limited length. */
+export const plainText = (s: string): string => [...s.replace(/[\p{C}\p{Z}]+/gu, ' ').trim()].slice(0, MAX_TEXT).join('');
+
+/** The last value of an attribute in a distinguished name; one attribute per set in practice. */
+function nameValue(buf: Buffer, name: Tlv | undefined, oid: string): string {
+  const value = kids(kids(name).flatMap(kids).filter((a) => leadingOid(buf, a) === oid).at(-1))[1];
+  return value ? plainText(directoryString(buf, value)) : '';
+}
+
+const nameText = (buf: Buffer, name: Tlv | undefined): string =>
+  plainText([OID.commonName, OID.organization, OID.emailAddress].map((oid) => nameValue(buf, name, oid)).filter(Boolean).join(', '));
+
 /** Small enough to calculate with, whatever a stranger put into the certificate. */
-function keyState(key: KeyObject): 'ok' | 'weak' | 'refused' {
+function keyState(key: KeyObject): CertInfo['key'] {
   const d = key.asymmetricKeyDetails;
   if (key.asymmetricKeyType === 'rsa' || key.asymmetricKeyType === 'rsa-pss') {
     const bits = d?.modulusLength ?? 0;
@@ -218,6 +248,12 @@ function keyState(key: KeyObject): 'ok' | 'weak' | 'refused' {
 
 /** A certificate with what the checks need; null when it cannot be read or its key is not acceptable. */
 export function parseCert(der: Buffer): CertInfo | null {
+  const c = readCert(der);
+  return c?.key === 'refused' ? null : c;
+}
+
+/** Like {@link parseCert}, but also with a key that must not be calculated with (`key: 'refused'`). */
+export function readCert(der: Buffer): CertInfo | null {
   try {
     const cert = readTlv(der, 0);
     const [tbs, sigAlg] = kids(cert);
@@ -244,38 +280,46 @@ export function parseCert(der: Buffer): CertInfo | null {
     const ca = bcKids[0]?.tag === 0x01 && content(bc!.buf, bcKids[0])[0] !== 0;
     const len = ca && bcKids[1] ? content(bc!.buf, bcKids[1]) : null;
 
-    // the last common name of the subject; one attribute per set in practice
-    const cn = kids(f[off + 4]).flatMap(kids).filter((a) => leadingOid(der, a) === OID.commonName).at(-1);
-    const cnValue = kids(cn)[1];
+    const issuer = f[off + 2]!;
+    const subject = f[off + 4]!;
 
     const x509 = new X509Certificate(der);
     const key = keyState(x509.publicKey);
-    if (key === 'refused') return null;
+    const notBefore = new Date(x509.validFrom);
+    const notAfter = new Date(x509.validTo);
+    if (Number.isNaN(notBefore.getTime()) || Number.isNaN(notAfter.getTime())) return null; // compares as valid at any time
     const certSig = leadingOid(der, sigAlg);
-    const certDigest = certSig === OID.rsaPss ? pssDigest(der, sigAlg) : SIG_DIGEST[certSig]?.digest;
+    const certDigest = certSig === OID.rsaPss ? rsaParamsDigest(der, sigAlg) : SIG_DIGEST[certSig]?.digest;
 
     return {
       der, x509,
-      issuerDer: raw(der, f[off + 2]!),
+      issuerDer: raw(der, issuer),
+      selfIssued: raw(der, issuer).equals(raw(der, subject)),
       serialHex: canonSerial(content(der, f[off]!)),
       ski: ski && content(ski.buf, ski.node),
       emails: kids(san?.node).filter((n) => n.tag === 0x81).map((n) => content(san!.buf, n).toString('latin1'))
-        .filter((a) => /^[^\x00-\x20<>",;:@\x7f-\uffff]+@[^\x00-\x20<>",;:@\x7f-\uffff]+$/.test(a)),
-      commonName: cnValue ? directoryString(der, cnValue).replace(/\p{C}/gu, ' ').trim().slice(0, 200) || null : null,
+        .filter((a) => a.length <= 320 && /^[^\x00-\x20<>",;:@\x7f-\uffff]+@[^\x00-\x20<>",;:@\x7f-\uffff]+$/.test(a)).slice(0, MAX_ADDRESSES),
+      commonName: nameValue(der, subject, OID.commonName) || null,
+      subjectText: nameText(der, subject),
+      issuerText: nameText(der, issuer),
       keyUsage: ku ? content(ku.buf, ku.node)[1] ?? 0 : null, // BIT STRING: [0] = unused bits
       eku: eku && kids(eku.node).map((n) => decodeOid(content(eku.buf, n))),
       ca,
       pathLen: len ? (len.length === 1 && len[0]! < 0x80 ? len[0]! : 0) : MAX_PATH,
       unchecked: extensions.has(OID.nameConstraints) ? OID.nameConstraints
         : [...extensions].find(([oid, e]) => e.critical && !CHECKED_EXTENSIONS.has(oid))?.[0] ?? null,
-      notBefore: new Date(x509.validFrom),
-      notAfter: new Date(x509.validTo),
+      notBefore,
+      notAfter,
+      key,
       weak: key === 'weak' || !certDigest || !STRONG_DIGESTS.has(certDigest),
     };
   } catch {
     return null;
   }
 }
+
+/** No limit to other purposes than e-mail. */
+export const allowsMail = (c: CertInfo): boolean => !c.eku || c.eku.includes(OID.emailProtection) || c.eku.includes(OID.anyEku);
 
 const isValidAt = (c: CertInfo, at: Date): boolean => at >= c.notBefore && at <= c.notAfter;
 
@@ -284,13 +328,12 @@ const isValidAt = (c: CertInfo, at: Date): boolean => at >= c.notBefore && at <=
  * message to a trust anchor? 'weak': only one that uses a weak key or signature.
  */
 export function evaluatePath(leaf: CertInfo, pool: readonly CertInfo[], at: Date, anchors: readonly CertInfo[]): 'trusted' | 'weak' | 'untrusted' {
-  if (leaf.unchecked) return 'untrusted';
+  if (leaf.unchecked || anchors.length === 0) return 'untrusted';
   let checks = MAX_PATH_CHECKS;
   let weakPath = false;
   const issued = (issuer: CertInfo, c: CertInfo): boolean =>
     c.x509.checkIssued(issuer.x509) && checks-- > 0 && c.x509.verify(issuer.x509.publicKey);
-  const mayIssue = (c: CertInfo, below: number): boolean => c.ca && c.pathLen >= below && !c.unchecked && isValidAt(c, at)
-    && (!c.eku || c.eku.includes(OID.emailProtection) || c.eku.includes(OID.anyEku));
+  const mayIssue = (c: CertInfo, below: number): boolean => c.ca && c.pathLen >= below && !c.unchecked && isValidAt(c, at) && allowsMail(c);
 
   const search = (cur: CertInfo, path: readonly CertInfo[], weak: boolean): boolean => {
     const below = path.length - 1; // CA certificates between the next issuer and the signer
@@ -318,59 +361,83 @@ function parseTime(buf: Buffer, t: Tlv): Date | null {
   return new Date(Date.UTC(y, Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])));
 }
 
-// ── SignedData verification ──────────────────────────────────────────────────
+// ── SignedData ───────────────────────────────────────────────────────────────
+
+/** The parts of a ContentInfo(SignedData). Throws for anything else. */
+function readSignedData(der: Buffer): { encap: Tlv | undefined; certNodes: Tlv[]; signers: Tlv[] } {
+  const ci = readTlv(der, 0);
+  if (leadingOid(der, ci) !== OID.signedData) throw new Error('not a CMS SignedData');
+  // version, digestAlgorithms, encapContentInfo, [0] certificates?, [1] crls?, signerInfos
+  const sd = kids(kids(kids(ci)[1])[0]);
+  let i = 3;
+  const certNodes = sd[i]?.tag === 0xa0 ? kids(sd[i++]) : [];
+  if (sd[i]?.tag === 0xa1) i++;
+  return { encap: sd[2], certNodes: certNodes.filter((c) => c.tag === 0x30), signers: kids(sd[i]) };
+}
+
+/** The certificates (DER) of a SignedData, also of one without a signer (.p7b). Throws when it cannot be read. */
+export function signedDataCertificates(der: Buffer): Buffer[] {
+  return readSignedData(der).certNodes.map((c) => raw(der, c));
+}
+
+/** The octets inside the EncapsulatedContentInfo, null = none (detached). The reader shows them through unwrapSigned() (cms-open.ts). */
+function embeddedContent(der: Buffer, encap: Tlv | undefined): Buffer | null {
+  if (kids(encap).length < 2) return null;
+  const [octets, more] = kids(encap)[1]!.tag === 0xa0 ? kids(kids(encap)[1]) : [];
+  const parts: Buffer[] = [];
+  const collect = (t: Tlv | undefined): void => {
+    if (t?.tag === 0x04) parts.push(content(der, t));
+    else if (t?.tag === 0x24) kids(t).forEach(collect);
+    else throw new Error('embedded content is no octet string');
+  };
+  collect(octets);
+  if (more || kids(encap).length > 2) throw new Error('more than one embedded content');
+  return Buffer.concat(parts);
+}
 
 /** Why a correct signature does not confirm its signer, in the order they are reported. */
 export type SignerReason = 'expired' | 'not-yet-valid' | 'weak' | 'not-for-email' | 'untrusted-issuer';
 
+export interface CmsSignature {
+  /** The signature is correct over exactly this content. */
+  ok: true;
+  der: Buffer;
+  signer: CertInfo;
+  /** Every usable certificate of the object. The signature covers none of them. */
+  certs: CertInfo[];
+  /** as claimed by the signer — reported, never used */
+  signingTime: Date | null;
+  digestAlgorithm: string;
+  /** The value of a signed attribute; null when it is missing or not unique. */
+  attribute: (oid: string) => Tlv | null;
+}
+
 export type CmsVerifyResult =
   /** The signature does not fit the content, or cannot be evaluated here. */
   | { ok: false; reason: 'altered' | 'unsupported'; detail: string }
-  | {
-    /** The signature is correct over exactly this content. */
-    ok: true;
-    /** null: the certificate comes from a trust anchor and may sign mail */
-    reason: SignerReason | null;
-    emails: string[];
-    commonName: string | null;
-    notBefore: Date;
-    notAfter: Date;
-    /** as claimed by the signer — reported, never used */
-    signingTime: Date | null;
-    digestAlgorithm: string;
-  };
+  | CmsSignature;
 
-export interface CmsVerifyOptions {
-  /** The time the certificate is judged at (arrival of the message). */
-  at: Date;
-  anchors: readonly CertInfo[];
-}
-
-/** Verifies the ContentInfo(SignedData) `der` as detached signature of `signedContent`. Never throws. */
-export function verifyDetachedCms(der: Buffer, signedContent: Buffer, opts: CmsVerifyOptions): CmsVerifyResult {
+/** Verifies the ContentInfo(SignedData) `der` over `detached`, or over the content it carries itself (null). Never throws. */
+export function verifySignedData(der: Buffer, detached: Buffer | null): CmsVerifyResult {
   try {
-    return verifyCms(der, signedContent, opts);
+    return verifyCms(der, detached);
   } catch (e) {
     return { ok: false, reason: 'unsupported', detail: `unreadable CMS structure: ${(e as Error).message}` };
   }
 }
 
-function verifyCms(der: Buffer, signedContent: Buffer, opts: CmsVerifyOptions): CmsVerifyResult {
+function verifyCms(der: Buffer, detached: Buffer | null): CmsVerifyResult {
   const unsupported = (detail: string): CmsVerifyResult => ({ ok: false, reason: 'unsupported', detail });
   const altered = (detail: string): CmsVerifyResult => ({ ok: false, reason: 'altered', detail });
-  if (der.length > MAX_CMS_BYTES) return unsupported('signature too large');
+  if (detached && der.length > MAX_CMS_BYTES) return unsupported('signature too large');
 
-  const ci = readTlv(der, 0);
-  if (leadingOid(der, ci) !== OID.signedData) return unsupported('not a CMS SignedData');
-  // version, digestAlgorithms, encapContentInfo, [0] certificates?, [1] crls?, signerInfos
-  const sd = kids(kids(kids(ci)[1])[0]);
-  const encap = sd[2];
+  const { encap, certNodes, signers } = readSignedData(der);
   if (leadingOid(der, encap) !== OID.data) return unsupported('content type is not data');
-  if (kids(encap).length > 1) return unsupported('embedded content in a detached signature');
-  let i = 3;
-  const certNodes = sd[i]?.tag === 0xa0 ? kids(sd[i++]) : [];
-  if (sd[i]?.tag === 0xa1) i++;
-  const signers = kids(sd[i]);
+  const embedded = embeddedContent(der, encap);
+  if (detached && embedded) return unsupported('embedded content in a detached signature');
+  const signedContent = detached ?? embedded;
+  if (!signedContent) return unsupported('no content');
+  if (embedded && der.length - embedded.length > MAX_CMS_BYTES) return unsupported('signature too large');
   if (signers.length !== 1) return unsupported(`${signers.length} signers`);
   if (certNodes.length > MAX_CERTS) return unsupported('too many certificates');
 
@@ -386,7 +453,7 @@ function verifyCms(der: Buffer, signedContent: Buffer, opts: CmsVerifyOptions): 
   const sigNode = f[5];
   if (!sid || sigNode?.tag !== 0x04) return unsupported('malformed SignerInfo');
 
-  const sigDigest = sigAlg === OID.rsaPss ? pssDigest(der, f[4]) : sigAlg === OID.rsaEncryption ? digestAlgorithm : SIG_DIGEST[sigAlg]?.digest;
+  const sigDigest = sigAlg === OID.rsaPss ? rsaParamsDigest(der, f[4]) : sigAlg === OID.rsaEncryption ? digestAlgorithm : SIG_DIGEST[sigAlg]?.digest;
   if (!sigDigest) return unsupported(`signature algorithm ${sigAlg}`);
   if (sigDigest !== digestAlgorithm) return unsupported('two different digest algorithms');
 
@@ -400,11 +467,8 @@ function verifyCms(der: Buffer, signedContent: Buffer, opts: CmsVerifyOptions): 
   if (contentType?.tag !== 0x06 || decodeOid(content(der, contentType)) !== OID.data) return unsupported('signed attributes without the content type');
   if (messageDigest?.tag !== 0x04) return unsupported('signed attributes without the message digest');
 
-  const certs = certNodes.filter((c) => c.tag === 0x30).flatMap((c) => parseCert(raw(der, c)) ?? []);
-  const [sidIssuer, sidSerial] = kids(sid);
-  const signer = sid.tag === 0x30
-    ? sidIssuer && sidSerial && certs.find((c) => c.serialHex === canonSerial(content(der, sidSerial)) && c.issuerDer.equals(raw(der, sidIssuer)))
-    : sid.tag === 0x80 ? certs.find((c) => c.ski?.equals(content(der, sid))) : undefined;
+  const certs = certNodes.flatMap((c) => parseCert(raw(der, c)) ?? []);
+  const [signer] = sid.tag === 0x30 ? byIssuerSerial(der, sid, certs) : sid.tag === 0x80 ? byKeyId(der, sid, certs) : [];
   if (!signer) return unsupported('no usable certificate of the signer');
 
   if (!createHash(digestAlgorithm).update(signedContent).digest().equals(content(der, messageDigest))) return altered('content does not match the signature');
@@ -421,18 +485,63 @@ function verifyCms(der: Buffer, signedContent: Buffer, opts: CmsVerifyOptions): 
     : cryptoVerify(digestAlgorithm, data, key, signature);
   if (!correct) return altered('the signature is wrong');
 
-  const reason = ((): SignerReason | null => {
-    if (opts.at > signer.notAfter) return 'expired';
-    if (opts.at < signer.notBefore) return 'not-yet-valid';
-    if (signer.weak || !STRONG_DIGESTS.has(digestAlgorithm)) return 'weak';
-    const path = evaluatePath(signer, certs, opts.at, opts.anchors);
-    if (path === 'weak') return 'weak';
-    if (!signer.eku?.includes(OID.emailProtection) || (signer.keyUsage !== null && !(signer.keyUsage & KU_SIGN))) return 'not-for-email';
-    return path === 'trusted' ? null : 'untrusted-issuer';
-  })();
   const time = attribute(OID.signingTime);
-  return {
-    ok: true, reason, emails: signer.emails, commonName: signer.commonName,
-    notBefore: signer.notBefore, notAfter: signer.notAfter, signingTime: time && parseTime(der, time), digestAlgorithm,
+  return { ok: true, der, signer, certs, signingTime: time && parseTime(der, time), digestAlgorithm, attribute };
+}
+
+/** Certificates an IssuerAndSerialNumber names. */
+function byIssuerSerial(der: Buffer, id: Tlv, certs: readonly CertInfo[]): CertInfo[] {
+  const [issuer, serial] = kids(id);
+  if (!issuer || !serial) return [];
+  const [name, number] = [raw(der, issuer), canonSerial(content(der, serial))];
+  return certs.filter((c) => c.serialHex === number && c.issuerDer.equals(name));
+}
+
+/** Certificates a SubjectKeyIdentifier names. */
+const byKeyId = (der: Buffer, id: Tlv, certs: readonly CertInfo[]): CertInfo[] => certs.filter((c) => c.ski?.equals(content(der, id)));
+
+/** What a correct signature lacks to confirm its signer; `anchors` null: the certificate itself is known here, no path is needed. */
+export function signerReason({ signer, certs, digestAlgorithm }: CmsSignature, at: Date, anchors: readonly CertInfo[] | null): SignerReason | null {
+  if (at > signer.notAfter) return 'expired';
+  if (at < signer.notBefore) return 'not-yet-valid';
+  if (signer.weak || !STRONG_DIGESTS.has(digestAlgorithm)) return 'weak';
+  const path = anchors && evaluatePath(signer, certs, at, anchors);
+  if (path === 'weak') return 'weak';
+  if (!signer.eku?.includes(OID.emailProtection) || (signer.keyUsage !== null && !(signer.keyUsage & KU_SIGN))) return 'not-for-email';
+  return path === 'untrusted' ? 'untrusted-issuer' : null;
+}
+
+// ── what the signer announces for mail to him ────────────────────────────────
+
+/**
+ * The certificate the signer wants mail to be encrypted to (RFC 8551 2.5.3). The attribute
+ * is signed, the certificates are not: two that fit the reference give none.
+ */
+export function preferredCertificate({ der, certs, attribute }: CmsSignature): CertInfo | null {
+  for (const oid of [OID.encryptionKeyPreference, OID.vendorKeyPreference]) {
+    const ref = attribute(oid);
+    const keyId = ref?.tag === 0xa1 ? kids(ref)[0] : ref?.tag === 0x82 ? ref : null; // RecipientKeyIdentifier, SubjectKeyIdentifier
+    const [first, ...more] = keyId ? byKeyId(der, keyId, certs)
+      : ref?.tag === (oid === OID.vendorKeyPreference ? 0x30 : 0xa0) ? byIssuerSerial(der, ref, certs) : [];
+    if (first && more.every((c) => c.der.equals(first.der))) return first;
+  }
+  return null;
+}
+
+/** Object identifiers of the announced algorithms; RSA-OAEP only with SHA-256 and no label, the one form used here. */
+export function announcedCapabilities({ der, attribute }: CmsSignature): string[] {
+  const usable = (cap: Tlv): boolean => {
+    const label = kids(kids(kids(cap)[1]).find((p) => p.tag === 0xa2))[0];
+    const value = kids(label)[1];
+    return rsaParamsDigest(der, cap) === 'sha256' && (!label || (!!value && value.contentStart === value.contentEnd));
   };
+  try {
+    const list = kids(attribute(OID.capabilities) ?? undefined).slice(0, MAX_CAPABILITIES);
+    return [...new Set(list.flatMap((cap) => {
+      const oid = leadingOid(der, cap);
+      return oid && (oid !== OID.rsaOaep || usable(cap)) ? [oid] : [];
+    }))];
+  } catch {
+    return []; // an identifier that cannot be read: nothing is announced
+  }
 }

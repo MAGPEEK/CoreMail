@@ -16,10 +16,10 @@ process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
 process.env['LOG_LEVEL'] = 'error';
 process.env['NODE_ENV'] = 'test';
 // @coremail/storage imports Prisma — no engine in unit tests
-(globalThis as unknown as { __prisma: unknown }).__prisma = { $on: () => undefined };
+(globalThis as unknown as { __prisma: unknown }).__prisma = { $on: () => undefined, smimeKey: { findUnique: async () => null } };
 
 const { verifyIncomingSmime, SMIME_VERDICT_VERSION } = await import('./verify.js');
-const { parseTrustAnchors, parseRawMessage, truncateBodyColumn, findITipRequest } = await import('@coremail/storage');
+const { parseTrustAnchors, parseRawMessage, truncateBodyColumn, findITipRequest, unwrapSigned } = await import('@coremail/storage');
 const { newKeys, makeCert, signCms, signedMail, sigPart, x509, days, wrap, PART } = await import('./test-signed-mail.js');
 type CertOpts = import('./test-signed-mail.js').CertOpts;
 type SignOpts = import('./test-signed-mail.js').SignOpts;
@@ -310,14 +310,120 @@ test('only the root of the message counts', async () => {
   assert.deepEqual({ ...off, skippedAt: off.skippedAt?.slice(0, 10) }, { ...none, signed: true, skippedAt: days(-3).toISOString().slice(0, 10) }, 'check switched off');
 });
 
-test('opaque signed mail: signed, no verdict', async () => {
-  const raw = (type: string) => Buffer.from(['From: ceo@victim.example', 'MIME-Version: 1.0', `Content-Type: ${type}`,
-    'Content-Transfer-Encoding: base64', '', sign(ceo, { embedded: true }), ''].join('\r\n'));
-  for (const type of ['application/pkcs7-mime; smime-type=signed-data; name="smime.p7m"', 'application/x-pkcs7-mime; name="smime.p7m"', 'application/octet-stream; name="smime.p7m"']) {
-    const v = await verifyIncomingSmime(raw(type), { roots });
-    assert.deepEqual([v.encrypted, v.signed, v.status, v.reason, v.signerEmail], [false, true, null, 'unsupported', undefined], type);
+test('opaque signed mail: the same checks over the content it carries', async () => {
+  const P7M = 'application/pkcs7-mime; smime-type=signed-data; name="smime.p7m"';
+  const opaque = (sig: string, o: { type?: string; from?: string[]; head?: string[] } = {}) => Buffer.from([...(o.from ?? ['From: ceo@victim.example']), 'MIME-Version: 1.0',
+    `Content-Type: ${o.type ?? P7M}`, ...(o.head ?? []), 'Content-Transfer-Encoding: base64', '', sig, ''].join('\r\n'), 'latin1');
+  const by = async (raw: Buffer) => verdict(await verifyIncomingSmime(raw, { roots }));
+  const embedded = sign(ceo, { embedded: true });
+  for (const type of [P7M, 'application/x-pkcs7-mime; name="smime.p7m"', 'application/octet-stream; name="smime.p7m"']) {
+    const v = await verifyIncomingSmime(opaque(embedded, { type }), { roots });
+    assert.deepEqual([v.encrypted, v.signed, ...verdict(v), v.signerEmail], [false, true, 'trusted', null, 'ceo@victim.example'], type);
   }
-  assert.equal((await verifyIncomingSmime(raw('application/pkcs7-mime; smime-type=certs-only; name="smime.p7c"'))).signed, false);
+  assert.equal((await verifyIncomingSmime(opaque(embedded, { type: 'application/pkcs7-mime; smime-type=certs-only; name="smime.p7c"' }))).signed, false);
+  assert.deepEqual(await by(opaque(sign(attacker, { embedded: true }))), ['valid-untrusted', 'address-mismatch']);
+  assert.deepEqual(await by(opaque(embedded, { from: ['From: ceo@victim.example', 'From: attacker@evil.example'] })), ['valid-untrusted', 'address-mismatch']);
+  const unsupported = ['invalid', 'unsupported'];
+  assert.deepEqual(await by(opaque(embedded, { head: ['Content-Type: text/plain'] })), unsupported, 'two Content-Type fields');
+  assert.deepEqual(await by(opaque(sign())), unsupported, 'without content');
+  const altered = Buffer.from(Buffer.from(embedded, 'base64').toString('latin1').replace('noon', 'nine'), 'latin1');
+  assert.deepEqual(await by(opaque(wrap(altered.toString('base64')))), ['invalid', 'altered']);
+
+  // streaming writers: indefinite lengths and the content in segments; what is checked is what unwrapSigned() shows
+  const [text, tlv] = [Buffer.from(PART, 'latin1'), (tag: number, ...c: Buffer[]) => Buffer.concat([Buffer.from([tag, 0x80]), ...c, Buffer.alloc(2)])];
+  const segment = (b: Buffer) => Buffer.concat([Buffer.from([4, b.length]), b]);
+  const inside = (content: Buffer, raw = Buffer.from(embedded, 'base64')) => {
+    const oid = Buffer.from('06092a864886f70d010701', 'hex');
+    const p = raw.indexOf(oid); // 30 len oid a0 len 04 len text
+    const head = 2;
+    assert.ok(raw[p - head] === 0x30 && raw.indexOf(text) > p);
+    const outer = raw.subarray(raw.indexOf(Buffer.from('06092a864886f70d010702', 'hex')), raw.indexOf(Buffer.from('06092a864886f70d010702', 'hex')) + 11);
+    const versionAndDigests = raw.subarray(raw.indexOf(Buffer.from('020101', 'hex')), p - head);
+    return tlv(0x30, outer, tlv(0xa0, tlv(0x30, versionAndDigests, tlv(0x30, oid, content), raw.subarray(raw.indexOf(text) + text.length))));
+  };
+  const cut = (...at: number[]) => [...at, text.length].map((to, i) => segment(text.subarray(at[i - 1] ?? 0, to)));
+  const segments = { two: tlv(0x24, ...cut(20)), nested: tlv(0x24, tlv(0x24, ...cut(5, 9).slice(0, 2)), segment(text.subarray(9))) };
+  for (const [name, content] of Object.entries(segments)) {
+    const der = inside(tlv(0xa0, content));
+    assert.deepEqual(await by(opaque(wrap(der.toString('base64')))), ['trusted', null], name);
+    assert.deepEqual(unwrapSigned(der), text, name);
+  }
+  for (const [name, content] of Object.entries({
+    'two contents': Buffer.concat([tlv(0xa0, segment(text)), tlv(0xa0, segment(Buffer.from('EVIL')))]),
+    'two octet strings': tlv(0xa0, segment(text), segment(Buffer.from('EVIL'))),
+    'another tag': tlv(0xa1, segment(text)),
+    'no octet string': tlv(0xa0, tlv(0x30, segment(text))),
+  })) assert.deepEqual(await by(opaque(wrap(inside(content).toString('base64')))), unsupported, name);
+});
+
+// ── certificates of this server (docs/plans/smime-security.md 4) ─────────────
+test('a certificate this server holds for the sender is trusted, without any anchor', async () => {
+  const at = days(-1 / 24);
+  const ca = { cert: makeCert('Org CA', '', rootKeys.publicKey, rootKeys.privateKey, true, { extra: [{ id: '2.5.29.30', critical: true, value: '\x30\x00' }] }), key: rootKeys.privateKey };
+  const names = (...a: string[]) => leaf('', { san: a.map((value) => ({ type: 1, value })) }, 'Another Name', ca);
+  type Own = { addresses: string[]; revokedAt: Date | null; ownerName: string };
+  const store = new Map<string, Own>();
+  const fp = (c: ReturnType<typeof leaf>) => x509(c).fingerprint256.replaceAll(':', '').toLowerCase();
+  const hold = (cert: ReturnType<typeof leaf>, addresses: string[], o: Partial<Own> = {}) => { store.set(fp(cert), { addresses, revokedAt: null, ownerName: 'Carla\u202e Example', ...o }); return cert; };
+  let asked: string[] = [];
+  const ownCertificate = async (fingerprint: string) => { asked.push(fingerprint); return store.get(fingerprint) ?? null; };
+  const by = async (raw: Buffer, o: Parameters<typeof verifyIncomingSmime>[1] = {}) => verifyIncomingSmime(raw, { roots: [], now: at, ownCertificate, ...o });
+  const from = (address: string) => ({ from: [`From: CEO <${address}>`] });
+
+  const mine = hold(names('ceo@victim.example', 'sales@victim.example'), ['ceo@victim.example', 'sales@victim.example']);
+  const v = await by(signedMail(sign(mine)));
+  assert.deepEqual([...verdict(v), v.signerEmail, v.signerName, v.fromMatches, v.certFp], ['trusted', null, 'ceo@victim.example', 'Carla Example', true, fp(mine)], 'the name of the mailbox');
+  assert.deepEqual(verdict(await by(signedMail(sign(mine), from('Sales@Victim.Example')))), ['trusted', null], 'alias');
+  const team = hold(names('team@victim.example'), ['team@victim.example'], { ownerName: 'Team' });
+  assert.deepEqual([(await by(signedMail(sign(team), from('team@victim.example')))).signerName], ['Team'], 'shared mailbox');
+  const idn = hold(names('ceo@xn--mller-kva.example'), ['ceo@xn--mller-kva.example']);
+  assert.equal((await by(signedMail(sign(idn), { from: [Buffer.from('From: ceo@müller.example').toString('latin1')] }))).status, 'trusted');
+
+  const mismatch = ['valid-untrusted', 'address-mismatch'];
+  assert.deepEqual(verdict(await by(signedMail(sign(team)))), mismatch, 'certificate of another mailbox');
+  assert.deepEqual(verdict(await by(signedMail(sign(mine), from('old@victim.example')))), mismatch, 'never an address of it');
+  assert.deepEqual(verdict(await by(signedMail(sign(hold(names('ceo@victim.example', 'gone@victim.example'), ['ceo@victim.example'])), from('gone@victim.example')))), mismatch, 'the server no longer lists the address');
+  // an address removed: the certificate that names it was withdrawn at that time (activateCertificate, 'revoke')
+  const before = hold(names('ceo@victim.example', 'removed@victim.example'), ['ceo@victim.example', 'removed@victim.example'], { revokedAt: at });
+  for (const address of ['ceo@victim.example', 'removed@victim.example']) {
+    const raw = signedMail(sign(before), from(address));
+    const revoked = await by(raw);
+    assert.deepEqual([...verdict(revoked), revoked.signerName, revoked.certFp], ['valid-untrusted', 'revoked', undefined, fp(before)], `${address}: withdrawn at the arrival`);
+    assert.equal((await by(raw, { now: new Date(at.getTime() - 1000) })).status, 'trusted', `${address}: withdrawn afterwards`);
+  }
+
+  // what this server does not hold is not trusted, whoever issued it
+  const untrusted = ['valid-untrusted', 'untrusted-issuer'];
+  assert.deepEqual(verdict(await by(signedMail(sign(names('ceo@victim.example'), { extra: [ca.cert] })))), untrusted, 'the same CA key');
+  const twin = names('ceo@victim.example');
+  const other = newKeys();
+  twin.serialNumber = mine.serialNumber;
+  twin.publicKey = other.publicKey;
+  twin.sign(ca.key, forge.md.sha256.create());
+  for (const extra of [[mine], []]) {
+    assert.notEqual((await by(signedMail(signCms(PART, twin, other.privateKey, { extra })))).status, 'trusted', 'issuer and serial of a held certificate, another key');
+  }
+  assert.deepEqual(verdict(await by(signedMail(signCms(PART, mine, other.privateKey)))), ['invalid', 'altered']);
+
+  // only the issuer is replaced by the lookup; a withdrawn certificate is not saved by an anchor
+  const late = hold(leaf('ceo@victim.example', { from: days(-9), to: days(-2) }), ['ceo@victim.example']);
+  assert.deepEqual(verdict(await by(signedMail(sign(late)))), ['valid-untrusted', 'expired']);
+  const tls = hold(leaf('ceo@victim.example', { eku: { serverAuth: true } }), ['ceo@victim.example']);
+  assert.deepEqual(verdict(await by(signedMail(sign(tls)))), ['valid-untrusted', 'not-for-email']);
+  assert.deepEqual(verdict(await by(signedMail(sign(mine, { digest: 'sha1' })))), ['valid-untrusted', 'weak']);
+  const publicCa = hold(leaf('ceo@victim.example'), ['ceo@victim.example'], { revokedAt: days(-2) });
+  assert.deepEqual(verdict(await by(signedMail(sign(publicCa)), { roots, now: new Date() })), ['valid-untrusted', 'revoked']);
+
+  // asked only about a correct signature over what is shown
+  asked = [];
+  await by(signedMail(sign(mine), { part: PART.replace('noon', 'nine') }));
+  await by(signedMail(sign(mine), { after: ['--B1', 'Content-Type: text/plain', '', 'UNSIGNED'] }));
+  await by(signedMail(sign(mine)), { stored: { fromAddr: 'ceo@victim.example', bodyText: 'other', bodyHtml: '', attachments: [] } });
+  await by(signedMail(sign(mine)), { verify: false });
+  assert.deepEqual(asked, []);
+  // not readable: checked later, with this arrival time
+  const later = await by(signedMail(sign(mine)), { ownCertificate: async () => { throw new Error('no database'); } });
+  assert.deepEqual([later.signed, ...verdict(later), later.skippedAt], [true, null, null, at.toISOString()]);
 });
 
 // ── cost ─────────────────────────────────────────────────────────────────────
@@ -332,7 +438,24 @@ test('crafted mail: bounded work', async () => {
   // a correctly signed part with 500 nested multiparts: parsed twice
   const deep = Array.from({ length: 500 }, (_, i) => `Content-Type: multipart/mixed; boundary="n${i}"\r\n\r\n--n${i}`).join('\r\n') + '\r\n' + PART;
   const manyNames = leaf('', { san: Array.from({ length: 20_000 }, (_, i) => ({ type: 1, value: `a${i}@victim.example` })) });
+  const longName = makeCert('x '.repeat(450_000), 'ceo@victim.example', keys.publicKey, issuer);
+  const subjects = (n: number) => {
+    const cert = leaf('ceo@victim.example');
+    cert.setSubject(Array.from({ length: n }, (_, i) => ({ shortName: 'CN', value: `n${i}` })));
+    cert.sign(issuer.key, forge.md.sha256.create());
+    return cert;
+  };
+  const opaque = (body: string) => Buffer.from(['From: ceo@victim.example', 'Content-Type: application/pkcs7-mime; smime-type=signed-data; name="smime.p7m"', 'Content-Transfer-Encoding: base64', '', body, ''].join('\r\n'), 'latin1');
+  const head = Buffer.from('308006092a864886f70d010702a0803080020101310030' + '8006092a864886f70d010701a0802480', 'hex');
+  const segments = (n: number) => opaque(wrap(Buffer.concat([head, Buffer.alloc(3 * n, Buffer.from([4, 1, 0x41])), Buffer.alloc(14)]).toString('base64')));
   const cases: Array<[string, Buffer, string?]> = [
+    ['a common name of 900 KB', signedMail(sign(longName)), 'trusted'],
+    ['a subject with 11,000 names', signedMail(sign(subjects(11_000))), 'trusted'],
+    ['30 subjects with 350 names', signedMail(sign(ceo, { extra: Array.from({ length: 30 }, () => subjects(350)) })), 'trusted'],
+    ['opaque, 5,000,000 segments', segments(5_000_000), 'invalid'],
+    ['opaque, 40,000 segments, no signer', segments(40_000), 'invalid'],
+    ['opaque, content of 20 MB', opaque(sign(ceo, { embedded: true }, PART + 'x'.repeat(20_000_000))), 'trusted'],
+    ['opaque, 2 MB beside the content', opaque(sign(ceo, { embedded: true, extra: [leaf('', { extra: [{ id: '1.2.3.4', value: 'x'.repeat(2_000_000) }] })] })), 'invalid'],
     ['MIME nesting', signedMail(sign(ceo, {}, deep), { part: deep })],
     ['20,000 addresses in a certificate', signedMail(sign(manyNames)), 'valid-untrusted'],
     ['100,000 body parts', signedMail(sign(), { after: Array<string>(100_000).fill('--B1\r\n\r\nx') }), 'invalid'],
