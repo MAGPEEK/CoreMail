@@ -205,6 +205,23 @@ test('10.23: the sync helper folders a client names in AdditionalRenEntryIds are
   assert.equal(hidden(inboxRow.id), false, 'a default folder is never hidden');
 });
 
+test('12.6.3: the Quick Step and conversation action folders of AdditionalRenEntryIdsEx are marked clientHidden, RSS Feeds is not', async () => {
+  const h = new Harness();
+  const rss = h.store.addFolder('mb1', 'RSS-Feeds', null);
+  const actions = h.store.addFolder('mb1', 'Einstellungen für Unterhaltungsaktionen', null);
+  const quick = h.store.addFolder('mb1', 'Einstellungen für QuickSteps', null);
+  await h.logon();
+  const rec = (id: number, data: Buffer): Buffer => { const b = Buffer.alloc(4); b.writeUInt16LE(id, 0); b.writeUInt16LE(data.length, 2); return Buffer.concat([b, data]); };
+  const block = (id: number, folderId: string): Buffer => rec(id, rec(1, folderEntryId(storeGuids('mb1'), folderCounterForRow(folderId))));
+  const r = await h.run(rop.openFolder(0, 1, h.inbox), rop.setProperties(1, [
+    { tag: Tag.AdditionalRenEntryIdsEx, value: Buffer.concat([block(0x8001, rss.id), block(0x8006, actions.id), block(0x8007, quick.id)]) },
+  ]));
+  ok(r, RopId.OpenFolder, 1); r.u8(); r.u8();
+  ok(r, RopId.SetProperties, 1);
+  const hidden = (id: string): boolean => h.store.folders.find((x) => x.id === id)?.clientHidden === true;
+  assert.deepEqual([rss, actions, quick].map((f) => hidden(f.id)), [false, true, true]);
+});
+
 test('10.10.18 review: a mail folder named like a special folder is shown apart; a delegate cannot set folder pointers', async () => {
   const h = new Harness();
   h.store.addFolder('mb1', 'Notes', null);

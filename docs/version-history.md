@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v12.6.3** — Webmail and IMAP no longer list the settings folders of a desktop MAPI client ([release notes](releases/v12.6.3.md)).
 - **v12.6.2** — Webmail: browser notifications work without setup; no empty content card while no message is selected ([release notes](releases/v12.6.2.md)).
 - **v12.6.1** — Certificates: the domain groups start closed; clearer headings in the admin panel, webmail policies aligned; access rights of a mailbox no longer cut off ([release notes](releases/v12.6.1.md)).
 - **v12.6.0** — Backup schedules and retention: clearer pages, a fixed local time in summer and winter, backups missed while the server was off are made up for; server status, multi-factor sign-in, LDAP, attack protection and global settings: clearer pages; password reset mails to outside addresses are delivered ([release notes](releases/v12.6.0.md)).

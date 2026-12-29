@@ -301,7 +301,8 @@ live client builds in this release.
 ## Sync helper folders of a desktop client (10.24.15)
 
 A desktop MAPI client keeps helper folders in the mailbox: its synchronization log and the folders
-for conflicts and failures below it (`Folder.clientHidden`, set by the MAPI service). They belong to
+for conflicts and failures below it, and since 12.6.3 the folders with its settings for Quick Steps
+and conversation actions (`Folder.clientHidden`, set by the MAPI service). They belong to
 that client, so `LIST` and `LSUB` leave them out, in the own mailbox and in shared or delegated
 ones. `SELECT`, `STATUS` and the other commands still accept the name, and `CREATE` of the same
 name answers that it exists. A helper folder with a normal folder below it stays listed, as that

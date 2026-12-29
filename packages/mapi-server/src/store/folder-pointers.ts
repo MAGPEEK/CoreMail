@@ -38,6 +38,36 @@ export function syncIssueEntryIds(pointers: ReadonlyMap<number, FolderPointerVal
   return Array.isArray(v) ? (v as readonly Buffer[]).slice(0, 4).filter((b) => b.length > 0) : [];
 }
 
+// RSF_PID_CONV_ACTIONS and RSF_PID_COMBINED_ACTIONS (Quick Steps), MS-OXOSFLD 2.2.5.1
+const SETTINGS_PERSIST_IDS: ReadonlySet<number> = new Set([0x8006, 0x8007]);
+const ELEMENT_ENTRY_ID = 0x0001; // RSF_ELID_ENTRYID, MS-OXOSFLD 2.2.5.2
+
+/**
+ * 12.6.3: the folder EntryIDs of PidTagAdditionalRenEntryIdsEx (MS-OXOSFLD 2.2.5: PersistData blocks
+ * of PersistElements) that name a client's settings folders. Other blocks (RSS Feeds, Suggested
+ * Contacts, …) hold content of the user and are left out; damaged data ends the list.
+ */
+export function settingsEntryIds(pointers: ReadonlyMap<number, FolderPointerValue>): Buffer[] {
+  const v = pointers.get(Tag.AdditionalRenEntryIdsEx);
+  if (!Buffer.isBuffer(v)) return [];
+  return idSizeData(v).filter((block) => SETTINGS_PERSIST_IDS.has(block.id))
+    .flatMap((block) => idSizeData(block.data)).filter((e) => e.id === ELEMENT_ENTRY_ID && e.data.length > 0)
+    .map((e) => e.data);
+}
+
+/** The records (2-byte ID, 2-byte size, data) of a buffer; ID 0 is the end mark, a record past the end is dropped. */
+function idSizeData(b: Buffer): Array<{ id: number; data: Buffer }> {
+  const out: Array<{ id: number; data: Buffer }> = [];
+  for (let at = 0; at + 4 <= b.length;) {
+    const id = b.readUInt16LE(at);
+    const end = at + 4 + b.readUInt16LE(at + 2);
+    if (id === 0 || end > b.length) break;
+    out.push({ id, data: b.subarray(at + 4, end) });
+    at = end;
+  }
+  return out;
+}
+
 /** Stable digest of stored pointers (part of the Inbox change number, so cached clients download them). */
 export function pointerDigest(pointers: ReadonlyMap<number, FolderPointerValue>): string {
   return [...pointers.keys()].sort((a, b) => a - b)

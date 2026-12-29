@@ -13,6 +13,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [12.6.3] — 2026-12-29 — Settings folders of the desktop client hidden
+
+### Fixed
+
+- Webmail and IMAP listed two folders a desktop MAPI client keeps its settings in (Quick Steps, conversation actions). They
+  are now hidden like its sync folders, from the next time that client connects. Nothing is deleted.
+
+---
+
 ## [12.6.2] — 2026-12-29 — Push notifications without setup
 
 ### Changed

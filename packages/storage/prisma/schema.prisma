@@ -781,7 +781,7 @@ model Folder {
   sortOrder   Int       @default(0)
   color       String?
   // 10.23: a helper folder a desktop MAPI client keeps for itself (MS-OXOSFLD Sync Issues,
-  // Conflicts, Local Failures, Server Failures); the webmail does not list it, the client recreates it when missing
+  // Conflicts, Local Failures, Server Failures; 12.6.3: Quick Step and conversation action settings); the webmail does not list it, the client recreates it when missing
   clientHidden Boolean  @default(false)
   createdAt   DateTime  @default(now())
   // Personal tag on folder (user assignment)
