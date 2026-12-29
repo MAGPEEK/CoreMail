@@ -254,6 +254,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
   const snapshot = (forwardPending = false): ComposeSnapshot => ({
     to: recipientList(to), cc: recipientList(cc), bcc: recipientList(bcc), subject,
     bodyHtml: editorHtml(), attachments: [...attachments],
+    ...(editor ? { caret: editor.state.selection.head } : {}),
     showCc, showBcc, fromKey: sender.fromKey, draftSender: sender.draftSender,
     requestReceipt, deliveryReceipt, importance, sensitivity, showFrom, plainText, quoteFolded, signature: signature.state(), threading: threading.current,
     ...(smime.forDraft() ? { smime: smime.forDraft()! } : {}),
@@ -352,8 +353,9 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
   useEffect(() => {
     if (!editor || !bodyFromSnapshot || snapshotApplied.current || !restore) return;
     snapshotApplied.current = true;
-    editor.commands.setContent(restore.bodyHtml);
-    editor.commands.focus('start');
+    // keep trailing and double spaces: without them the stored caret position lands elsewhere
+    editor.commands.setContent(restore.bodyHtml, false, { preserveWhitespace: true });
+    editor.commands.focus(restore.caret ?? 'start');
   }, [editor]);
 
   const addFetched = (files: File[]) => setAttachments((prev) => addAttachments([], [...files, ...prev]).list);

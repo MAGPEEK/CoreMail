@@ -320,7 +320,7 @@ export function MessageReader({ messageId }: Props) {
             <p className="font-medium text-fg">{msg.fromName || msg.fromAddr.split('@')[0]}</p>
             <p className="text-xs text-fg-subtle">&lt;{msg.fromAddr}&gt;</p>
             <p className="text-xs text-fg-subtle">
-              An: <span className="text-fg-muted">{msg.toAddrs.join(', ')}</span>
+              {t('compose_to')}: <span className="text-fg-muted">{msg.toAddrs.join(', ')}</span>
               {msg.ccAddrs?.length > 0 && (
                 <> · CC: <span className="text-fg-muted">{msg.ccAddrs.join(', ')}</span></>
               )}

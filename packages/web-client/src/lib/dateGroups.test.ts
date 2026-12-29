@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dateGroupOf, dateGroupsApply, groupByDate, toggleCollapsedGroup, DATE_GROUP_LABELS } from './dateGroups.ts';
+import { dateGroupOf, dateGroupsApply, groupByDate, toggleCollapsedGroup, DATE_GROUP_LABEL_KEYS } from './dateGroups.ts';
 
 const BERLIN = 'Europe/Berlin';
 const MON = 1;
@@ -87,5 +87,5 @@ test('date groups only in date order without conversations; collapsed state per 
   assert.deepEqual(s, { 'own:f1': ['older'], 'own:f2': ['today'] });
   s = toggleCollapsedGroup(s, 'own:f1', 'older');
   assert.deepEqual(s, { 'own:f1': [], 'own:f2': ['today'] });
-  assert.deepEqual(Object.values(DATE_GROUP_LABELS), ['Heute', 'Gestern', 'Diese Woche', 'Letzte Woche', 'Dieser Monat', 'Älter']);
+  assert.deepEqual(Object.values(DATE_GROUP_LABEL_KEYS), ['dg_today', 'dg_yesterday', 'dg_this_week', 'dg_last_week', 'dg_this_month', 'dg_older']);
 });

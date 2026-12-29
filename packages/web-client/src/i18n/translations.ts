@@ -2370,6 +2370,16 @@ const quoteUiIt: Record<keyof typeof quoteUiDe, string> = {
 };
 
 const de = {
+  cal_view_day:                      'Tag',
+  cal_view_workweek:                 'Arbeitswoche',
+  cal_view_week:                     'Woche',
+  cal_view_month:                    'Monat',
+  dg_today:                          'Heute',
+  dg_yesterday:                      'Gestern',
+  dg_this_week:                      'Diese Woche',
+  dg_last_week:                      'Letzte Woche',
+  dg_this_month:                     'Dieser Monat',
+  dg_older:                          'Älter',
   ...shellUiDe,
   ...mailUiDe,
   ...passkeyUiDe,
@@ -2758,6 +2768,16 @@ const de = {
 export type TranslationKey = keyof typeof de;
 
 const en: Record<TranslationKey, string> = {
+  cal_view_day:                      'Day',
+  cal_view_workweek:                 'Work week',
+  cal_view_week:                     'Week',
+  cal_view_month:                    'Month',
+  dg_today:                          'Today',
+  dg_yesterday:                      'Yesterday',
+  dg_this_week:                      'This week',
+  dg_last_week:                      'Last week',
+  dg_this_month:                     'This month',
+  dg_older:                          'Older',
   ...shellUiEn,
   ...mailUiEn,
   ...passkeyUiEn,
@@ -3132,6 +3152,16 @@ const en: Record<TranslationKey, string> = {
 };
 
 const es: Record<TranslationKey, string> = {
+  cal_view_day:                      'Día',
+  cal_view_workweek:                 'Semana laboral',
+  cal_view_week:                     'Semana',
+  cal_view_month:                    'Mes',
+  dg_today:                          'Hoy',
+  dg_yesterday:                      'Ayer',
+  dg_this_week:                      'Esta semana',
+  dg_last_week:                      'Semana pasada',
+  dg_this_month:                     'Este mes',
+  dg_older:                          'Anteriores',
   ...shellUiEs,
   ...mailUiEn,
   ...passkeyUiEs,
@@ -3505,6 +3535,16 @@ const es: Record<TranslationKey, string> = {
 };
 
 const it: Record<TranslationKey, string> = {
+  cal_view_day:                      'Giorno',
+  cal_view_workweek:                 'Settimana lavorativa',
+  cal_view_week:                     'Settimana',
+  cal_view_month:                    'Mese',
+  dg_today:                          'Oggi',
+  dg_yesterday:                      'Ieri',
+  dg_this_week:                      'Questa settimana',
+  dg_last_week:                      'Settimana scorsa',
+  dg_this_month:                     'Questo mese',
+  dg_older:                          'Precedenti',
   ...shellUiIt,
   ...mailUiEn,
   ...passkeyUiIt,

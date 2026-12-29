@@ -197,7 +197,7 @@ export function ComposeCommandRow({ state, actions, status }: {
     <div className="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-line bg-surface shrink-0">
       {/* room for "Senden", the protection word and "…": the icons on the right wrap before any of them is cut off */}
       <CommandBar label={t('compose_commands_label')} groups={groups} dividers={false} className={`flex-1 ${state.smime === 'none' ? '' : 'min-w-[21rem]'}`} />
-      <div className={`ml-auto flex items-center gap-1 min-w-0 shrink ${state.smime === 'none' ? '' : 'grow basis-[7.5rem] justify-end'}`}>
+      <div className={`ml-auto flex items-center gap-1 min-w-0 shrink ${state.smime === 'none' ? '' : 'grow basis-[7.5rem] min-[1180px]:basis-[17.5rem] justify-end'}`}>
         <StatusText status={status} inWindow={state.inWindow} />
         {!state.inWindow && (
           <button type="button" onClick={actions.popOut} aria-label={t('compose_popout')} title={t('compose_popout')} className={`${QUIET_ICON} hover:bg-surface-2 hover:text-fg`}>

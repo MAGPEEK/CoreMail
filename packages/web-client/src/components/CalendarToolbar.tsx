@@ -15,7 +15,7 @@ import { CommandBar, type CommandGroup, type CommandItem } from './CommandBar.js
 import {
   groupToolbar, resolveToolbar, type CalendarAction, type CalendarViewId, type ResolvedCommand,
 } from '../lib/calendarToolbar.js';
-import { useT } from '../i18n/useT.js';
+import { translate, useT } from '../i18n/useT.js';
 
 const ICONS: Record<string, ElementType> = {
   Plus, Calendar: CalDay, Briefcase, Columns3, LayoutGrid, Filter, Share2, Printer, Clock, Settings, ListTodo,
@@ -37,7 +37,7 @@ function toItem(c: ResolvedCommand, dispatch: ToolbarDispatch, popoverOpen: bool
   const isNew = c.id === 'new';
   return {
     id: c.id,
-    label: c.label,
+    label: c.labelKey ? translate(c.labelKey) : c.label,
     icon: icon(c.icon, 16, c.id === 'filter' && c.pressed ? 'text-accent-fg' : undefined),
     disabled: !c.enabled,
     placement: c.placement,

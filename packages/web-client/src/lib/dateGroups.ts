@@ -11,14 +11,14 @@ import { zonedParts } from './regionalFormat.ts';
 
 export type DateGroupId = 'today' | 'yesterday' | 'thisWeek' | 'lastWeek' | 'thisMonth' | 'older';
 
-export const DATE_GROUP_LABELS: Record<DateGroupId, string> = {
-  today: 'Heute',
-  yesterday: 'Gestern',
-  thisWeek: 'Diese Woche',
-  lastWeek: 'Letzte Woche',
-  thisMonth: 'Dieser Monat',
-  older: 'Älter',
-};
+export const DATE_GROUP_LABEL_KEYS = {
+  today: 'dg_today',
+  yesterday: 'dg_yesterday',
+  thisWeek: 'dg_this_week',
+  lastWeek: 'dg_last_week',
+  thisMonth: 'dg_this_month',
+  older: 'dg_older',
+} as const satisfies Record<DateGroupId, string>;
 
 const DAY_MS = 86_400_000;
 

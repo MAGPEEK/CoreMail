@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { MiniCalendar } from '../MiniCalendar.js';
+import { useT } from '../../i18n/useT.js';
 
 interface Props {
   /** FullCalendar's title of the visible range ("November 2026"). */
@@ -25,6 +26,7 @@ interface Props {
 const NAV_BTN = 'inline-flex items-center justify-center min-h-8 min-w-8 rounded text-fg-muted hover:bg-surface-2 hover:text-fg';
 
 export function CalendarNavBar({ title, selectedDate, onToday, onPrev, onNext, onJump, start, end }: Props) {
+  const t = useT();
   const [pickerOpen, setPickerOpen] = useState(false);
   const labelRef = useRef<HTMLButtonElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -38,8 +40,8 @@ export function CalendarNavBar({ title, selectedDate, onToday, onPrev, onNext, o
     if (!pickerOpen) return;
     pickerRef.current?.querySelector<HTMLElement>('button')?.focus();
     const onDown = (e: MouseEvent) => {
-      const t = e.target as Node;
-      if (!pickerRef.current?.contains(t) && !labelRef.current?.contains(t)) setPickerOpen(false);
+      const target = e.target as Node;
+      if (!pickerRef.current?.contains(target) && !labelRef.current?.contains(target)) setPickerOpen(false);
     };
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
@@ -50,7 +52,7 @@ export function CalendarNavBar({ title, selectedDate, onToday, onPrev, onNext, o
       {start}
       <div role="group" aria-label="Kalendernavigation" className="flex items-center gap-1 shrink-0">
       <button type="button" onClick={onToday} className="min-h-8 px-3 rounded border border-line text-sm font-medium text-fg hover:bg-surface-2">
-        Heute
+        {t('dg_today')}
       </button>
       <button type="button" onClick={onPrev} aria-label="Zurück" className={NAV_BTN}><ChevronLeft size={18} aria-hidden="true" /></button>
       <button type="button" onClick={onNext} aria-label="Weiter" className={NAV_BTN}><ChevronRight size={18} aria-hidden="true" /></button>

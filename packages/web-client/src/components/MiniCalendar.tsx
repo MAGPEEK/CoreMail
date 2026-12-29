@@ -3,9 +3,10 @@ import {
   addMonths, startOfMonth, endOfMonth, startOfWeek, endOfWeek,
   eachDayOfInterval, isSameMonth, isSameDay, format, getISOWeek,
 } from 'date-fns';
-import { de as deLocale } from 'date-fns/locale';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useUiPrefs } from '../store/ui.js';
+import { useT } from '../i18n/useT.js';
+import { useLanguageStore } from '../store/language.js';
 import { usePreferences } from '../store/preferences.js';
 
 /** Weekday initials, Sunday first (date-fns day index). */
@@ -38,6 +39,8 @@ export function MiniCalendar({ selectedDate, onSelectDate }: Props) {
   }, [days]);
 
   const today = new Date();
+  const t = useT();
+  const lang = useLanguageStore((s) => s.lang);
 
   return (
     <div className="px-2 pb-3">
@@ -46,9 +49,9 @@ export function MiniCalendar({ selectedDate, onSelectDate }: Props) {
         <button
           onClick={() => setCursor(new Date())}
           className="text-sm font-semibold text-fg hover:text-accent-fg transition-colors"
-          title="Heute"
+          title={t('dg_today')}
         >
-          {format(cursor, 'MMMM yyyy', { locale: deLocale })}
+          {new Intl.DateTimeFormat(lang, { month: 'long', year: 'numeric' }).format(cursor)}
         </button>
         <div className="flex items-center gap-0.5">
           <button

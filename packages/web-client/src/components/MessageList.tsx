@@ -43,7 +43,7 @@ import { canOpenMessageWindow } from '../lib/messageWindow.js';
 import { openMessageWindow } from '../hooks/useMessageWindow.js';
 
 import { fmt, useT } from '../i18n/useT.js';
-import { DATE_GROUP_LABELS, dateGroupsApply, groupByDate, type DateGroupId } from '../lib/dateGroups.js';
+import { DATE_GROUP_LABEL_KEYS, dateGroupsApply, groupByDate, type DateGroupId } from '../lib/dateGroups.js';
 import { usePreferences, useRegional } from '../store/preferences.js';
 import { formatDate, formatDateTime, formatListDate } from '../lib/regionalFormat.js';
 import { QueryState } from './QueryState.js';
@@ -1318,7 +1318,7 @@ export function MessageList({ folderId, leading }: Props) {
             if (!runs) return displayMessages.map(row);
             return runs.map((run) => {
               const open = !collapsedGroups?.includes(run.group);
-              const label = DATE_GROUP_LABELS[run.group];
+              const label = t(DATE_GROUP_LABEL_KEYS[run.group]);
               return (
                 <div key={run.key} role="rowgroup" aria-label={fmt(t('date_groups_label'), { group: label })}>
                   <div

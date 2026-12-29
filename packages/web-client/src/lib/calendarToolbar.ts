@@ -47,9 +47,13 @@ export interface ToolbarOption {
 /** auto = in the row while it fits, overflow = always in "…", pinned = never in "…". */
 export type ToolbarPlacement = 'auto' | 'overflow' | 'pinned';
 
+export type CalendarViewLabelKey = 'cal_view_day' | 'cal_view_workweek' | 'cal_view_week' | 'cal_view_month';
+
 export interface ToolbarCommandDef {
   id: string;
   label: string;
+  /** Translation key; the German `label` otherwise. */
+  labelKey?: CalendarViewLabelKey;
   /** lucide icon name (resolved by the render layer). */
   icon: string;
   /** Group of the toolbar row (dividers between groups). */
@@ -72,8 +76,8 @@ export interface ToolbarCommandDef {
 
 const always = () => true;
 
-const viewCommand = (id: CalendarViewId, label: string, icon: string): ToolbarCommandDef => ({
-  id: `view-${id}`, label, icon, group: 'view', action: `view:${id}`, enabled: always, pressed: (s) => s.view === id,
+const viewCommand = (id: CalendarViewId, label: string, labelKey: CalendarViewLabelKey, icon: string): ToolbarCommandDef => ({
+  id: `view-${id}`, label, labelKey, icon, group: 'view', action: `view:${id}`, enabled: always, pressed: (s) => s.view === id,
 });
 
 /** Commands of the toolbar row, in order (the navigation part — Heute, ‹ ›, period — precedes them). */
@@ -84,10 +88,10 @@ export const CALENDAR_TOOLBAR: readonly ToolbarCommandDef[] = [
     visible: (s) => s.compact, placement: 'pinned',
     tooltip: 'Neuen Termin im Kalender anlegen',
   },
-  viewCommand('timeGridDay', 'Tag', 'Calendar'),
-  viewCommand('workWeek', 'Arbeitswoche', 'Briefcase'),
-  viewCommand('timeGridWeek', 'Woche', 'Columns3'),
-  viewCommand('dayGridMonth', 'Monat', 'LayoutGrid'),
+  viewCommand('timeGridDay', 'Tag', 'cal_view_day', 'Calendar'),
+  viewCommand('workWeek', 'Arbeitswoche', 'cal_view_workweek', 'Briefcase'),
+  viewCommand('timeGridWeek', 'Woche', 'cal_view_week', 'Columns3'),
+  viewCommand('dayGridMonth', 'Monat', 'cal_view_month', 'LayoutGrid'),
   {
     id: 'time-scale', label: 'Zeitskala', icon: 'Clock', group: 'scale', action: null,
     // the scale exists only in the time-grid views
@@ -130,6 +134,7 @@ export const CALENDAR_SIDEBAR = ['new'] as const;
 export interface ResolvedCommand {
   id: string;
   label: string;
+  labelKey: CalendarViewLabelKey | undefined;
   icon: string;
   group: ToolbarCommandDef['group'];
   action: CalendarAction | null;
@@ -147,6 +152,7 @@ export function resolveToolbar(state: ToolbarState, defs: readonly ToolbarComman
     .map((c) => ({
       id: c.id,
       label: c.labelFor ? c.labelFor(state) : c.label,
+      labelKey: c.labelKey,
       icon: c.icon,
       group: c.group,
       action: c.action,
@@ -154,7 +160,8 @@ export function resolveToolbar(state: ToolbarState, defs: readonly ToolbarComman
       pressed: c.pressed?.(state),
       options: c.options?.(state),
       tooltip: c.tooltip,
-      placement: c.placement ?? 'auto',
+      // the active view stays in the row on narrow screens
+      placement: c.group === 'view' && c.pressed?.(state) ? 'pinned' : c.placement ?? 'auto',
     }));
 }
 

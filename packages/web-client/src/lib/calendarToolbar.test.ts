@@ -33,6 +33,13 @@ test('the pressed view command follows the page view', () => {
   }
 });
 
+test('the active view is never moved into the overflow menu', () => {
+  for (const view of ['timeGridDay', 'workWeek', 'timeGridWeek', 'dayGridMonth'] as const) {
+    const views = resolveToolbar({ ...base, view }).filter((c) => c.group === 'view');
+    assert.deepEqual(views.filter((c) => c.placement === 'pinned').map((c) => c.id), [`view-${view}`]);
+  }
+});
+
 test('filter label and pressed state reflect active filters', () => {
   assert.equal(cmd(base, 'filter')!.label, 'Filter');
   assert.equal(cmd(base, 'filter')!.pressed, false);
