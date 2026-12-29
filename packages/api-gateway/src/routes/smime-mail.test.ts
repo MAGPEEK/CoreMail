@@ -28,6 +28,8 @@ const PNG = 'iVBORw0KGgo=';
 const job = (): Job => { assert.equal(jobs.size, 1); return [...jobs.values()][0]!; };
 const leaving = (): Buffer => Buffer.from(job().data.rawMessage!, 'base64');
 const settle = () => new Promise((r) => setTimeout(r, 60)); // the Sent copy of /send is stored after the answer
+/** Waits for that copy: on a busy machine it takes longer and would land in the next test. */
+const sentStored = async () => { for (let i = 0; i < 100 && live('alice-Sent').length === 0; i++) await settle(); };
 /** Everything the server keeps: rows, objects, queue. */
 const kept = (): string => [
   JSON.stringify([db.messages, db.attachments, [...jobs.values()].map((j) => j.data)], (_k, v: unknown) => (typeof v === 'bigint' ? String(v) : v)),
@@ -57,7 +59,7 @@ test('ordinary mail: the job as before, with its choice in the answer', async ()
   assert.equal(rawMessage, undefined);
   assert.equal(message!['html'], MAIL.bodyHtml);
   assert.equal((message!['attachments'] as Row[]).length, 1);
-  await settle();
+  await sentStored();
   assert.equal(live('alice-Sent')[0]!['bodyText'], SECRET);
 });
 
@@ -70,7 +72,7 @@ test('encrypted: the queue, the Sent copy and the store hold only what leaves th
   form.append('attachments', new Blob([`file ${SECRET}`], { type: 'text/plain' }), 'geheim.txt');
   const r = await call('alice', 'POST', '/mail/send', form);
   assert.deepEqual([r.status, r.json['smime']], [200, 'encrypt']);
-  await settle();
+  await sentStored();
   assert.equal(job().data.message, undefined);
   assert.deepEqual([...objects.keys()].filter((k) => k.startsWith('outbound-queue/')), []);
   for (const plain of [SECRET, 'geheim.txt', Buffer.from(`file ${SECRET}`).toString('base64'), PNG]) assert.ok(!kept().includes(plain), plain);
