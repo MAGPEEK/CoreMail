@@ -13,6 +13,13 @@ before(async () => {
 
 const html = (input: string, opts?: Parameters<Render>[1]) => render(input, opts).html;
 
+test('quote of a decrypted mail carries no remote reference', async () => {
+  const { quoteWithoutRemote } = await import('./mailHtml.ts');
+  const out = quoteWithoutRemote('<p style="background:url(https://t.test/b.png)">hi<img src="https://t.test/a.png"><video poster="https://t.test/p.png"></video></p>');
+  assert.doesNotMatch(out, /t\.test/);
+  assert.match(out, /hi/);
+});
+
 test('script tags and their content are removed', () => {
   const out = html('<p>hi</p><script>alert(1)</script><SCRIPT src="//evil.test/x.js"></SCRIPT>');
   assert.doesNotMatch(out, /script|alert|evil/i);

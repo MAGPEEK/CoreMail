@@ -8,6 +8,7 @@ import { MailboxAliasesSection } from '../components/MailboxAliasesSection.js';
 import { MailFlowEditor } from '../components/MailFlowEditor.js';
 import { EditPanel, ReportDirty, type EditPanelTab } from '../components/EditPanel.js';
 import { FolderPermissionsSection } from '../components/FolderPermissionsSection.js';
+import { MailboxSmimeSection } from '../components/MailboxSmimeSection.js';
 import { useT } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
 import { Can, WriteGuard } from '../components/Can.js';
@@ -440,6 +441,7 @@ function SharedMailboxEditPanel({ item, onClose }: { item: SharedMailbox; onClos
     { id: 'flow', label: t('mbox_tab_flow'), content: <MailFlowEditor path={`/admin/shared-mailboxes/${item.id}/mail-flow`} kind="shared" /> },
     // w3: folder permissions
     { id: 'folders', label: t('mbox_tab_folders'), content: <FolderPermissionsSection basePath={`/admin/shared-mailboxes/${item.id}`} /> },
+    { id: 'smime', label: t('mbox_tab_smime'), content: <MailboxSmimeSection kind="shared-mailboxes" id={item.id} /> },
   ];
 
   return <EditPanel kind="shared-mailbox" title={item.displayName} subtitle={item.email} tabs={tabs} onClose={onClose} />;

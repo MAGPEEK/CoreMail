@@ -109,14 +109,19 @@ export function oversizedAttachment<T extends { size: number }>(files: readonly 
 // ── External images ──────────────────────────────────────────────────────────
 
 /** The server's decision for one mail (GET message → `externalImages`). */
-export type ExternalImageDecision = 'load' | 'ask' | 'block';
+export type ExternalImageDecision = 'load' | 'ask' | 'block' | 'never';
 
 export function parseImageDecision(v: unknown): ExternalImageDecision {
-  return v === 'load' || v === 'block' ? v : 'ask';
+  return v === 'load' || v === 'block' || v === 'never' ? v : 'ask';
+}
+
+/** 12.8: the decision for a message; encrypted mail never loads remote content, whatever the server says. */
+export function imageDecisionFor(msg: { externalImages?: unknown; smime?: { encrypted?: boolean } | null }): ExternalImageDecision {
+  return msg.smime?.encrypted ? 'never' : parseImageDecision(msg.externalImages);
 }
 
 /** Whether the external images of a mail are shown, given the decision and the reader's click. */
 export function showExternalImages(decision: ExternalImageDecision, clicked: boolean): boolean {
-  if (decision === 'block') return false;
+  if (decision === 'block' || decision === 'never') return false;
   return decision === 'load' || clicked;
 }

@@ -183,6 +183,9 @@ model User {
   activeSyncDevices ActiveSyncDevice[]
   certificates    UserCertificate[]
   smimeSettings   SmimeSettings?
+  // 12.8: mailbox certificates with their keys / accepted certificates of people outside
+  smimeKeys         SmimeKey[]
+  smimeContactCerts SmimeContactCert[]
   pushSubscriptions PushSubscription[]
   // v5.6.0: OAuth relations (oauthCodes/Tokens/Consents) removed
   categories          Category[]
@@ -983,6 +986,8 @@ model SharedMailbox {
   aliases     EmailAlias[]        @relation("SharedMailboxAliases")
   // 9.4: per-mailbox mail flow (GAL visibility, forwarding, sender lists, limits)
   mailFlowPolicy MailFlowPolicy?
+  // 12.8: mailbox certificates with their keys
+  smimeKeys   SmimeKey[]
   createdAt   DateTime            @default(now())
 
   @@index([domainId])
@@ -2045,18 +2050,107 @@ model SmimeSettings {
   id             String   @id @default(cuid())
   userId         String   @unique
   user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  // Automatically sign all outgoing messages
+  // 12.8: off | internal | all; null = SmimeOrg.signDefault
+  sign           String?
+  // No longer read (12.8: sign)
   autoSign       Boolean  @default(false)
   // Automatically encrypt outgoing messages when recipient cert is available
   autoEncrypt    Boolean  @default(false)
   // Verify incoming S/MIME signatures and show result in UI
   verifyIncoming Boolean  @default(true)
-  // Attempt to decrypt incoming encrypted messages automatically.
-  // 10.10.7: default false — no key is stored, so decryption cannot work; an old "true" can only be switched off.
+  // No longer read (12.8: the webmail opens encrypted mail whenever the mailbox has the key)
   decryptIncoming Boolean @default(false)
   updatedAt      DateTime @updatedAt
 
   @@map("smime_settings")
+}
+
+// ─────────────────────────────────────────────
+// 12.8 — S/MIME keys on the server (docs/plans/smime-security.md, storage src/smime)
+// ─────────────────────────────────────────────
+
+// Settings and the organisation mail CA. One row, id "singleton", created on first read.
+model SmimeOrg {
+  id            String    @id @default("singleton")
+  autoIssue     Boolean   @default(true)
+  signDefault   String    @default("internal") // off | internal | all
+  caCertPem     String?                        // current CA certificate; null = no CA
+  caPreviousPem String[]                       // earlier certificates of the same CA key
+  caKeyEnc      String?                        // smk:v1, encrypted at rest (smime/key-crypto.ts)
+  caName        String?                        // organisation name in the subject
+  caDomains     String[]                       // domains in the current name constraints
+  caNotAfter    DateTime?
+  crlNumber     Int       @default(0)
+  crlDer        Bytes?
+  crlThisUpdate DateTime?
+  updatedAt     DateTime  @updatedAt
+
+  @@map("smime_org")
+}
+
+enum SmimeKeySource {
+  ISSUED
+  IMPORTED
+}
+
+enum SmimeKeyStatus {
+  ACTIVE
+  SUPERSEDED
+  REVOKED
+}
+
+// A certificate of a mailbox with its private key. At most one ACTIVE row per owner:
+// written only by activateCertificate() (smime/keys.ts), which locks the owner's row.
+// Both owners null = the mailbox was deleted (retireOwnerlessKeys(); the row stays for the CRL).
+model SmimeKey {
+  id              String         @id @default(cuid())
+  user            User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userId          String?
+  shared          SharedMailbox? @relation(fields: [sharedMailboxId], references: [id], onDelete: SetNull)
+  sharedMailboxId String?
+  addresses       String[]       // rfc822Names of the certificate, canonical (idn.ts)
+  certDer         Bytes
+  chainDer        Bytes[]        // issuer certificates (imported ones; issued ones use SmimeOrg)
+  fingerprint     String         @unique // SHA-256 hex of certDer
+  issuerSerial    String         // base64(issuer name DER) + ":" + serial hex, for recipient matching
+  subjectKeyId    String?        // hex
+  keyEnc          String?        // smk:v1, encrypted at rest (smime/key-crypto.ts); null = wiped
+  source          SmimeKeySource
+  status          SmimeKeyStatus @default(ACTIVE)
+  notBefore       DateTime
+  notAfter        DateTime
+  revokedAt       DateTime?
+  revokeReason    String?
+  exportedAt      DateTime?
+  createdAt       DateTime       @default(now())
+
+  @@index([userId])
+  @@index([sharedMailboxId])
+  @@index([issuerSerial])
+  @@map("smime_keys")
+}
+
+enum SmimeContactTrust {
+  VERIFIED
+  ACCEPTED
+}
+
+// Certificate of somebody outside, per user. One per user and address.
+model SmimeContactCert {
+  id              String            @id @default(cuid())
+  user            User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId          String
+  address         String            // canonical (idn.ts)
+  certDer         Bytes             // the certificate used for encryption
+  fingerprint     String
+  signFingerprint String            // certificate that signs (= fingerprint when the same, "" for a file)
+  trust           SmimeContactTrust
+  capabilities    String[]          // announced algorithm OIDs; empty = unknown
+  notAfter        DateTime
+  acceptedAt      DateTime          @default(now())
+
+  @@unique([userId, address])
+  @@map("smime_contact_certs")
 }
 
 // (Phase 9 Journaling — completely removed in v3.13.6)

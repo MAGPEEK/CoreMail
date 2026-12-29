@@ -7,6 +7,8 @@ import { useAuthStore } from '../store/auth.js';
 import { toastError } from '../lib/errors.js';
 import { renderMailHtml } from '../lib/mailHtml.js';
 import { useInlineImages } from '../hooks/useInlineImages.js';
+import { useActiveMailbox } from '../hooks/useActiveMailbox.js';
+import { attachmentPath } from '../lib/smime.js';
 import { useExternalImages } from '../hooks/useExternalImages.js';
 import { useWebmailFeatures } from '../hooks/useWebmailFeatures.js';
 import { inlinePreviewAllowed, showExternalImages, type ExternalImageDecision } from '../lib/webmailFeatures.js';
@@ -70,7 +72,9 @@ export function useMailHtml(
   );
 
   // Inline (cid:) images are fetched with the Authorization header → blob: URLs
-  const cidMap = useInlineImages(html, previewable);
+  // 12.8: cid: images of a decrypted message come from its parts route
+  const { base: mailBase } = useActiveMailbox();
+  const cidMap = useInlineImages(html, previewable, (id) => `${attachmentPath(mailBase, resetKey, id)}?inline=1`);
   // Blocked render: privacy filter + list of external image URLs
   const base = useMemo(
     () => (html ? renderMailHtml(html, { cidMap }) : null),
@@ -134,7 +138,7 @@ export function MailBody({ messageId, html, attachments, scrollClassName, bodyCl
           </p>
         </div>
       )}
-      {mail.blockedCount > 0 && !mail.showExternal && mail.decision !== 'block' && (
+      {mail.blockedCount > 0 && !mail.showExternal && mail.decision !== 'block' && mail.decision !== 'never' && (
         <div className="px-4 py-2.5 border-b border-info-line bg-info-bg flex items-center gap-2.5 text-sm shrink-0">
           <ImageIcon size={16} className="text-info-fg shrink-0" aria-hidden="true" />
           <div className="flex-1 min-w-0">

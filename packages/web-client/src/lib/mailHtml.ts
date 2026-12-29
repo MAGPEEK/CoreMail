@@ -184,6 +184,17 @@ export function quoteMailHtml(html: string): string {
   return renderMailHtml(html, { allowExternalImages: true }).html;
 }
 
+/** 12.8: quote of a decrypted mail: no remote reference goes into the draft or the sent mail. */
+export function quoteWithoutRemote(html: string): string {
+  const box = window.document.createElement('template');
+  box.innerHTML = renderMailHtml(html).html;
+  for (const el of box.content.querySelectorAll('*')) {
+    if (el.hasAttribute('data-coremail-blocked')) { el.remove(); continue; }
+    for (const attr of [...el.attributes]) if (attr.name.startsWith('data-coremail-ext-')) el.removeAttribute(attr.name);
+  }
+  return box.innerHTML;
+}
+
 /** Plain text → minimal HTML paragraph for quoting (escaped, line breaks kept). */
 export function textToQuotedHtml(text: string): string {
   return `<p>${escapeHtml(text).replace(/\r?\n/g, '<br>')}</p>`;

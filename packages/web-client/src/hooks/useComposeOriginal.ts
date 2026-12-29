@@ -10,6 +10,7 @@ import toast from 'react-hot-toast';
 import { api, fetchBlob } from '../api/client.js';
 import type { Message } from '../api/types.js';
 import { mailApiBase, type MailboxRef } from '../lib/mailboxContext.js';
+import { attachmentPath } from '../lib/smime.js';
 import { isReplyMode, originalEmlName, type ComposeMode } from '../lib/composeQuote.js';
 import { fmt, translate } from '../i18n/useT.js';
 
@@ -28,6 +29,7 @@ export function useComposeOriginal(o: { mode: ComposeMode; id: string | undefine
 export function useForwardAttachments(o: {
   enabled: boolean;
   original: Message | undefined;
+  mailbox: MailboxRef;
   add: (files: File[]) => void;
 }): boolean {
   const [loading, setLoading] = useState(false);
@@ -38,13 +40,14 @@ export function useForwardAttachments(o: {
     if (!o.enabled || !o.original || attached.current) return;
     attached.current = true;
     const list = o.original.attachments ?? [];
+    const { id: messageId } = o.original;
     if (list.length === 0) return;
     let cancelled = false;
     let done = false;
     setLoading(true);
     void Promise.all(list.map(async (a) => {
       try {
-        const blob = await fetchBlob(`/mail/attachments/${a.id}`);
+        const blob = await fetchBlob(attachmentPath(mailApiBase(o.mailbox), messageId, a.id));
         return new File([blob], a.filename || 'attachment', { type: a.mimeType || blob.type || 'application/octet-stream' });
       } catch {
         return null;

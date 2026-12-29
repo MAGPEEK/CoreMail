@@ -66,9 +66,9 @@ test('font size steps: next size of the list from the text size or the default; 
 });
 
 test('header row: quiet icon buttons, the Senden menu and the "…" menu (nothing of the old bars is lost)', () => {
-  assert.deepEqual(headerCommands(false, true), ['attach', 'inlineImage', 'signature', 'formatBar']);
-  assert.deepEqual(headerCommands(true, true), ['attach', 'signature'], 'plain text: no pictures, no toolbar toggle');
-  assert.deepEqual(headerCommands(false, false), ['attach', 'inlineImage', 'formatBar'], 'the picker needs named signatures');
+  assert.deepEqual(headerCommands(false, true), ['attach', 'inlineImage', 'signature', 'protection', 'formatBar']);
+  assert.deepEqual(headerCommands(true, true), ['attach', 'signature', 'protection'], 'plain text: no pictures, no toolbar toggle');
+  assert.deepEqual(headerCommands(false, false), ['attach', 'inlineImage', 'protection', 'formatBar'], 'the picker needs named signatures');
   assert.deepEqual([...SEND_MENU], ['send', 'schedule', 'importance', 'options']);
   assert.deepEqual(moreMenuCommands(false), ['save', 'showFrom', 'checkNames', 'datetime', 'insertTemplate', 'saveTemplate', 'format', 'formatBar', 'a11y']);
   assert.deepEqual(moreMenuCommands(true), ['save', 'showFrom', 'checkNames', 'datetime', 'insertTemplate', 'saveTemplate', 'format', 'a11y', 'emoji']);

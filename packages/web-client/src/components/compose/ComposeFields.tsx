@@ -10,6 +10,7 @@ import { useId, type ReactNode, type RefObject } from 'react';
 import { RecipientField } from './RecipientField.js';
 import { senderKey, type SenderOption } from '../../lib/mailboxContext.js';
 import type { FieldVisibility } from '../../lib/composeRules.js';
+import type { RecipientMark } from '../../lib/smime.js';
 import { fieldRowHeights } from '../../lib/composeToolbar.js';
 import type { RecipientValue } from '../../lib/recipients.js';
 import type { UnresolvedReason } from '../../lib/nameCheck.js';
@@ -46,6 +47,8 @@ interface Props {
   onAnnounce: (text: string) => void;
   /** Entries "Namen prüfen" could not resolve, with the reason. */
   unresolved: Readonly<Record<string, UnresolvedReason>>;
+  /** 12.8: certificate marks by address, while encryption is chosen. */
+  marks: Readonly<Record<string, RecipientMark>>;
   refs: { to: RefObject<HTMLInputElement | null>; cc: RefObject<HTMLInputElement | null>; bcc: RefObject<HTMLInputElement | null> };
 }
 
@@ -78,7 +81,7 @@ export function ComposeFields(p: Props) {
         </FieldRow>
       )}
       <FieldRow label={t('compose_to')} htmlFor={ids.to} minHeight={row}>
-        <RecipientField id={ids.to} label={t('compose_to')} value={p.to} onChange={p.onTo} onAnnounce={p.onAnnounce} unresolved={p.unresolved} inputRef={p.refs.to} />
+        <RecipientField id={ids.to} label={t('compose_to')} value={p.to} onChange={p.onTo} onAnnounce={p.onAnnounce} unresolved={p.unresolved} marks={p.marks} inputRef={p.refs.to} />
         <div className="flex gap-0.5 shrink-0 ml-auto">
           {p.visibility.ccToggle && (
             <button type="button" onClick={p.onShowCc} aria-label={t('compose_show_cc')} title={t('compose_show_cc')} className={SHOW_BUTTON}>
@@ -94,12 +97,12 @@ export function ComposeFields(p: Props) {
       </FieldRow>
       {p.visibility.cc && (
         <FieldRow label={t('compose_cc')} htmlFor={ids.cc} minHeight={row}>
-          <RecipientField id={ids.cc} label={t('compose_cc')} value={p.cc} onChange={p.onCc} onAnnounce={p.onAnnounce} unresolved={p.unresolved} inputRef={p.refs.cc} />
+          <RecipientField id={ids.cc} label={t('compose_cc')} value={p.cc} onChange={p.onCc} onAnnounce={p.onAnnounce} unresolved={p.unresolved} marks={p.marks} inputRef={p.refs.cc} />
         </FieldRow>
       )}
       {p.visibility.bcc && (
         <FieldRow label={t('compose_bcc')} htmlFor={ids.bcc} minHeight={row}>
-          <RecipientField id={ids.bcc} label={t('compose_bcc')} value={p.bcc} onChange={p.onBcc} onAnnounce={p.onAnnounce} unresolved={p.unresolved} inputRef={p.refs.bcc} />
+          <RecipientField id={ids.bcc} label={t('compose_bcc')} value={p.bcc} onChange={p.onBcc} onAnnounce={p.onAnnounce} unresolved={p.unresolved} marks={p.marks} inputRef={p.refs.bcc} />
         </FieldRow>
       )}
       <FieldRow label={t('compose_subject')} htmlFor={ids.subject} minHeight={subject}>

@@ -24,6 +24,7 @@ import { AttackProtectionPage } from './pages/AttackProtectionPage.js';
 import { ServersPage } from './pages/ServersPage.js';
 import { SettingsPage } from './pages/SettingsPage.js';
 import { CertificatesPage } from './pages/CertificatesPage.js';
+import { SmimePage } from './pages/SmimePage.js';
 import { SharedMailboxesPage } from './pages/SharedMailboxesPage.js';
 import { QuarantinePage } from './pages/QuarantinePage.js';
 import { TransportRulesPage } from './pages/TransportRulesPage.js';
@@ -310,6 +311,7 @@ createRoot(document.getElementById('root')!).render(
                   <Route path="/services/:sub" element={<ServicesLegacyRedirect />} />
                   <Route path="/webmail-policies" element={<WebmailPoliciesPage />} />
                   <Route path="/certificates"    element={<CertificatesPage />} />
+                  <Route path="/smime"           element={<SmimePage />} />
                   <Route path="/shared-mailboxes" element={<SharedMailboxesPage />} />
                   <Route path="/quarantine"      element={<QuarantinePage />} />
                   <Route path="/transport-rules" element={<TransportRulesPage />} />

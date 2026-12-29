@@ -11,6 +11,7 @@ import { draftConflictFromBody, saveDraftWith } from './draft-conflict.js';
 const CLIENT_ID = crypto.randomUUID();
 import type { Importance } from './importance.js';
 import type { Sensitivity } from './sensitivity.js';
+import type { SmimeMode } from './smime.js';
 
 export interface DraftPayload {
   to: string[];
@@ -28,6 +29,8 @@ export interface DraftPayload {
   importance?: Importance;
   /** 9.4: Sensitivity header (normal: none). */
   sensitivity?: Sensitivity;
+  /** 12.8: protection chosen (or required by the answered mail); absent: the server's default. */
+  smime?: SmimeMode;
   /** Attachments of the current server version to keep (by id). */
   keepAttachmentIds: string[];
   /** New local files (uploaded with this save). */
@@ -56,6 +59,8 @@ export interface LoadedDraft {
   importance?: Importance;
   /** 9.4: sensitivity stored in the draft (older servers: absent = normal) */
   sensitivity?: Sensitivity;
+  /** 12.8: protection stored in the draft (absent = none chosen) */
+  smime?: string | null;
   attachments: DraftAttachmentRef[];
 }
 
@@ -104,7 +109,10 @@ export const deleteDraft = (id: string) => api.delete<{ ok: boolean }>(`/mail/dr
  * state could not be stored — that is a success for the caller (never resend);
  * `stateUnsaved` lets the UI mention it.
  */
-export async function sendDraft(id: string, body: { undoDelaySec?: number; scheduledAt?: string; requestReceipt?: boolean; requestDeliveryReceipt?: boolean }) {
+export async function sendDraft(id: string, body: {
+  undoDelaySec?: number; scheduledAt?: string; requestReceipt?: boolean; requestDeliveryReceipt?: boolean;
+  smime?: SmimeMode; confirmPlain?: boolean;
+}) {
   try {
     return await api.post<{ ok: boolean; jobId: string; scheduled: boolean; sendAt?: string; stateUnsaved?: boolean }>(
       `/mail/drafts/${encodeURIComponent(id)}/send`, body);

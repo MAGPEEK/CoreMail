@@ -5,6 +5,7 @@
  * lib/messageBanners.ts. `folder` = the folder that decides junk / drafts
  * (reading pane: the folder shown; conversation card: the message's own).
  */
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertOctagon, CalendarClock, CheckCircle, Lock, Shield, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import { api } from '../api/client.js';
@@ -17,6 +18,7 @@ import { messageBanners, spamBannerTitle } from '../lib/messageBanners.js';
 import { useUiStore } from '../store/ui.js';
 import { InvitationBar } from './InvitationBar.js';
 import { smimeLine } from '../lib/smimeLine.js';
+import { ContactCertDialog } from './smime/ContactCertDialog.js';
 import { useRegional } from '../store/preferences.js';
 import { formatLongDateTime } from '../lib/regionalFormat.js';
 
@@ -105,7 +107,7 @@ export function MessageBanners({ msg, folder }: { msg: Message; folder: Folder |
       })()}
 
       {/* 12.8: S/MIME state */}
-      <SmimeLine msg={msg} />
+      <SmimeLine key={msg.id} msg={msg} />
 
       {/* 12.7: meeting invitation */}
       <InvitationBar msg={msg} />
@@ -175,19 +177,43 @@ const SMIME_TONES = {
   success: 'bg-success-bg border-success-line text-success-fg',
 };
 
+/** Attempts after "the server is busy"; after them the line stays. */
+const SMIME_BUSY_RETRIES = 3;
+
 /** 12.8: one line about signature / encryption; also used by the message window. */
 export function SmimeLine({ msg }: { msg: Message }) {
   const t = useT();
+  const qc = useQueryClient();
+  const [reviewing, setReviewing] = useState(false);
+  const [retries, setRetries] = useState(0);
   const line = smimeLine(msg.smime);
+  const busy = line?.textKey === 'mlx_smime_enc_busy';
+  useEffect(() => {
+    if (!busy || retries >= SMIME_BUSY_RETRIES) return;
+    const timer = setTimeout(() => {
+      setRetries((n) => n + 1);
+      void qc.invalidateQueries({ queryKey: ['message', msg.id] });
+    }, 3000 * (retries + 1));
+    return () => clearTimeout(timer);
+  }, [busy, retries, msg.id]);
   if (!line) return null;
-  const Icon = line.textKey === 'mlx_smime_encrypted' ? Lock : line.tone === 'success' ? ShieldCheck : Shield;
+  const Icon = msg.smime?.encrypted ? Lock : line.tone === 'success' ? ShieldCheck : Shield;
   return (
     <div role="status" className={`px-4 py-2.5 border-b shrink-0 flex items-center gap-2.5 text-sm ${SMIME_TONES[line.tone]}`}>
       <Icon size={16} aria-hidden="true" className="shrink-0" />
       <div className="flex-1 min-w-0 break-words">
-        <p>{fmt(t(line.textKey), { address: line.address ?? '' })}</p>
+        <p>{line.encrypted ? `${t('mlx_smime_enc')} ` : ''}{fmt(t(line.textKey), { address: line.address ?? '' })}</p>
         {line.tone === 'success' && <p className="text-xs">{t('mlx_smime_signed_details')}</p>}
+        {line.blocked && <p>{t('mlx_smime_blocked')}</p>}
       </div>
+      {line.action && (
+        <button type="button" onClick={() => setReviewing(true)} className="btn-secondary shrink-0 text-xs py-1">
+          {t(line.action === 'accept' ? 'mlx_smime_action_accept' : 'mlx_smime_action_review')}
+        </button>
+      )}
+      {reviewing && <ContactCertDialog source={{
+        kind: 'message', messageId: msg.id, fingerprint: msg.smime?.cert?.fingerprint, address: msg.smime?.signerEmail,
+      }} onClose={() => setReviewing(false)} />}
     </div>
   );
 }

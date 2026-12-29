@@ -113,14 +113,14 @@ export function stepFontSize(current: string | null | undefined, fallback: strin
 
 // ── Header row (top of the card) ────────────────────────────────────────────
 
-export type HeaderId = 'attach' | 'inlineImage' | 'signature' | 'formatBar';
+export type HeaderId = 'attach' | 'inlineImage' | 'signature' | 'protection' | 'formatBar';
 
 /**
  * Quiet icon buttons after "Senden": pictures need HTML, the signature picker
  * only with named signatures, the "Aa" toggle only where there is a toolbar.
  */
 export function headerCommands(plain: boolean, hasSignatures: boolean): HeaderId[] {
-  return (['attach', 'inlineImage', 'signature', 'formatBar'] as const)
+  return (['attach', 'inlineImage', 'signature', 'protection', 'formatBar'] as const)
     .filter((id) => !(plain && (id === 'inlineImage' || id === 'formatBar')) && !(!hasSignatures && id === 'signature'));
 }
 

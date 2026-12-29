@@ -4,18 +4,22 @@
  * reply / forward action. Shared by the reading pane (MessageReader) and the
  * cards of the conversation pane (10.10, ConversationReader).
  */
+import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Ban, CalendarPlus, Download, Paperclip } from 'lucide-react';
-import { api, downloadFile } from '../api/client.js';
+import { Ban, CalendarPlus, Download, Paperclip, ShieldCheck } from 'lucide-react';
+import { api, downloadFile, fetchBlob } from '../api/client.js';
 import type { Message } from '../api/types.js';
-import { importIcsAttachment, showIcsImport } from '../api/calendarImport.js';
+import { importIcsAttachment, importIcsFile, showIcsImport } from '../api/calendarImport.js';
 import { useActiveMailbox } from '../hooks/useActiveMailbox.js';
 import { useInvitation } from '../hooks/useInvitation.js';
 import { useWebmailFeatures } from '../hooks/useWebmailFeatures.js';
 import { isIcsFile } from '../lib/icsImport.js';
+import { attachmentPath, isCertificateFile } from '../lib/smime.js';
+import { ContactCertDialog, type CertSource } from './smime/ContactCertDialog.js';
 import { textToQuotedHtml } from '../lib/mailHtml.js';
-import { attachmentAccess, parseImageDecision } from '../lib/webmailFeatures.js';
+import { attachmentAccess, imageDecisionFor } from '../lib/webmailFeatures.js';
 import { toastError } from '../lib/errors.js';
+import { useT } from '../i18n/useT.js';
 import { useUiStore } from '../store/ui.js';
 import type { MailboxRef } from '../lib/mailboxContext.js';
 import { MailBody } from './MailBody.js';
@@ -24,7 +28,8 @@ import { MailBody } from './MailBody.js';
 export function openReply(msg: Message, mode: 'reply' | 'replyAll' | 'forward', mailbox: MailboxRef, imagesShown: boolean): void {
   useUiStore.getState().openCompose({
     mode, id: msg.id, subject: msg.subject, fromAddr: msg.fromAddr, bodyHtml: msg.bodyHtml || textToQuotedHtml(msg.bodyText ?? ''),
-    mailbox, showExternalImages: imagesShown,
+    mailbox, showExternalImages: imagesShown && imageDecisionFor(msg) !== 'never',
+    ...(msg.smime?.encrypted ? { originalEncrypted: true } : {}),
     ...(mode === 'replyAll' ? { toAddrs: msg.toAddrs, ccAddrs: msg.ccAddrs } : {}),
   });
 }
@@ -60,8 +65,16 @@ export function MessageContent({ msg, onShowExternalChange, scrollClassName }: {
   scrollClassName: string;
 }) {
   const policy = useWebmailFeatures().content; // 9.4: blocked attachment types
+  const t = useT();
   // an invitation is answered (InvitationBar): importing it would leave the organizer without an answer
   const invitation = useInvitation(msg);
+  const { base } = useActiveMailbox();
+  const [certSource, setCertSource] = useState<CertSource | null>(null);
+  // 12.8: parts of a decrypted message exist only behind the message's parts route
+  const pathOf = (id: string) => attachmentPath(base, msg.id, id);
+  const importIcs = async (id: string, name: string) => (id.startsWith('smime:')
+    ? importIcsFile(new File([await fetchBlob(pathOf(id))], name, { type: 'text/calendar' }))
+    : importIcsAttachment(id));
   return (
     <>
       {/* Attachments */}
@@ -79,7 +92,7 @@ export function MessageContent({ msg, onShowExternalChange, scrollClassName }: {
             // Fetch-to-blob with the Authorization header (a plain <a href> would
             // reach GET /api/v1/mail/attachments/:id without a token → 401).
             <button key={att.id} type="button" title={att.filename}
-              onClick={() => { downloadFile(`/mail/attachments/${att.id}`, att.filename || 'attachment').catch(toastError); }}
+              onClick={() => { downloadFile(pathOf(att.id), att.filename || 'attachment').catch(toastError); }}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-2 border border-line rounded text-xs text-fg-muted hover:bg-surface-3 transition-colors">
               <Paperclip size={12} />
               {att.filename}
@@ -90,14 +103,25 @@ export function MessageContent({ msg, onShowExternalChange, scrollClassName }: {
           {invitation === null && msg.attachments.filter((att) => isIcsFile({ name: att.filename, type: att.mimeType })
             && attachmentAccess(att.filename || '', policy) !== 'blocked').map((att) => (
             <button key={`ics-${att.id}`} type="button" title={`${att.filename} in den Standardkalender übernehmen`}
-              onClick={() => { importIcsAttachment(att.id).then(showIcsImport).catch(toastError); }}
+              onClick={() => { importIcs(att.id, att.filename).then(showIcsImport).catch(toastError); }}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-2 border border-line rounded text-xs text-accent-fg hover:bg-surface-3 transition-colors">
               <CalendarPlus size={12} aria-hidden="true" />
               In Kalender übernehmen
             </button>
           ))}
+          {msg.attachments.filter((att) => isCertificateFile(att.filename || '') && attachmentAccess(att.filename || '', policy) !== 'blocked').map((att) => (
+            <button key={`cert-${att.id}`} type="button" title={att.filename}
+              onClick={() => setCertSource(att.id.startsWith('smime:')
+                ? { kind: 'part', path: pathOf(att.id), filename: att.filename }
+                : { kind: 'attachment', attachmentId: att.id })}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-2 border border-line rounded text-xs text-accent-fg hover:bg-surface-3 transition-colors">
+              <ShieldCheck size={12} aria-hidden="true" />
+              {t('smx_cert_use')}
+            </button>
+          ))}
         </div>
       )}
+      {certSource && <ContactCertDialog source={certSource} onClose={() => setCertSource(null)} />}
 
       {/* Body — with privacy images banner */}
       {!msg.bodyHtml ? (
@@ -109,7 +133,7 @@ export function MessageContent({ msg, onShowExternalChange, scrollClassName }: {
           messageId={msg.id}
           html={msg.bodyHtml}
           attachments={msg.attachments}
-          imageDecision={parseImageDecision(msg.externalImages)}
+          imageDecision={imageDecisionFor(msg)}
           sender={msg.fromAddr}
           onShowExternalChange={onShowExternalChange}
           scrollClassName={scrollClassName}

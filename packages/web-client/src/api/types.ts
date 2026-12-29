@@ -117,10 +117,15 @@ export type MessageFilter = 'all' | 'unread' | 'flagged' | 'attachments';
 /** 12.8: S/MIME state of a message. */
 export interface SmimeInfo {
   encrypted: boolean;   // the root of the message is enveloped or authenticated-enveloped data
-  signed: boolean;      // the root is an S/MIME multipart/signed or signed-data
+  signed: boolean;      // S/MIME signature on the root, or directly inside the encryption after opening
+  decrypted?: boolean | null;  // null: not encrypted
+  decryptError?: 'no-key' | 'failed' | 'too-large' | 'busy' | null;
+  /** certificate of a correct signature and what this user did with it; null: none usable for a contact */
+  cert?: { fingerprint: string; state: 'organisation' | 'verified' | 'accepted' | 'new' | 'changed' } | null;
+  attachmentsBlocked?: boolean; // malware found in a decrypted attachment
   status: 'trusted' | 'valid-untrusted' | 'invalid' | null;  // null: not signed, or not checked
   reason: 'untrusted-issuer' | 'expired' | 'not-yet-valid' | 'not-for-email' | 'weak'
-        | 'address-mismatch' | 'altered' | 'unsupported' | null;  // null with 'trusted'
+        | 'revoked' | 'address-mismatch' | 'altered' | 'unsupported' | null;  // null with 'trusted'
   signerEmail: string | null;  // only when the signature itself is correct
   signerName: string | null;   // only with 'trusted'
   fromMatches: boolean | null;
@@ -144,7 +149,7 @@ export interface Message extends MessageSummary {
   importance?: string | null;
   /** 9.4: Sensitivity header ('personal' | 'private' | 'confidential'), null / absent = normal */
   sensitivity?: string | null;
-  /** 9.4: external images by the webmail policy — 'load' | 'ask' | 'block' (absent = ask) */
+  /** 9.4: external images by the webmail policy — 'load' | 'ask' | 'block' (absent = ask); 12.8: 'never' for decrypted mail */
   externalImages?: string;
 }
 

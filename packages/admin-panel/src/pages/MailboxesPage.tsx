@@ -13,6 +13,7 @@ import { MailboxAliasesSection } from '../components/MailboxAliasesSection.js';
 import { MailboxPhotoSection, type MailboxPhoto } from '../components/MailboxPhotoSection.js';
 import { ProtocolAccessEditor } from '../components/ProtocolAccessEditor.js';
 import { MailboxPasskeysSection } from '../components/MailboxPasskeysSection.js';
+import { MailboxSmimeSection } from '../components/MailboxSmimeSection.js';
 import { WebmailPolicyEditor } from '../components/WebmailPolicyEditor.js';
 import { PasswordField } from '../components/PasswordField.js';
 import { MfaPolicyField } from '../components/MfaPolicyField.js';
@@ -892,6 +893,7 @@ function UserEditPanel({ user, domains, onSave, isPending, onClose }:
     { id: 'webmail', label: t('mbox_tab_webmail'), content: <WebmailPolicyEditor path={`/admin/webmail-policies/users/${user.id}`} area="recipients" /> },
     // 10.6: passkeys (list / remove, recovery link, per-user switch, passkey-only)
     { id: 'passkeys', label: t('mbox_tab_passkeys'), content: <MailboxPasskeysSection userId={user.id} /> },
+    { id: 'smime', label: t('mbox_tab_smime'), content: <MailboxSmimeSection kind="mailboxes" id={user.id} role={user.role} /> },
   ];
 
   return <EditPanel kind="mailbox" title={user.displayName} subtitle={user.email} tabs={tabs} onClose={onClose} />;

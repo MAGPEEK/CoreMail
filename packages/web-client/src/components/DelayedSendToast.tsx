@@ -19,6 +19,7 @@ import { useUiStore, type ComposeContext } from '../store/ui.js';
 import { toastError } from '../lib/errors.js';
 import { composeRuntimes } from './compose/composeRuntime.js';
 import { hasPendingChanges } from '../lib/composeRules.js';
+import { smimeStopOf } from '../lib/smime.js';
 
 const sendQueue = createSendQueue();
 
@@ -31,7 +32,7 @@ interface HeldSendOptions<T> {
   /** Compose context to reopen after an undo. */
   reopenAfterUndo: (started: T) => ComposeContext;
   /** Compose context to reopen when the send failed (incl. `restore` snapshot). */
-  reopenOnError: () => ComposeContext;
+  reopenOnError: (err: unknown) => ComposeContext;
   onSent?: (started: T) => void;
 }
 
@@ -88,10 +89,13 @@ export function queueHeldSend<T>(o: HeldSendOptions<T>): PendingSend {
     },
     onError: (err) => {
       toast.dismiss(toastId);
-      toastError(err);
-      // Do not lose the mail: reopen it with everything the user wrote
-      toast.error(translate('send_failed_reopened'));
-      reopenCompose(o.reopenOnError());
+      // 12.8: a refused protection has its own dialog in the reopened mail
+      if (!smimeStopOf(err)) {
+        toastError(err);
+        // Do not lose the mail: reopen it with everything the user wrote
+        toast.error(translate('send_failed_reopened'));
+      }
+      reopenCompose(o.reopenOnError(err));
     },
     onUndone: (r) => {
       toast.dismiss(toastId);

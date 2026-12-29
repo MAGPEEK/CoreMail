@@ -141,7 +141,7 @@ test('9.1 page access: COMPLIANCE sees Backups (read) via the action, nothing el
   assert.equal(accessForPath(COMPLIANCE, '/backups'), 'none', 'no servers area');
   assert.equal(effective(COMPLIANCE, COMPLIANCE_ACTIONS, '/backups'), 'read');
   assert.equal(effective(COMPLIANCE, COMPLIANCE_ACTIONS, '/bcp/backups'), 'read');
-  for (const p of ['/servers', '/queues', '/logs', '/certificates', '/services']) {
+  for (const p of ['/servers', '/queues', '/logs', '/certificates', '/smime', '/services']) {
     assert.equal(effective(COMPLIANCE, COMPLIANCE_ACTIONS, p), 'none', p);
   }
   assert.equal(effective(COMPLIANCE, COMPLIANCE_ACTIONS, '/audit-log'), 'write', 'own area unchanged');

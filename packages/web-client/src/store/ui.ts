@@ -13,6 +13,7 @@ import {
 import { subjectFor, type ComposeMode } from '../lib/composeQuote.js';
 import type { Importance } from '../lib/importance.js';
 import type { Sensitivity } from '../lib/sensitivity.js';
+import type { SmimeMode, SmimeStop } from '../lib/smime.js';
 import type { BackgroundChoice } from '../lib/backgroundPrefs.js';
 import { pushRecentFolder } from '../lib/folderLists.js';
 import { toggleCollapsedGroup, type DateGroupId } from '../lib/dateGroups.js';
@@ -43,6 +44,8 @@ export interface ComposeSnapshot {
   importance?: Importance;
   /** 9.4: Vertraulichkeit (Nachrichtenoptionen) */
   sensitivity?: Sensitivity;
+  /** 12.8: protection chosen with the lock button */
+  smime?: SmimeMode;
   /** 9.4: Von shown via "Absender anzeigen" */
   showFrom?: boolean;
   plainText?: boolean;
@@ -77,6 +80,10 @@ export interface ComposeContext {
   template?: { bodyHtml: string; bcc: string[] };
   /** Reply / forward: the reader showed the original's external images, so the quote may load them (image proxy). */
   showExternalImages?: boolean;
+  /** 12.8: the answered / forwarded mail was encrypted. */
+  originalEncrypted?: boolean;
+  /** 12.8: a held send was refused: the compose window asks what to do. */
+  smimeStop?: SmimeStop;
 }
 export type ComposeTabEntry = ComposeTab<ComposeContext>;
 

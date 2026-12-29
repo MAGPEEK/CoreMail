@@ -25,6 +25,9 @@ test('messages: send / accepted / returned round trip, everything else refused',
     sendMessage('d1', { requestReceipt: false, requestDeliveryReceipt: true }), 'delivery receipt travels with the send');
   assert.deepEqual(parsePopoutMessage(acceptedMessage('d1')), acceptedMessage('d1'));
   assert.deepEqual(parsePopoutMessage(returnedMessage('d1', 'Angebot')), returnedMessage('d1', 'Angebot'));
+  const protectedSend = sendMessage('d1', { ...flags, smime: 'encrypt', confirmPlain: true });
+  assert.deepEqual(parsePopoutMessage(protectedSend), protectedSend, '12.8: protection travels with the send');
+  assert.deepEqual(parsePopoutMessage({ ...sendMessage('d1', flags), smime: 'other', confirmPlain: 'yes' }), sendMessage('d1', flags));
   const sloppy = parsePopoutMessage({ ...sendMessage('d1', flags), requestReceipt: 'yes', requestDeliveryReceipt: 1 });
   assert.deepEqual(sloppy, sendMessage('d1', { requestReceipt: false, requestDeliveryReceipt: false }), 'only a real true asks for a receipt');
   for (const bad of [null, 'send', {}, { kind: 'other', type: 'send', draftId: 'd1' }, { ...sendMessage('d1', flags), draftId: '../x' },

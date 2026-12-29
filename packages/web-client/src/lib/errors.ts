@@ -6,6 +6,8 @@ import { useLanguageStore } from '../store/language.js';
 export class ApiError extends Error {
   /** 10.8: `retryAfter` of the error body in seconds (e.g. LOGIN_THROTTLED), undefined when absent. */
   retryAfterSec: number | undefined = undefined;
+  /** 12.8: `missing` of SMIME_RECIPIENT_CERT_MISSING (addresses without a certificate). */
+  missing: string[] | undefined = undefined;
   constructor(message: string, readonly code: string | undefined, readonly status: number) {
     super(message);
     this.name = 'ApiError';
@@ -61,7 +63,7 @@ const RAW_MESSAGES: Record<string, string> = {
  * where `error` may itself be a code (e.g. `{ error: 'MFA_INVALID_CODE' }`).
  */
 export function apiErrorFromBody(body: unknown, status: number, fallback = `HTTP ${status}`): ApiError {
-  const b = (body && typeof body === 'object' ? body : {}) as { error?: unknown; code?: unknown; message?: unknown; retryAfter?: unknown };
+  const b = (body && typeof body === 'object' ? body : {}) as { error?: unknown; code?: unknown; message?: unknown; retryAfter?: unknown; missing?: unknown };
   const error = typeof b.error === 'string' ? b.error : undefined;
   const code = typeof b.code === 'string' ? b.code
     : error && /^[A-Z][A-Z0-9_]+$/.test(error) ? error : undefined;
@@ -77,6 +79,7 @@ export function apiErrorFromBody(body: unknown, status: number, fallback = `HTTP
     ?? fallback;
   const out = new ApiError(message, code, status);
   if (typeof b.retryAfter === 'number' && Number.isFinite(b.retryAfter)) out.retryAfterSec = b.retryAfter;
+  if (Array.isArray(b.missing)) out.missing = b.missing.filter((a): a is string => typeof a === 'string');
   return out;
 }
 

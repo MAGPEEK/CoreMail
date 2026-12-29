@@ -55,6 +55,7 @@ export const NAV: NavEntry[] = [
       { path: '/webmail-policies', labelKey: 'nav_webmail_policies' },
       { path: '/smtp-config',      labelKey: 'nav_smtp_config' },
       { path: '/certificates',     labelKey: 'nav_certificates' },
+      { path: '/smime',            labelKey: 'nav_smime' },
       { path: '/mcp',              labelKey: 'nav_mcp' },
     ],
   },

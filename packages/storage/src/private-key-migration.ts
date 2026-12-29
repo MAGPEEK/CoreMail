@@ -4,7 +4,8 @@
  * (ACME account key), `Domain.dkimPrivateKey`/`dkimPendingPrivateKey` (10.10.7) and the
  * `ServerSettings.tlsKey` that is still plain PEM — or
  * was encrypted with the fallback key while MFA_ENCRYPTION_KEY is set — is
- * rewritten encrypted with the current key. Idempotent (already current values
+ * rewritten encrypted with the current key; the S/MIME keys (12.8, smime/keys.ts) follow
+ * the same change of the master key. Idempotent (already current values
  * are skipped) and race-free (compare-and-set on the old value: a concurrent
  * write wins). Values that cannot be decrypted are counted, never overwritten.
  * Runs at api-gateway startup under a cluster-wide Redis lock.
@@ -12,6 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import { prisma } from './prisma/index.js';
 import { encryptPrivateKey, readPrivateKey, PrivateKeyDecryptError } from './private-key-crypto.js';
+import { resealSmimeKeys } from './smime/keys.js';
 
 export const PRIVATE_KEY_MIGRATION_LOCK_KEY = 'cert:private-key-encryption:lock';
 const LOCK_TTL_MS = 5 * 60_000;
@@ -95,6 +97,9 @@ export async function migratePrivateKeysAtRest(): Promise<PrivateKeyMigrationRes
   }
   const settings = await prisma.serverSettings.findUnique({ where: { id: 'singleton' }, select: { tlsKey: true } });
   if (settings?.tlsKey) count(await migrateServerSettings(settings.tlsKey));
+  const smime = await resealSmimeKeys();
+  result.encrypted += smime.encrypted;
+  result.unreadable += smime.unreadable;
   return result;
 }
 

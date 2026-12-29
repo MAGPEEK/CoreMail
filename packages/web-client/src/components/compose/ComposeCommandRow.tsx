@@ -9,7 +9,7 @@
  */
 import {
   Accessibility, ALargeSmall, CalendarClock, CalendarDays, FilePlus2, FileText, Flag, Image as ImageIcon, Loader2, Paperclip, PenLine, Save, Send, Settings2,
-  Smile, SquareArrowOutUpRight, Trash2, Type, UserCheck, UserRound, X,
+  Lock, LockOpen, ShieldCheck, Smile, SquareArrowOutUpRight, Trash2, Type, UserCheck, UserRound, X,
 } from 'lucide-react';
 import { CommandBar, type CommandGroup, type CommandItem } from '../CommandBar.js';
 import type { ContextMenuItem } from '../ContextMenu.js';
@@ -18,7 +18,8 @@ import {
   SEND_MENU, formatBarToggleLabel, formatSwitchLabel, headerCommands, moreMenuCommands, statusLayoutClass, type HeaderId, type MoreMenuId, type SendMenuId,
 } from '../../lib/composeToolbar.js';
 import type { NamedSignature } from '../../lib/signaturePick.js';
-import { useT } from '../../i18n/useT.js';
+import { SMIME_MODES, type SmimeMode } from '../../lib/smime.js';
+import { fmt, useT } from '../../i18n/useT.js';
 import type { TranslationKey } from '../../i18n/translations.js';
 
 export interface ComposeCommandState {
@@ -38,6 +39,8 @@ export interface ComposeCommandState {
   formatBarShown: boolean;
   /** The draft is in its own window (no "In neuem Fenster öffnen"). */
   inWindow: boolean;
+  /** 12.8: the protection this mail will get. */
+  smime: SmimeMode;
 }
 
 export interface ComposeCommandActions {
@@ -58,6 +61,7 @@ export interface ComposeCommandActions {
   toggleFrom: () => void;
   checkNames: () => void;
   setImportance: (level: Importance) => void;
+  setSmime: (mode: SmimeMode) => void;
   togglePlain: () => void;
   toggleFormatBar: () => void;
   openOptions: () => void;
@@ -139,6 +143,11 @@ export function headerItems(state: ComposeCommandState, actions: ComposeCommandA
     signature: {
       id: 'signature', label: t('compose_signature_insert'), icon: <PenLine size={16} />, iconOnly: true,
       menu: () => signatureMenu(state.signatures, actions.pickSignature, t('compose_no_signature')),
+    },
+    protection: {
+      id: 'protection', label: fmt(t('smx_protection'), { mode: t(`smx_mode_${state.smime}`) }), iconOnly: true,
+      icon: state.smime === 'encrypt' ? <Lock size={16} /> : state.smime === 'sign' ? <ShieldCheck size={16} /> : <LockOpen size={16} />,
+      menu: () => SMIME_MODES.map((mode) => ({ label: t(`smx_mode_${mode}`), checked: state.smime === mode, onClick: () => actions.setSmime(mode) })),
     },
     formatBar: {
       id: 'format-bar-toggle', label: t(formatBarToggleLabel(state.formatBarShown)), icon: <ALargeSmall size={16} />, iconOnly: true,

@@ -11,8 +11,9 @@ import { mfaPolicyMock } from './pages/mfaPolicy.mjs';
 import { ldapMock } from './pages/ldap.mjs';
 import { attackProtectionMock } from './pages/attackProtection.mjs';
 import { globalSettingsMock } from './pages/globalSettings.mjs';
+import { smimeMock } from './pages/smime.mjs';
 
-const PAGE_MOCKS = [serverStatusMock, mfaPolicyMock, ldapMock, attackProtectionMock, globalSettingsMock];
+const PAGE_MOCKS = [serverStatusMock, mfaPolicyMock, ldapMock, attackProtectionMock, globalSettingsMock, smimeMock];
 
 const DOMAIN = { id: 'd1', name: 'example.test', active: true, primary: true, dkimSelector: 'coremail', createdAt: '2026-01-01T00:00:00Z', _count: { users: 3 } };
 const USERS = [

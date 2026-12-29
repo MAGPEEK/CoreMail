@@ -71,6 +71,10 @@ import { formatLongDateTime, formatTime } from '../../lib/regionalFormat.js';
 import { composeTextDefaults } from '../../lib/composeFonts.js';
 import { OWN_MAILBOX, senderDraftFields, senderFromDraft, senderKey } from '../../lib/mailboxContext.js';
 import { toastError } from '../../lib/errors.js';
+import { quoteWithoutRemote } from '../../lib/mailHtml.js';
+import { parseSmimeMode, smimeStopOf, withoutAddresses, type SmimeStop, type StopAction } from '../../lib/smime.js';
+import { useComposeSmime } from './useComposeSmime.js';
+import { SmimeStopDialog } from './SmimeStopDialog.js';
 import { fmt, useT } from '../../i18n/useT.js';
 
 export type ComposeOutcome =
@@ -187,10 +191,20 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
   const insertImageRef = useRef<(file: File) => void>(() => undefined);
 
   const { original, originalId, loading: originalLoading } = useComposeOriginal({ mode, id: ctx.id, mailbox });
+  // 12.8: protection (lock button), recipient marks and the stop dialog of a refused send
+  const originalEncrypted = ctx.originalEncrypted === true || original?.smime?.encrypted === true;
+  const noRemote = originalEncrypted || original?.externalImages === 'never';
+  const smime = useComposeSmime({
+    initial: restore?.smime, originalEncrypted,
+    entries: [...to.entries, ...cc.entries, ...bcc.entries], bcc: bcc.entries,
+  });
+  const [stop, setStop] = useState<(SmimeStop & { at?: Date }) | null>(ctx.smimeStop ?? null);
+  const confirmPlain = useRef(false);
   const editor = useComposeEditor({
     label: t('compose_body'), placeholder: t('compose_body_placeholder'), onPasteImage: (f) => insertImageRef.current(f),
     // external images of the original only when the reader allowed them (reader click / trusted sender / policy)
-    showExternalImages: () => ctx.showExternalImages === true || parseImageDecision(original?.externalImages) === 'load',
+    showExternalImages: () => !noRemote
+      && (ctx.showExternalImages === true || parseImageDecision(original?.externalImages) === 'load'),
   });
 
   const editorHtml = () => {
@@ -225,6 +239,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
       ...senderDraftFields(sender.selected),
       importance,
       sensitivity,
+      ...(smime.forDraft() ? { smime: smime.forDraft()! } : {}),
       keepAttachmentIds: attachments.filter(isDraftAttachment).map((a) => a.id),
       files: attachments.filter((a): a is File => !isDraftAttachment(a)),
       snapshot: [...attachments],
@@ -236,6 +251,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
     bodyHtml: editorHtml(), attachments: [...attachments],
     showCc, showBcc, fromKey: sender.fromKey, draftSender: sender.draftSender,
     requestReceipt, deliveryReceipt, importance, sensitivity, showFrom, plainText, quoteFolded, signature: signature.state(), threading: threading.current,
+    ...(smime.forDraft() ? { smime: smime.forDraft()! } : {}),
     ...(bodyBuilt.current ? {} : { bodyPending: true }),
     ...(forwardPending ? { forwardPending: true } : {}),
   });
@@ -259,6 +275,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
     sender.setFromKey(fromDraft ? senderKey(fromDraft) : 'self:');
     setImportance(toImportance(d.importance));
     setSensitivity(toSensitivity(d.sensitivity));
+    smime.choose(parseSmimeMode(d.smime));
     if (!d.bodyHtml && d.bodyText) setPlainText(true);
     editor?.commands.setContent(d.bodyHtml || textToParagraphsHtml(d.bodyText));
     setQuoteFolded(!!d.inReplyTo && isLongQuote(quotedPart(d.bodyHtml)));
@@ -303,7 +320,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
       toAddrs: original?.toAddrs ?? ctx.toAddrs,
       ccAddrs: original?.ccAddrs ?? ctx.ccAddrs,
       subject: original?.subject ?? ctx.subject,
-    }, quoteMailHtml(body), {
+    }, noRemote ? quoteWithoutRemote(body) : quoteMailHtml(body), {
       from: t('compose_q_from'), sent: t('compose_q_sent'), to: t('compose_q_to'), cc: t('compose_q_cc'), subject: t('compose_q_subject'),
     }, (d) => formatLongDateTime(d, regional), quoteStyle);
   };
@@ -339,6 +356,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
   const forwardAttachLoading = useForwardAttachments({
     enabled: forwardsSingleAttachments(mode, quotePref) && filesPending,
     original,
+    mailbox,
     add: addFetched,
   });
   const originalAttachLoading = useOriginalAsAttachment({
@@ -423,10 +441,22 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
       confirmLabel: t('confirm_send_anyway'), tone: 'primary',
     });
   };
-  const sendFlags = (): SendFlags => ({ requestReceipt: requestReceipt && receiptOption.visible, requestDeliveryReceipt: deliveryReceipt });
+  const sendFlags = (): SendFlags => ({
+    requestReceipt: requestReceipt && receiptOption.visible, requestDeliveryReceipt: deliveryReceipt,
+    ...(smime.forSend() ? { smime: smime.forSend()! } : {}), ...(confirmPlain.current ? { confirmPlain: true } : {}),
+  });
   const sendOptions = () => {
     const f = sendFlags();
-    return { ...(f.requestReceipt ? { requestReceipt: true } : {}), ...(f.requestDeliveryReceipt ? { requestDeliveryReceipt: true } : {}) };
+    return {
+      ...(f.requestReceipt ? { requestReceipt: true } : {}), ...(f.requestDeliveryReceipt ? { requestDeliveryReceipt: true } : {}),
+      ...(f.smime ? { smime: f.smime } : {}), ...(f.confirmPlain ? { confirmPlain: true } : {}),
+    };
+  };
+  /** The server finds the answered mail only for replies: an unprotected forward of an encrypted one is asked here. */
+  const askPlainForward = (at?: Date): boolean => {
+    if (isReplyMode(mode) || !originalEncrypted || confirmPlain.current || smime.forSend() === 'encrypt') return false;
+    setStop({ code: 'SMIME_REPLY_PLAIN', missing: [], ...(at ? { at } : {}) });
+    return true;
   };
 
   /**
@@ -436,24 +466,29 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
    * handed to the main window (its undo toast) and the window closes.
    */
   const send = async () => {
-    if (!(await readyToSend())) return;
+    if (askPlainForward() || !(await readyToSend())) return;
     if (variant === 'window' && hasLiveOpener()) { void handOffSend(); return; }
     sendHere();
   };
 
   const sendHere = () => {
     const restoreSnapshot = snapshot();
-    const baseCtx = ctx;
+    const { smimeStop: _, ...baseCtx } = ctx;
+    const options = sendOptions();
+    confirmPlain.current = false;
     queueHeldSend({
       delaySec: sendDelaySec,
       start: async () => {
         const id = await saveNow();
-        await sendDraft(id, { undoDelaySec: sendDelaySec, ...sendOptions() });
+        await sendDraft(id, { undoDelaySec: sendDelaySec, ...options });
         return id;
       },
       undo: (id) => unsendDraft(id),
       reopenAfterUndo: (id) => ({ mode: 'new', draftId: id, mailbox }),
-      reopenOnError: () => ({ ...baseCtx, restore: restoreSnapshot, ...(saver.draftId ? { draftId: saver.draftId } : {}) }),
+      reopenOnError: (err) => {
+        const smimeStop = smimeStopOf(err);
+        return { ...baseCtx, restore: restoreSnapshot, ...(saver.draftId ? { draftId: saver.draftId } : {}), ...(smimeStop ? { smimeStop } : {}) };
+      },
       onSent: invalidateMail,
     });
     // the draft is in the Drafts folder now; the list shows it until it is sent
@@ -482,21 +517,44 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
 
   const schedule = async (date: Date) => {
     setPopover(null);
-    if (!(await readyToSend())) return;
+    if (askPlainForward(date) || !(await readyToSend())) return;
     busyAction.current = true;
     setScheduling(true);
     try {
       const id = await saveNow();
-      await sendDraft(id, { scheduledAt: date.toISOString(), ...sendOptions() });
+      const options = sendOptions();
+      confirmPlain.current = false;
+      await sendDraft(id, { scheduledAt: date.toISOString(), ...options });
       toast.success(fmt(t('compose_scheduled'), { date: formatLongDateTime(date, regional) }));
       invalidateMail();
       end({ kind: 'scheduled' });
     } catch (err) {
-      toastError(err);
+      const refused = smimeStopOf(err);
+      if (refused) setStop({ ...refused, at: date });
+      else toastError(err);
     } finally {
       busyAction.current = false;
       setScheduling(false);
     }
+  };
+
+  const onStopAction = (action: StopAction) => {
+    const at = stop?.at;
+    const missing = stop?.missing ?? [];
+    setStop(null);
+    if (action === 'removeMissing') {
+      for (const [value, set] of [[to, setTo], [cc, setCc], [bcc, setBcc]] as const) {
+        set({ ...value, entries: withoutAddresses(value.entries, missing) });
+      }
+      recipientsTouched.current = true;
+      touch();
+      return;
+    }
+    if (action === 'signOnly') smime.choose('sign');
+    if (action === 'sendUnprotected') smime.choose('none');
+    if (action === 'sendPlain') confirmPlain.current = true;
+    touch();
+    if (at) void schedule(at); else void send();
   };
 
   const discard = async () => {
@@ -718,6 +776,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
     togglePlain: () => { void togglePlain(); },
     toggleFormatBar: () => updatePreferences({ compose: { composeFormatBar: !composePrefs.composeFormatBar } }),
     openOptions: () => setDialog({ kind: 'options' }),
+    setSmime: (m) => { smime.choose(m); touch(); },
     checkAccessibility: openAccessibilityCheck,
     popOut: () => { void popOut(); },
     close: () => { void close(); },
@@ -753,7 +812,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
   const commandState: ComposeCommandState = {
     canSend, sendBlockedReason, plainText, importance, signatures: signature.signatures,
     fromShown: visibility.from, fromAutomatic: visibility.fromAutomatic, checkingNames,
-    emojiOpen: popover?.kind === 'emoji', formatBarShown, inWindow: variant === 'window',
+    emojiOpen: popover?.kind === 'emoji', formatBarShown, inWindow: variant === 'window', smime: smime.shown,
   };
 
   // 10.7: no ribbon — the card always shows its full header (Senden split, Anhängen, Bild,
@@ -793,6 +852,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
             onSubject={edited(setSubject)}
             onAnnounce={announce}
             unresolved={unresolved}
+            marks={smime.marks}
             refs={refs}
           />
           {attachments.length > 0 && (
@@ -878,6 +938,8 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
         />
       )}
       {templates.element}
+      {/* only once the draft is there: loading it would undo the choice */}
+      {stop && !busy && draftLoaded.current && <SmimeStopDialog stop={stop} onAction={onStopAction} onClose={() => { confirmPlain.current = false; setStop(null); }} />}
       {dialog?.kind === 'a11y' && (
         <AccessibilityDialog issues={dialog.issues} onShow={showIssue} onApplyAlt={applyImageAlt} onClose={() => setDialog(null)} />
       )}

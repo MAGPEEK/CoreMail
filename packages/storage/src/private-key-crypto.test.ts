@@ -44,6 +44,9 @@ let domains: DomainRow[] = [];
       return { count: 1 };
     },
   },
+  // S/MIME keys follow the same migration: smime/keys.test.ts
+  smimeKey: { findMany: async () => [] },
+  smimeOrg: { findUnique: async () => null },
   serverSettings: {
     findUnique: async () => (settings ? { ...settings } : null),
     updateMany: async (a: { where: { tlsKey: string }; data: { tlsKey: string } }) => {

@@ -2,7 +2,6 @@
  * 9.4: Settings → Sicherheit, additional panels:
  *  - active sessions (web/BCP/CLI logins) with device, IP, last use; end one or all others
  *  - ActiveSync devices (GET/DELETE /smime/devices)
- *  - S/MIME processing options (GET/PUT /smime/settings)
  *  - 10.6: remembered MFA devices (GET/DELETE /user/trusted-devices)
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -12,7 +11,7 @@ import { api } from '../../api/client.js';
 import { useRegional } from '../../store/preferences.js';
 import { formatDateTime } from '../../lib/regionalFormat.js';
 import { describeUserAgent } from '../../lib/sessionDevice.js';
-import { CheckField, Group } from './controls.js';
+import { Group } from './controls.js';
 import { fmt, useT } from '../../i18n/useT.js';
 import { confirmDialog } from '../../lib/confirm.js';
 import type { TranslationKey } from '../../i18n/translations.js';
@@ -35,8 +34,6 @@ interface DeviceRow {
   status: string;
   lastSyncAt: string | null;
 }
-
-interface SmimeSettings { autoSign: boolean; autoEncrypt: boolean; verifyIncoming: boolean; decryptIncoming: boolean }
 
 function useWhen(): (iso: string | null) => string {
   const regional = useRegional();
@@ -171,31 +168,6 @@ export function DevicesPanel() {
           ))}
         </ul>
       )}
-    </Group>
-  );
-}
-
-export function SmimeSettingsPanel() {
-  const t = useT();
-  const qc = useQueryClient();
-  const { data } = useQuery({ queryKey: ['smime-settings'], queryFn: () => api.get<SmimeSettings>('/smime/settings') });
-  const save = useMutation({
-    mutationFn: (patch: Partial<SmimeSettings>) => api.put<SmimeSettings>('/smime/settings', patch),
-    onSuccess: (s) => { qc.setQueryData(['smime-settings'], s); toast.success(t('stg_smime_saved')); },
-  });
-  if (!data) return null;
-  const field = (key: keyof SmimeSettings, label: string, hint?: string) => (
-    <CheckField label={label} checked={data[key]} onChange={(v) => save.mutate({ [key]: v })} {...(hint ? { hint } : {})} />
-  );
-
-  return (
-    <Group title="S/MIME">
-      {/* 10.10.6: not available on the server yet — only an old "on" can be switched off */}
-      <p className="text-xs text-fg-subtle">{t('stg_smime_hint')}</p>
-      {data.autoSign && field('autoSign', t('stg_smime_sign'), t('stg_smime_no_effect'))}
-      {data.autoEncrypt && field('autoEncrypt', t('stg_smime_encrypt'), t('stg_smime_no_effect'))}
-      {field('verifyIncoming', t('stg_smime_verify'))}
-      {data.decryptIncoming && field('decryptIncoming', t('stg_smime_decrypt'), t('stg_smime_no_effect'))}
     </Group>
   );
 }

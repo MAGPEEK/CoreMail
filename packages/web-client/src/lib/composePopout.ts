@@ -26,6 +26,7 @@
  * Pure — unit-tested with `node --test`.
  */
 import { OWN_MAILBOX, mailboxKey, parseMailboxKey, type MailboxRef } from './mailboxContext.ts';
+import { parseSmimeMode, type SmimeMode } from './smime.ts';
 
 export const POPOUT_ROUTE = '/compose/:draftId';
 export const POPOUT_FEATURES = 'popup,width=980,height=840';
@@ -56,7 +57,7 @@ export function popoutWindowName(tabKey: string): string {
   return `coremail-compose-${tabKey.replace(/[^A-Za-z0-9_-]/g, '')}`;
 }
 
-export interface SendFlags { requestReceipt: boolean; requestDeliveryReceipt: boolean }
+export interface SendFlags { requestReceipt: boolean; requestDeliveryReceipt: boolean; smime?: SmimeMode; confirmPlain?: boolean }
 
 /** `mailbox`: key of the mailbox the draft is written in ('own' | 'shared:<id>' | 'delegated:<id>'). */
 export type PopoutMessage =
@@ -68,6 +69,7 @@ export function sendMessage(draftId: string, flags: SendFlags, mailbox: MailboxR
   return {
     kind: KIND, type: 'send', draftId, mailbox: mailboxKey(mailbox),
     requestReceipt: flags.requestReceipt, requestDeliveryReceipt: flags.requestDeliveryReceipt,
+    ...(flags.smime ? { smime: flags.smime } : {}), ...(flags.confirmPlain ? { confirmPlain: true } : {}),
   };
 }
 
@@ -92,7 +94,11 @@ export function parsePopoutMessage(data: unknown): PopoutMessage | null {
   const m = data as Record<string, unknown>;
   if (m['kind'] !== KIND || !isDraftId(m['draftId'])) return null;
   if (m['type'] === 'send') {
-    const flags = { requestReceipt: m['requestReceipt'] === true, requestDeliveryReceipt: m['requestDeliveryReceipt'] === true };
+    const smime = parseSmimeMode(m['smime']);
+    const flags: SendFlags = {
+      requestReceipt: m['requestReceipt'] === true, requestDeliveryReceipt: m['requestDeliveryReceipt'] === true,
+      ...(smime ? { smime } : {}), ...(m['confirmPlain'] === true ? { confirmPlain: true } : {}),
+    };
     return sendMessage(m['draftId'], flags, mailboxOf(m['mailbox']));
   }
   if (m['type'] === 'accepted') return acceptedMessage(m['draftId']);

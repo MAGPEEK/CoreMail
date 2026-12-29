@@ -117,7 +117,7 @@ export function MessageWindowPage() {
         </button>
       </div>
 
-      <SmimeLine msg={msg} />
+      <SmimeLine key={msg.id} msg={msg} />
 
       <div className="px-6 py-4 border-b border-line shrink-0">
         <h1 className="text-lg font-semibold leading-snug text-fg mb-3">{msg.subject || t('conv_no_subject')}</h1>

@@ -310,6 +310,8 @@ export const api = {
   /** POSTs a raw File/Blob as request body (streamed by the browser, never read into a string). */
   postFile: <T>(path: string, file: Blob, contentType = file.type || 'application/octet-stream') =>
     request<T>(path, { method: 'POST', body: file }, contentType),
+  /** multipart/form-data; without a Content-Type the browser sets the boundary itself. */
+  postForm: <T>(path: string, form: FormData) => request<T>(path, { method: 'POST', body: form }, null),
 };
 
 /**
@@ -359,8 +361,11 @@ export async function downloadFile(path: string, filename: string): Promise<void
  * Like downloadFile, but the server's Content-Disposition file name wins over
  * `fallbackName` (backup downloads: the server knows the decrypted name).
  */
-export async function downloadFileNamed(path: string, fallbackName: string, nameFromHeader: (h: string | null) => string | null): Promise<void> {
-  const res = await apiFetch(path, {}, null);
+export async function downloadFileNamed(
+  path: string, fallbackName: string, nameFromHeader: (h: string | null) => string | null, init: RequestInit = {},
+): Promise<void> {
+  // a secret for the download (export password) travels in a POST body, never in the URL
+  const res = await apiFetch(path, init, init.body ? 'application/json' : null);
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText })) as unknown;
     throw apiErrorFromBody(body, res.status);

@@ -57,7 +57,8 @@ export function useComposeDraft(o: {
         const draftId = runtime.saver.draftId ?? ctx.draftId;
         useUiStore.getState().updateComposeTab(tabKey, {
           subject: snapshot.subject,
-          ctx: { ...ctx, restore: snapshot, ...(draftId ? { draftId } : {}) },
+          // 12.8: an answered stop dialog must not come back with the tab
+          ctx: (({ smimeStop: _, ...rest }) => ({ ...rest, restore: snapshot, ...(draftId ? { draftId } : {}) }))(ctx),
           ...(draftId ? { draftId } : {}),
         });
       }

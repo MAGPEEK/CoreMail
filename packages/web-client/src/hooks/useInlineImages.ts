@@ -32,8 +32,9 @@ export function useInlineImages(
   const targets = (attachments ?? [])
     .filter((a) => a.contentId && wanted.has(normalizeCid(a.contentId)))
     .filter((a) => a.mimeType == null || rasterImageType(a.mimeType) !== null)
-    .map((a) => ({ id: a.id, cid: normalizeCid(a.contentId!), mimeType: a.mimeType ?? null }));
-  const key = targets.map((t) => `${t.cid}=${t.id}`).join('|');
+    .map((a) => ({ url: urlFor(a.id), cid: normalizeCid(a.contentId!), mimeType: a.mimeType ?? null }));
+  // the URL, not the id: "smime:0" repeats across messages
+  const key = targets.map((t) => `${t.cid}=${t.url}`).join('|');
 
   useEffect(() => {
     if (!key) { setMap(new Map()); return; }
@@ -41,7 +42,7 @@ export function useInlineImages(
     const created: string[] = [];
     void Promise.all(targets.map(async (t) => {
       try {
-        const blob = await fetchBlob(urlFor(t.id));
+        const blob = await fetchBlob(t.url);
         if (cancelled) return null;
         const type = rasterImageType(blob.type) ?? rasterImageType(t.mimeType);
         if (!type) return null; // not a raster image → stays a placeholder
@@ -59,7 +60,7 @@ export function useInlineImages(
       cancelled = true;
       created.forEach((u) => URL.revokeObjectURL(u));
     };
-    // targets/urlFor are derived from `key`
+    // targets are derived from `key`
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 

@@ -11,7 +11,7 @@
  */
 import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Clock, Users, X } from 'lucide-react';
+import { Clock, Lock, TriangleAlert, Users, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api } from '../../api/client.js';
 import { Avatar } from '../Avatar.js';
@@ -22,6 +22,8 @@ import {
 } from '../../lib/recipients.js';
 import { groupIdOfSuggestion, recipientEntries, type GroupExpansion } from '../../lib/contactGroups.js';
 import type { UnresolvedReason } from '../../lib/nameCheck.js';
+import type { RecipientMark } from '../../lib/smime.js';
+import { clean } from '../../lib/smimeLine.js';
 import { fmt, useT } from '../../i18n/useT.js';
 
 interface ContactSuggest { id: string; displayName: string; email: string; company?: string; kind?: 'group' | 'recent'; memberCount?: number }
@@ -31,7 +33,9 @@ const MAX_SUGGESTIONS = 8;
 
 const UNRESOLVED_TEXT = { ambiguous: 'compose_name_ambiguous', notFound: 'compose_name_not_found' } as const;
 
-function RecipientPill({ entry, unresolved, onRemove }: { entry: string; unresolved: UnresolvedReason | undefined; onRemove: () => void }) {
+function RecipientPill({ entry, unresolved, marks, onRemove }: {
+  entry: string; unresolved: UnresolvedReason | undefined; marks: Props['marks']; onRemove: () => void;
+}) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
   const r = parseRecipient(entry);
@@ -39,6 +43,8 @@ function RecipientPill({ entry, unresolved, onRemove }: { entry: string; unresol
   const full = r.name ? `${r.name} <${r.address}>` : r.address;
   const problem = unresolved ? t(UNRESOLVED_TEXT[unresolved]) : r.valid ? null : t('compose_recipient_invalid');
   const photoUrl = usePhotoForAddress(r.address);
+  const mark = marks?.[r.address.toLowerCase()];
+  const markText = mark ? fmt(t(`smx_mark_${mark}`), { address: clean(r.address) ?? '' }) : null;
   const tone = problem ? 'bg-danger-bg border-danger-line text-danger-fg' : 'bg-surface-3 border-transparent text-fg';
   return (
     <li className={`group inline-flex items-center max-w-full h-[1.7143rem] rounded-full border text-[0.9286rem] ${tone}`}>
@@ -46,14 +52,17 @@ function RecipientPill({ entry, unresolved, onRemove }: { entry: string; unresol
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
-        title={problem ? `${full} – ${problem}` : full}
+        title={[full, problem, markText].filter(Boolean).join(' – ')}
         className="flex items-center gap-1.5 pl-0.5 pr-1 min-w-0 h-full rounded-l-full"
       >
         <Avatar seed={r.address || label} name={r.name || null} photoUrl={photoUrl} size="chip" />
         <span className="truncate max-w-[18rem]">
           {expanded ? full : label}
           {problem && <span className="sr-only">{`, ${problem}`}</span>}
+          {markText && <span className="sr-only">{`, ${markText}`}</span>}
         </span>
+        {mark === 'ok' && <Lock size={12} className="shrink-0 text-fg-muted" aria-hidden="true" />}
+        {(mark === 'missing' || mark === 'expired') && <TriangleAlert size={12} className="shrink-0 text-danger-fg" aria-hidden="true" />}
       </button>
       <button
         type="button"
@@ -137,10 +146,11 @@ interface Props {
   onAnnounce: (text: string) => void;
   /** Entries "Namen prüfen" could not resolve. */
   unresolved: Readonly<Record<string, UnresolvedReason>>;
+  marks?: Readonly<Record<string, RecipientMark>> | undefined;
   inputRef: RefObject<HTMLInputElement | null>;
 }
 
-export function RecipientField({ id, label, value, onChange, onAnnounce, unresolved, inputRef }: Props) {
+export function RecipientField({ id, label, value, onChange, onAnnounce, unresolved, marks, inputRef }: Props) {
   const t = useT();
   const listId = useId();
   const [open, setOpen] = useState(false);
@@ -246,7 +256,7 @@ export function RecipientField({ id, label, value, onChange, onAnnounce, unresol
         {value.entries.length > 0 && (
           <ul aria-label={fmt(t('compose_recipients_of'), { field: label })} className="flex flex-wrap gap-1 max-w-full">
             {value.entries.map((entry, i) => (
-              <RecipientPill key={`${entry}-${i}`} entry={entry} unresolved={unresolved[entry]} onRemove={() => remove(i)} />
+              <RecipientPill key={`${entry}-${i}`} entry={entry} unresolved={unresolved[entry]} marks={marks} onRemove={() => remove(i)} />
             ))}
           </ul>
         )}

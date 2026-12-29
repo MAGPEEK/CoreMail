@@ -12,6 +12,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useUiPrefs, useUiStore } from '../store/ui.js';
 import { acceptedMessage, acceptsMessage, messageMailbox, parsePopoutMessage } from '../lib/composePopout.js';
 import { sendDraft, unsendDraft } from '../lib/draft-api.js';
+import { smimeStopOf } from '../lib/smime.js';
 import { queueHeldSend } from '../components/DelayedSendToast.js';
 import { forgetPopout, isOwnPopout } from '../components/compose/popoutChannel.js';
 
@@ -43,12 +44,17 @@ export function usePopoutBridge(): void {
             undoDelaySec: delaySec,
             ...(msg.requestReceipt ? { requestReceipt: true } : {}),
             ...(msg.requestDeliveryReceipt ? { requestDeliveryReceipt: true } : {}),
+            ...(msg.smime ? { smime: msg.smime } : {}),
+            ...(msg.confirmPlain ? { confirmPlain: true } : {}),
           });
           return msg.draftId;
         },
         undo: (id) => unsendDraft(id),
         reopenAfterUndo: (id) => ({ mode: 'new', draftId: id, mailbox }),
-        reopenOnError: () => ({ mode: 'new', draftId: msg.draftId, mailbox }),
+        reopenOnError: (err) => {
+          const smimeStop = smimeStopOf(err);
+          return { mode: 'new', draftId: msg.draftId, mailbox, ...(smimeStop ? { smimeStop } : {}) };
+        },
         onSent: invalidate,
       });
       setTimeout(invalidate, 1500);

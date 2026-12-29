@@ -30,6 +30,7 @@ export const PATH_AREA: Record<string, AdminArea | null> = {
   'services':         'servers',
   'webmail-policies': 'servers',
   'certificates':     'servers',
+  'smime':            'servers',
   'queues':           'servers',
   'logs':             'servers',
   'backups':          'servers',

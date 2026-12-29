@@ -16,6 +16,7 @@ import { systemLogsDe, systemLogsEn } from './ux/systemLogs.ts';
 import { mfaSetupDe, mfaSetupEn } from './ux/mfaSetup.ts';
 import { backupsDe, backupsEn } from './ux/backups.ts';
 import { certificatesDe, certificatesEn } from './ux/certificates.ts';
+import { smimeDe, smimeEn } from './ux/smime.ts';
 import { queuesDe, queuesEn } from './ux/queues.ts';
 import { protocolsDe, protocolsEn } from './ux/protocols.ts';
 import { webmailPoliciesDe, webmailPoliciesEn } from './ux/webmailPolicies.ts';
@@ -371,6 +372,7 @@ const de = {
   ...passkeyBcpDe,
   ...sharedUxDe,
   ...certificatesDe,
+  ...smimeDe,
   ...queuesDe,
   ...webmailPoliciesDe,
   ...protocolsDe,
@@ -1686,6 +1688,7 @@ const en: { [K in keyof DE]: string } = {
   ...passkeyBcpEn,
   ...sharedUxEn,
   ...certificatesEn,
+  ...smimeEn,
   ...queuesEn,
   ...webmailPoliciesEn,
   ...protocolsEn,

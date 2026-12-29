@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_FEATURES, WEBMAIL_FEATURES, isAppEnabled, featureForPath, isSettingsSectionVisible, attachmentAccess,
-  inlinePreviewAllowed, oversizedAttachment, parseImageDecision, showExternalImages, fileExtension,
+  imageDecisionFor, inlinePreviewAllowed, oversizedAttachment, parseImageDecision, showExternalImages, fileExtension,
   type ContentPolicy, type WebmailFeatures,
 } from './webmailFeatures.ts';
 import { RAIL_ITEMS } from './appRail.ts';
@@ -65,6 +65,10 @@ test('external images: block never loads, load always, ask after the click', () 
   assert.equal(parseImageDecision(undefined), 'ask');
   assert.equal(parseImageDecision('weird'), 'ask');
   assert.equal(showExternalImages('block', true), false);
+  assert.equal(parseImageDecision('never'), 'never');
+  assert.equal(showExternalImages('never', true), false);
+  assert.equal(imageDecisionFor({ externalImages: 'load', smime: { encrypted: true } }), 'never');
+  assert.equal(imageDecisionFor({ externalImages: 'load', smime: null }), 'load');
   assert.equal(showExternalImages('load', false), true);
   assert.equal(showExternalImages('ask', false), false);
   assert.equal(showExternalImages('ask', true), true);
