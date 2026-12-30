@@ -24,7 +24,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 - A blocked IP address could still reach the JMAP service through a WebSocket upgrade, and so could upgrades to other paths,
   once the server had answered a JMAP request. A sign-in was still required.
-- Updated libraries with known advisories: http-proxy-middleware, DOMPurify, node-forge, mailparser, axios, bcrypt 6
+- Updated libraries with known advisories: http-proxy-middleware, DOMPurify, node-forge, axios, bcrypt 6
   (without the download tool and its `tar`).
 
 ### Removed

@@ -47,3 +47,9 @@ test('parseRawMessage: address parsing of pathological input stays fast (nodemai
   await parseRawMessage(raw);
   assert.ok(Date.now() - started < 5_000, `took ${Date.now() - started} ms`);
 });
+
+test('parseRawMessage: an unquoted display name with another address keeps the real sender (contact forms)', async () => {
+  const parsed = await parseRawMessage(msg('From: kunde@web.example <noreply@shop.example>\r\nTo: Shop | info@x.example <shop@x.example>, c@z.example\r\n'));
+  assert.equal(parsed.fromAddr, 'noreply@shop.example');
+  assert.deepEqual(parsed.toAddrs, ['shop@x.example', 'c@z.example']);
+});

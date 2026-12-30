@@ -207,8 +207,8 @@ COPY --from=builder /app/packages/cli/package.json            ./packages/cli/
 COPY --from=builder /app/packages/cli/dist                    ./packages/cli/dist
 
 # Install production dependencies only.
-# python3 + make + g++ are needed for native modules (bcrypt) that have no
-# prebuilt binary for alpine/arm64 — they are removed again afterwards.
+# python3 + make + g++ are only the fallback for native modules without a
+# prebuilt binary for alpine — they are removed again afterwards.
 RUN apk add --no-cache python3 make g++ \
  && pnpm install --frozen-lockfile --prod \
  && apk del python3 make g++ \

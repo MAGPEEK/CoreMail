@@ -45,7 +45,7 @@
     "@simplewebauthn/server": "14.1.0",
     "asn1js": "^3.0.10",
     "ical-generator": "^10.2.0",
-    "mailparser": "^3.15.17",
+    "mailparser": "^3.14.3",
     "minio": "^8.0.2",
     "mmdb-lib": "2.2.1",
     "nodemailer": "^10.5.0",

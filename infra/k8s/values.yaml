@@ -586,7 +586,7 @@ clamav:
     fsGroup: 101
     seccompProfile: { type: RuntimeDefault }
   priorityClassName: ""
-  # true: signatures are held once (about 1.4 GiB instead of 2.4 GiB at the daily reload);
+  # true: signatures are held once (about 1.1 GiB instead of 2.4 GiB at the daily reload);
   # scans wait while they are reloaded. Lower resources.* yourself.
   lowMemory: false
   # First start downloads ~300 MB of signatures
