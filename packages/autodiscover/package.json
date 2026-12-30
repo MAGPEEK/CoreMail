@@ -1,6 +1,6 @@
 {
   "name": "@coremail/autodiscover",
-  "version": "12.8.3",
+  "version": "12.8.4",
   "private": true,
   "type": "module",
   "main": "./dist/server.js",

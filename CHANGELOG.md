@@ -13,6 +13,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [12.8.4] — 2026-12-30 — Dashboard leads with the mails of today
+
+### Changed
+
+- Admin panel, dashboard: the mail card shows the mails of today as its main figure; this week and the total stand below.
+- Admin panel: the navigation entry "Mail certificates (S/MIME)" is now called "S/MIME".
+
+### Fixed
+
+- Dashboard: "today" counts from midnight in the time zone of the global settings instead of the last 24 hours, and the
+  chart of the last days uses the same days.
+
+---
+
 ## [12.8.3] — 2026-12-29 — S/MIME settings that explain themselves
 
 ### Changed

@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v12.8.4** — Verwaltung: Das Dashboard zeigt zuerst die Mails von heute, gezählt ab Mitternacht ([Release Notes](releases/v12.8.4.md)).
 - **v12.8.3** — Webmail: Die S/MIME-Einstellungen erklären, wofür man welche Datei braucht ([Release Notes](releases/v12.8.3.md)).
 - **v12.8.2** — Webmail: verständlicherer Hinweis, wenn ein Zertifikat zum Verschlüsseln fehlt ([Release Notes](releases/v12.8.2.md)).
 - **v12.8.1** — Webmail: größere Symbole im Menü der Einstellungen ([Release Notes](releases/v12.8.1.md)).
