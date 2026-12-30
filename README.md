@@ -50,14 +50,14 @@ It is not built for large providers with thousands of mailboxes on one host.
 ## Features
 
 - **Protocols:** SMTP (25, 465, 587), IMAP4rev2, POP3, JMAP, ActiveSync 12.1–14.1, CalDAV/CardDAV, Autodiscover and automatic setup for Thunderbird and Apple devices.
-- **Desktop clients:** MAPI over HTTP for mail (online and cached mode; opt-in, [docs/mapi.md](docs/mapi.md)), calendar and contacts via CalDAV/CardDAV.
+- **Desktop clients:** MAPI over HTTP for mail, calendar and contacts (opt-in, [docs/mapi.md](docs/mapi.md)), or IMAP with CalDAV/CardDAV.
 - **Phones:** ActiveSync syncs mail, calendar, contacts, tasks and notes both ways (iOS, Android).
 - **Webmail:** mail, calendar with recurring events, contacts and contact groups, tasks with follow-up flags, notes, shared mailboxes, folder permissions, rules, out-of-office, search.
 - **Mail security:** SPF, DKIM (signing and checking), DMARC, ARC, DNSBL, greylisting, attachment filter, quarantine; rspamd spam scoring and ClamAV virus scanning as optional containers.
-- **Sign-in:** two-factor authentication (TOTP, WebAuthn, backup codes), app passwords for mail apps, SSO via OIDC, LDAP / Active Directory, brute-force lockout.
+- **Sign-in:** two-factor authentication (TOTP, backup codes), [passkeys](docs/passkeys.md), [password reset](docs/password-reset.md) by the users themselves, app passwords for mail apps, SSO via OIDC, LDAP / Active Directory, brute-force lockout.
 - **S/MIME:** the webmail signs, encrypts and opens mail; every mailbox gets a certificate from a CA of your own organisation ([docs/smime.md](docs/smime.md)).
 - **Certificates:** Let's Encrypt built in, with automatic renewal and a built-in HTTPS proxy.
-- **Backups:** encrypted mailbox and database backups with restore from the admin panel.
+- **Backups:** encrypted, incremental mailbox backups and database backups, with restore of whole mailboxes or single messages from the admin panel, also to external storage ([docs/backup.md](docs/backup.md)).
 - **Administration:** admin roles that can be limited to domains, audit log, message trace, queue management, per-domain and per-mailbox protocol switches, admin CLI `coremail`, and an MCP interface for AI assistants and MCP clients (off by default, [docs/mcp.md](docs/mcp.md)).
 - **Operation:** your own branding (name, colours, logo), Docker Compose variants from minimal to full, Helm chart for Kubernetes.
 
@@ -124,7 +124,7 @@ Upgrading from an older version: read the [version history](docs/version-history
 - [Certificates and Let's Encrypt](docs/certificates.md)
 - [S/MIME](docs/smime.md): signed and encrypted mail, exchange of certificates
 - [Backup and restore](docs/backup.md)
-- [Admin roles](docs/rbac.md), [branding](docs/branding.md), [admin CLI](docs/cli.md)
+- [Admin roles](docs/rbac.md), [branding](docs/branding.md), [admin CLI](docs/cli.md), [command reference](COMMANDS.md)
 - [Self-registration](docs/self-registration.md): users create their own mailbox (off by default)
 - [MCP interface for administrators](docs/mcp.md): manage the server with an MCP client
 - [Kubernetes Helm chart](infra/k8s/README.md)

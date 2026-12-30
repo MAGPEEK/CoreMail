@@ -385,7 +385,13 @@ Rotating the remaining old defaults:
 
 ## 10. Signed images (CI)
 
-`.github/workflows/docker-publish.yml` builds the shipped image
+**Not active for the published images:** releases are currently built and pushed with
+`scripts/docker-push.sh`, without a signature, so the `cosign verify` command below fails for them.
+Check the digest of an image instead: `docker buildx imagetools inspect magpeek/coremail-app:<version>`.
+The workflow publishes only while the repository variable `PUBLISH_FROM_CI` is `true` and the
+secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` are set.
+
+When it is active, `.github/workflows/docker-publish.yml` builds the shipped image
 `magpeek/coremail-app` from `infra/docker/Dockerfile.app` (amd64 + arm64) with
 SLSA provenance (`mode=max`) and an SBOM attached as registry attestations,
 then signs the digest with cosign (keyless, GitHub OIDC). Actions are pinned by

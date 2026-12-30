@@ -11,6 +11,11 @@ name: Build & Push Docker Image
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 #   docker buildx imagetools inspect docker.io/magpeek/coremail-app:<tag> --format '{{ json .Provenance }}'
 #
+# Pushes build and publish only while the repository variable PUBLISH_FROM_CI is
+# "true" (it also needs the secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN);
+# without it the job is skipped and releases come from scripts/docker-push.sh,
+# which signs nothing. Pull requests are always built, never pushed.
+#
 # Actions are pinned by commit SHA (tag in the comment) — update them deliberately.
 
 on:
@@ -34,6 +39,7 @@ env:
 jobs:
   build:
     name: Build coremail-app
+    if: github.event_name == 'pull_request' || vars.PUBLISH_FROM_CI == 'true'
     runs-on: ubuntu-latest
     # The monolithic image (Node services + two Vite frontends) under QEMU for
     # arm64 takes considerably longer than the old per-service images. Without

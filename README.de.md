@@ -50,14 +50,14 @@ Nicht gedacht ist CoreMail für große Anbieter mit Tausenden Postfächern auf e
 ## Funktionen
 
 - **Protokolle:** SMTP (25, 465, 587), IMAP4rev2, POP3, JMAP, ActiveSync 12.1–14.1, CalDAV/CardDAV, Autodiscover und automatische Einrichtung für Thunderbird und Apple-Geräte.
-- **Desktop-Clients:** MAPI over HTTP für Mail (Online- und zwischengespeicherter Modus; Opt-in, [docs/mapi.md](docs/mapi.md)), Kalender und Kontakte über CalDAV/CardDAV.
+- **Desktop-Clients:** MAPI over HTTP für Mail, Kalender und Kontakte (Opt-in, [docs/mapi.md](docs/mapi.md)) oder IMAP mit CalDAV/CardDAV.
 - **Telefone:** ActiveSync synchronisiert Mail, Kalender, Kontakte, Aufgaben und Notizen in beide Richtungen (iOS, Android).
 - **Webmail:** Mail, Kalender mit Serienterminen, Kontakte und Kontaktlisten, Aufgaben mit Nachverfolgungs-Flags, Notizen, freigegebene Postfächer, Ordnerberechtigungen, Regeln, Abwesenheitsnotiz, Suche.
 - **Mail-Sicherheit:** SPF, DKIM (Signieren und Prüfen), DMARC, ARC, DNSBL, Greylisting, Anhangfilter, Quarantäne; rspamd-Spambewertung und ClamAV-Virenscan als optionale Container.
-- **Anmeldung:** Zwei-Faktor-Authentifizierung (TOTP, WebAuthn, Backup-Codes), App-Passwörter für Mail-Apps, SSO über OIDC, LDAP / Active Directory, Sperre bei Brute-Force-Versuchen.
+- **Anmeldung:** Zwei-Faktor-Authentifizierung (TOTP, Backup-Codes), [Passkeys](docs/passkeys.md), [Passwort-Zurücksetzung](docs/password-reset.md) durch die Benutzer selbst, App-Passwörter für Mail-Apps, SSO über OIDC, LDAP / Active Directory, Sperre bei Brute-Force-Versuchen.
 - **S/MIME:** Die Webmail signiert, verschlüsselt und öffnet Mails; jedes Postfach bekommt ein Zertifikat von einer CA der eigenen Organisation ([docs/smime.md](docs/smime.md)).
 - **Zertifikate:** Let's Encrypt eingebaut, mit automatischer Verlängerung und eingebautem HTTPS-Proxy.
-- **Sicherungen:** verschlüsselte Postfach- und Datenbanksicherungen mit Wiederherstellung im Admin-Panel.
+- **Sicherungen:** verschlüsselte, inkrementelle Postfachsicherungen und Datenbanksicherungen, Wiederherstellung ganzer Postfächer oder einzelner Nachrichten im Admin-Panel, auch auf externem Speicher ([docs/backup.md](docs/backup.md)).
 - **Verwaltung:** Admin-Rollen, die sich auf Domains beschränken lassen, Audit-Log, Nachrichtenablaufverfolgung, Warteschlangen, Protokollschalter pro Domain und Postfach, Admin-CLI `coremail` und eine MCP-Schnittstelle für KI-Assistenten und MCP-Clients (ab Werk aus, [docs/mcp.md](docs/mcp.md)).
 - **Betrieb:** eigenes Branding (Name, Farben, Logo), Docker-Compose-Varianten von minimal bis voll, Helm-Chart für Kubernetes.
 
@@ -124,7 +124,7 @@ Upgrade von einer älteren Version: lies vorher die [Versionshistorie](docs/vers
 - [Zertifikate und Let's Encrypt](docs/certificates.md)
 - [S/MIME](docs/smime.md): signierte und verschlüsselte Mails, Austausch von Zertifikaten (englisch)
 - [Sicherung und Wiederherstellung](docs/backup.md)
-- [Admin-Rollen](docs/rbac.md), [Branding](docs/branding.md), [Admin-CLI](docs/cli.md)
+- [Admin-Rollen](docs/rbac.md), [Branding](docs/branding.md), [Admin-CLI](docs/cli.md), [Befehlsübersicht](COMMANDS.md)
 - [Selbstregistrierung](docs/self-registration.md): Benutzer legen ihr Postfach selbst an (standardmäßig aus)
 - [MCP-Schnittstelle für Admins](docs/mcp.md): den Server mit einem MCP-Client verwalten
 - [Kubernetes-Helm-Chart](infra/k8s/README.md)

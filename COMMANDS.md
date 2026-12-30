@@ -1,615 +1,152 @@
 # CoreMail — Command Reference
 
-Quick reference for operating the CoreMail stack from the command line.  
-All `curl` commands assume a running stack and require an admin token.
+Everyday commands for a CoreMail server, checked against 12.8.6 with the Compose file from
+[docs/deploy.md](docs/deploy.md). Run them in the directory of `docker-compose.yml`.
 
----
+- Users, mailboxes, domains, certificates, protocols: [admin CLI](#admin-cli)
+- Queue, message trace, audit log: [REST API](#rest-api)
+- [Containers and services](#containers-and-services) · [Logs](#logs) · [Mail tests](#mail-tests) · [Database](#database) · [Redis](#redis) · [Backup and restore](#backup-and-restore) · [Update](#update)
 
-## Contents
-
-1. [Containers & services](#1-containers--services)
-2. [Get an admin token](#2-get-an-admin-token)
-3. [Manage users](#3-manage-users)
-4. [Manage domains](#4-manage-domains)
-5. [Queues (SMTP queue)](#5-queues-smtp-queue)
-6. [Logs & diagnostics](#6-logs--diagnostics)
-7. [Message trace](#7-message-trace)
-8. [Query the database directly](#8-query-the-database-directly)
-9. [Query Redis](#9-query-redis)
-10. [Test SMTP](#10-test-smtp)
-11. [Backup & restore](#11-backup--restore)
-12. [Updates](#12-updates)
-
----
-
-## 1. Containers & services
-
-### Stack status
+## Containers and services
 
 ```bash
-# All containers and their health status
-docker compose ps
+docker compose ps                                  # containers and their health
+docker stats --no-stream                           # CPU, memory, network
+curl -s http://localhost:3000/healthz              # {"ok":true,…,"version":"…"}
 
-# Live resource usage (CPU, RAM, network)
-docker stats
-
-# CoreMail container only
-docker stats coremail
+docker exec coremail supervisorctl status          # all services inside the container
+docker exec coremail supervisorctl restart protocols:smtp-server
+docker exec coremail supervisorctl restart gateway:api-gateway
+docker compose restart coremail                    # everything
 ```
 
-### Health check
+Service names carry their group, as `status` prints them:
+
+| Group | Services |
+|-------|----------|
+| `infrastructure:` | `auth-service`, `security-filter` |
+| `gateway:` | `api-gateway`, `autodiscover` |
+| `protocols:` | `smtp-server`, `imap-server`, `pop3-server`, `caldav-server` |
+| `optional:` | `activesync`, `backup-service` |
+| none | `jmap-server`, `mapi-server` |
+
+## Admin CLI
+
+The CLI is part of the image. Every command and option: [docs/cli.md](docs/cli.md).
 
 ```bash
-# Returns {"ok":true} when the stack is ready
-curl -s http://localhost:3000/healthz | jq
+docker exec -it coremail coremail login -u admin@example.com     # once; asks for the password and the 2FA code
+docker exec -it coremail coremail --help
+
+docker exec -it coremail coremail user list
+docker exec -it coremail coremail user create john@example.com --name "John Doe" --quota 5GB
+docker exec -it coremail coremail user set-password john@example.com
+docker exec -it coremail coremail user delete john@example.com
+docker exec -it coremail coremail mailbox quota john@example.com 10GB
+docker exec -it coremail coremail mailbox recalculate            # storage usage of all mailboxes
+docker exec -it coremail coremail domain list
+docker exec -it coremail coremail connector status               # ports and TLS
+docker exec -it coremail coremail cert list
 ```
 
-### Check all internal services (supervisord)
+## REST API
+
+For what the CLI does not cover. `jq` is needed on the host. This login works for an account
+without two-factor authentication; with it, use the admin panel or the
+[MCP interface](docs/mcp.md).
 
 ```bash
-# Status of all processes in the container
-docker exec coremail supervisorctl status
+API=http://localhost:3000
+read -rp 'Admin address: ' EMAIL; read -rsp 'Password: ' PASS; echo
+TOKEN=$(jq -n --arg e "$EMAIL" --arg p "$PASS" '{email:$e,password:$p}' \
+  | curl -s "$API/auth/login" -H 'Content-Type: application/json' -d @- | jq -r .accessToken)
+AUTH="Authorization: Bearer $TOKEN"
 ```
 
-Expected output:
-```
-api-gateway                      RUNNING   pid 42, uptime 0:12:33
-auth-service                     RUNNING   pid 43, uptime 0:12:33
-autodiscover                     RUNNING   pid 44, uptime 0:12:33
-backup-service                   RUNNING   pid 45, uptime 0:12:33
-caldav-server                    RUNNING   pid 46, uptime 0:12:33
-imap-server                      RUNNING   pid 48, uptime 0:12:33
-pop3-server                      RUNNING   pid 49, uptime 0:12:33
-security-filter                  RUNNING   pid 50, uptime 0:12:33
-smtp-server                      RUNNING   pid 51, uptime 0:12:33
-```
-
-### Restart a single service
+**Outbound queue**
 
 ```bash
-docker exec coremail supervisorctl restart smtp-server
-docker exec coremail supervisorctl restart imap-server
-docker exec coremail supervisorctl restart api-gateway
+curl -s -H "$AUTH" "$API/api/v1/admin/queues/stats" | jq                       # numbers per state
+curl -s -H "$AUTH" "$API/api/v1/admin/queues/jobs?state=failed&limit=20" | jq '.jobs'
+curl -s -H "$AUTH" -X POST "$API/api/v1/admin/queues/jobs/<id>/retry"          # try one message again
+curl -s -H "$AUTH" -X POST "$API/api/v1/admin/queues/retry-failed"             # try all failed messages again
+curl -s -H "$AUTH" -X DELETE "$API/api/v1/admin/queues/jobs/<id>"              # discard one message
 ```
 
-### Restart all services (container keeps running)
+**Message trace** — filters `sender`, `recipient`, `subject` (part of the text), `status`
+(`ACCEPTED`, `DELIVERED`, `JUNK`, `QUARANTINE`, `REJECTED`, `DEFERRED`), `from` and `to` (ISO 8601)
 
 ```bash
-docker exec coremail supervisorctl restart all
+curl -s -H "$AUTH" "$API/api/v1/admin/message-trace?recipient=john@example.com&status=REJECTED" \
+  | jq '.items[] | {timestamp, message}'
+curl -s -H "$AUTH" "$API/api/v1/admin/message-trace/export?sender=john@example.com" -o message-trace.csv
 ```
 
----
-
-## 2. Get an admin token
-
-All API commands require a JWT token. Store it once, then use it for all further commands:
+**Audit log**
 
 ```bash
-TOKEN=$(curl -s -X POST http://localhost:3000/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"email":"admin@mydomain.com","password":"my-password"}' \
-  | jq -r '.accessToken')
-
-echo $TOKEN
-```
-
-> Set the token as the shell variable `$TOKEN` — all commands below use this variable.
-
----
-
-## 3. Manage users
-
-### List all users
-
-```bash
-curl -s http://localhost:3000/api/v1/admin/mailboxes \
-  -H "Authorization: Bearer $TOKEN" | jq '.users[] | {email, displayName, role, usedBytes}'
-```
-
-### Find a specific user
-
-```bash
-curl -s "http://localhost:3000/api/v1/admin/mailboxes?search=john.doe" \
-  -H "Authorization: Bearer $TOKEN" | jq
-```
-
-### Create a new user
-
-```bash
-curl -s -X POST http://localhost:3000/api/v1/admin/mailboxes \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "email": "john.doe@mydomain.com",
-    "displayName": "John Doe",
-    "password": "secure-password",
-    "quotaBytes": 10737418240
-  }' | jq
-```
-
-> `quotaBytes`: 1 GB = 1073741824, 5 GB = 5368709120, 10 GB = 10737418240
-
-### Change a user's password
-
-```bash
-# Look up the user ID first
-USER_ID=$(curl -s "http://localhost:3000/api/v1/admin/mailboxes?search=john.doe" \
-  -H "Authorization: Bearer $TOKEN" | jq -r '.users[0].id')
-
-curl -s -X PUT "http://localhost:3000/api/v1/admin/mailboxes/$USER_ID" \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"password": "new-password"}' | jq
-```
-
-### Change a user's quota
-
-```bash
-curl -s -X PUT "http://localhost:3000/api/v1/admin/mailboxes/$USER_ID" \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"quotaBytes": 21474836480}' | jq   # 20 GB
-```
-
-### Change a user's role
-
-```bash
-# Available roles:
-# USER | HELP_DESK | RECIPIENT_MANAGEMENT | COMPLIANCE_MANAGEMENT
-# HYGIENE_MANAGEMENT | SERVER_MANAGEMENT | VIEW_ONLY_ORG | ORGANIZATION_MANAGEMENT
-
-curl -s -X PUT "http://localhost:3000/api/v1/admin/mailboxes/$USER_ID" \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"role": "ORGANIZATION_MANAGEMENT"}' | jq
-```
-
-### Delete a user
-
-```bash
-curl -s -X DELETE "http://localhost:3000/api/v1/admin/mailboxes/$USER_ID" \
-  -H "Authorization: Bearer $TOKEN" | jq
-```
-
-### Provision a mailbox manually (create folders)
-
-```bash
-curl -s -X POST "http://localhost:3000/api/v1/admin/mailboxes/$USER_ID/provision" \
-  -H "Authorization: Bearer $TOKEN" | jq
-```
-
-### Recalculate the quota of all users
-
-```bash
-curl -s -X POST http://localhost:3000/api/v1/admin/mailboxes/recalculate-all-quotas \
-  -H "Authorization: Bearer $TOKEN" | jq
-```
-
----
-
-## 4. Manage domains
-
-### List all domains
-
-```bash
-curl -s http://localhost:3000/api/v1/admin/domains \
-  -H "Authorization: Bearer $TOKEN" | jq '.[] | {name, primary, active}'
-```
-
-### Add a new domain
-
-```bash
-curl -s -X POST http://localhost:3000/api/v1/admin/domains \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"name": "newdomain.com"}' | jq
-```
-
-### Get the DKIM record (for the DNS entry)
-
-```bash
-DOMAIN_ID=$(curl -s http://localhost:3000/api/v1/admin/domains \
-  -H "Authorization: Bearer $TOKEN" | jq -r '.[0].id')
-
-curl -s "http://localhost:3000/api/v1/admin/domains/$DOMAIN_ID/dkim-record" \
-  -H "Authorization: Bearer $TOKEN" | jq
-```
-
----
-
-## 5. Queues (SMTP queue)
-
-The SMTP queue uses **BullMQ v5**. Queue name: `smtp-outbound` (no colon — BullMQ v5 forbids colons in queue names).
-
-### Queue overview (count per state)
-
-```bash
-curl -s http://localhost:3000/api/v1/admin/queues \
-  -H "Authorization: Bearer $TOKEN" | jq '.[] | {name, count}'
-```
-
-### Show messages in the outbound queue
-
-```bash
-# Outbound queue (active jobs)
-curl -s "http://localhost:3000/api/v1/admin/queues/smtp-outbound/jobs?limit=20" \
-  -H "Authorization: Bearer $TOKEN" \
-  | jq '.jobs[] | {index, from: .data.envelope.from, to: .data.envelope.to, subject: .data.subject}'
-
-# Failed jobs (dead letter)
-curl -s "http://localhost:3000/api/v1/admin/queues/smtp-outbound/jobs?state=failed&limit=20" \
-  -H "Authorization: Bearer $TOKEN" | jq
-```
-
-### Delete a single message from the queue
-
-```bash
-# Take the index from the job list
-curl -s -X DELETE "http://localhost:3000/api/v1/admin/queues/smtp-outbound/jobs/0" \
-  -H "Authorization: Bearer $TOKEN" | jq
-```
-
-### Flush the queue (delete all failed messages)
-
-```bash
-curl -s -X POST "http://localhost:3000/api/v1/admin/queues/smtp-outbound/flush" \
-  -H "Authorization: Bearer $TOKEN" | jq
-```
-
----
-
-## 6. Logs & diagnostics
-
-### Container logs (all services)
-
-```bash
-# Live stream
-docker logs -f coremail
-
-# Last 100 lines
-docker logs --tail 100 coremail
-
-# Error messages only
-docker logs coremail 2>&1 | grep -i "error\|fatal\|ERR"
-```
-
-### Logs of a specific service
-
-```bash
-# supervisord forwards all logs to stdout
-docker exec coremail supervisorctl tail -f smtp-server
-docker exec coremail supervisorctl tail -f imap-server
-docker exec coremail supervisorctl tail -f api-gateway
-```
-
-### Check network connections in the container
-
-```bash
-# Which ports are listening?
-docker exec coremail ss -tlnp
-
-# Active SMTP connections
-docker exec coremail ss -tnp | grep :25
-```
-
-### Audit log of the latest admin actions
-
-```bash
-curl -s "http://localhost:3000/api/v1/admin/audit-log?limit=20" \
-  -H "Authorization: Bearer $TOKEN" \
+curl -s -H "$AUTH" "$API/api/v1/admin/audit-log?limit=20" \
   | jq '.entries[] | {timestamp, actorEmail, action, targetName, success}'
 ```
 
-### Dashboard statistics
+## Logs
 
 ```bash
-curl -s http://localhost:3000/api/v1/admin/dashboard \
-  -H "Authorization: Bearer $TOKEN" | jq
+docker logs -f coremail                                   # all services, live
+docker logs --since 1h coremail 2>&1 | grep '"level":50'  # errors of the last hour
+docker logs -f coremail 2>&1 | grep '"service":"smtp'     # one service
 ```
 
----
-
-## 7. Message trace
-
-The message trace logs the complete path of every email through the CoreMail stack — from SMTP acceptance through spam/virus filtering to delivery or rejection.
-
-### Search messages
+## Mail tests
 
 ```bash
-# All filters are optional — combine as needed
-
-# Filter by sender
-curl -s "http://localhost:3000/api/v1/admin/message-trace?sender=sender@domain.com" \
-  -H "Authorization: Bearer $TOKEN" | jq
-
-# Filter by recipient
-curl -s "http://localhost:3000/api/v1/admin/message-trace?recipient=recipient@domain.com" \
-  -H "Authorization: Bearer $TOKEN" | jq
-
-# Filter by status (DELIVERED | REJECTED | SPAM | QUARANTINED | FAILED | DEFERRED)
-curl -s "http://localhost:3000/api/v1/admin/message-trace?status=REJECTED" \
-  -H "Authorization: Bearer $TOKEN" | jq
-
-# Narrow down the time range (ISO 8601)
-curl -s "http://localhost:3000/api/v1/admin/message-trace?from=2026-05-01T00:00:00Z&to=2026-05-20T23:59:59Z" \
-  -H "Authorization: Bearer $TOKEN" | jq
-
-# Combination: sender + status + time range
-curl -s "http://localhost:3000/api/v1/admin/message-trace?sender=sender@domain.com&status=DELIVERED&from=2026-05-01T00:00:00Z" \
-  -H "Authorization: Bearer $TOKEN" | jq '.messages[] | {timestamp, sender, recipient, subject, status, reason}'
-```
-
-### Available filter parameters
-
-| Parameter | Description | Example |
-|-----------|-------------|---------|
-| `sender` | Sender address (exact or partial match) | `sender=user@domain.com` |
-| `recipient` | Recipient address | `recipient=user@domain.com` |
-| `status` | Delivery status | `status=DELIVERED` |
-| `from` | Time range from (ISO 8601) | `from=2026-05-01T00:00:00Z` |
-| `to` | Time range to (ISO 8601) | `to=2026-05-31T23:59:59Z` |
-| `limit` | Maximum number of hits | `limit=100` |
-| `offset` | Pagination | `offset=100` |
-
-### CSV export
-
-```bash
-# Full export (all fields) as a CSV file
-curl -s "http://localhost:3000/api/v1/admin/message-trace/export?sender=sender@domain.com" \
-  -H "Authorization: Bearer $TOKEN" \
-  -o "message-trace-$(date +%Y%m%d).csv"
-
-# Export with a time range
-curl -s "http://localhost:3000/api/v1/admin/message-trace/export?from=2026-05-01T00:00:00Z&to=2026-05-31T23:59:59Z" \
-  -H "Authorization: Bearer $TOKEN" \
-  -o "message-trace-may-2026.csv"
-```
-
----
-
-## 8. Query the database directly
-
-```bash
-# Open a PostgreSQL shell
-docker exec -it coremail-postgres psql -U coremail -d coremail
-
-# Or run a single command
-docker exec coremail-postgres psql -U coremail -d coremail -c "<SQL>"
-```
-
-### Useful SQL queries
-
-```bash
-# All users with quota usage
-docker exec coremail-postgres psql -U coremail -d coremail -c \
-  "SELECT email, display_name, role, used_bytes/1024/1024 AS used_mb, quota_bytes/1024/1024 AS quota_mb FROM users ORDER BY used_bytes DESC;"
-
-# Number of mails per user
-docker exec coremail-postgres psql -U coremail -d coremail -c \
-  "SELECT u.email, COUNT(m.id) AS mails FROM users u LEFT JOIN mailboxes mb ON mb.user_id = u.id LEFT JOIN folders f ON f.mailbox_id = mb.id LEFT JOIN messages m ON m.folder_id = f.id GROUP BY u.email ORDER BY mails DESC;"
-
-# Largest attachments
-docker exec coremail-postgres psql -U coremail -d coremail -c \
-  "SELECT filename, size/1024 AS size_kb, mime_type FROM attachments ORDER BY size DESC LIMIT 20;"
-
-# All domains
-docker exec coremail-postgres psql -U coremail -d coremail -c \
-  "SELECT name, is_primary, active, created_at FROM domains;"
-
-# Last 20 audit log entries
-docker exec coremail-postgres psql -U coremail -d coremail -c \
-  "SELECT created_at, actor_email, action, target_name, success FROM audit_logs ORDER BY created_at DESC LIMIT 20;"
-```
-
----
-
-## 9. Query Redis
-
-```bash
-# Open the Redis CLI (password from .env)
-docker exec -it coremail-redis redis-cli -a "${REDIS_PASSWORD}"
-
-# Or run a single command
-docker exec coremail-redis redis-cli -a "${REDIS_PASSWORD}" <COMMAND>
-```
-
-### Useful Redis commands
-
-```bash
-# BullMQ queue lengths (queue name: smtp-outbound)
-# BullMQ v5 stores jobs under: bull:{queuename}:*
-docker exec coremail-redis redis-cli -a "${REDIS_PASSWORD}" \
-  KEYS "bull:smtp-outbound:*" | wc -l
-
-# Count waiting jobs
-docker exec coremail-redis redis-cli -a "${REDIS_PASSWORD}" \
-  LLEN "bull:smtp-outbound:wait"
-
-# Count failed jobs
-docker exec coremail-redis redis-cli -a "${REDIS_PASSWORD}" \
-  ZCARD "bull:smtp-outbound:failed"
-
-# Count active sessions
-docker exec coremail-redis redis-cli -a "${REDIS_PASSWORD}" KEYS "session:*" | wc -l
-
-# Count greylisting entries
-docker exec coremail-redis redis-cli -a "${REDIS_PASSWORD}" KEYS "grey:*" | wc -l
-
-# Show the greylisting whitelist
-docker exec coremail-redis redis-cli -a "${REDIS_PASSWORD}" KEYS "grey:white:*"
-
-# Redis memory usage
-docker exec coremail-redis redis-cli -a "${REDIS_PASSWORD}" INFO memory | grep used_memory_human
-```
-
----
-
-## 10. Test SMTP
-
-### Simple connection test (without tools)
-
-```bash
-# Tests whether port 25 responds
-docker exec coremail nc -z localhost 25 && echo "SMTP port 25: OK" || echo "SMTP port 25: FAILED"
-docker exec coremail nc -z localhost 587 && echo "SMTP port 587: OK" || echo "SMTP port 587: FAILED"
-docker exec coremail nc -z localhost 993 && echo "IMAP port 993: OK" || echo "IMAP port 993: FAILED"
-```
-
-### Test the SMTP handshake manually
-
-```bash
-# Connect to port 587 (submission)
+docker exec coremail sh -c 'for p in 25 465 587 143 993; do nc -z localhost $p && echo "$p open" || echo "$p CLOSED"; done'
 docker exec -it coremail openssl s_client -connect localhost:587 -starttls smtp
 ```
 
-### Send a test mail (with swaks — outside the container)
+## Database
+
+Read only; change data through the CLI or the admin panel. Column names are camelCase and need
+double quotes.
 
 ```bash
-# Install swaks: brew install swaks (macOS) or apt install swaks (Linux)
-swaks \
-  --to   recipient@external-domain.com \
-  --from sender@mydomain.com \
-  --server localhost \
-  --port 587 \
-  --tls \
-  --auth-user sender@mydomain.com \
-  --auth-password "password" \
-  --header "Subject: Test mail from CoreMail" \
-  --body "This test was delivered successfully."
-```
+docker exec -it coremail-postgres psql -U coremail -d coremail      # shell
 
-### Check DKIM signing (sent mail)
-
-```bash
-# Checks whether outbound mails are signed correctly
 docker exec coremail-postgres psql -U coremail -d coremail -c \
-  "SELECT dkim_selector, LEFT(dkim_private_key, 40) AS key_preview FROM domains WHERE is_primary = true;"
+  'SELECT email, role, "usedBytes"/1048576 AS used_mb, "quotaBytes"/1048576 AS quota_mb FROM users ORDER BY "usedBytes" DESC;'
+
+docker exec coremail-postgres psql -U coremail -d coremail -c \
+  'SELECT name, "primary", active, "createdAt" FROM domains;'
 ```
 
----
-
-## 11. Backup & restore
-
-### Create a database backup manually
+## Redis
 
 ```bash
-# PostgreSQL dump
-docker exec coremail-postgres pg_dump -U coremail coremail | gzip \
-  > coremail-db-$(date +%Y%m%d-%H%M).sql.gz
+docker exec -it coremail-redis sh -c 'redis-cli -a "$(cat /run/coremail/redis-password)" --no-auth-warning'
 
-echo "Backup created: coremail-db-$(date +%Y%m%d-%H%M).sql.gz"
+docker exec coremail-redis sh -c 'redis-cli -a "$(cat /run/coremail/redis-password)" --no-auth-warning LLEN bull:smtp-outbound:wait'
+docker exec coremail-redis sh -c 'redis-cli -a "$(cat /run/coremail/redis-password)" --no-auth-warning INFO memory' | grep used_memory_human
 ```
 
-### Restore a database backup
+With `REDIS_PASSWORD` set in `.env`, use that value.
+
+## Backup and restore
+
+What to back up: [docs/deploy.md → Backup](docs/deploy.md#backup). The built-in encrypted backups
+with schedules and restore are in the admin panel: [docs/backup.md](docs/backup.md).
 
 ```bash
-# Stop the stack, restore the data, restart the stack
-docker compose down
+docker exec coremail-postgres pg_dump -U coremail -Fc coremail > coremail-$(date +%F).dump
+```
 
-gunzip -c coremail-db-20260516-0200.sql.gz \
-  | docker exec -i coremail-postgres psql -U coremail -d coremail
+Restore — PostgreSQL keeps running, only CoreMail stops. This overwrites the current database:
 
+```bash
+docker compose stop coremail
+docker exec -i coremail-postgres pg_restore -U coremail -d coremail --clean --if-exists < coremail-<date>.dump
 docker compose up -d
 ```
 
-### List MinIO contents (attachments)
+## Update
 
-```bash
-# Install the MinIO client (mc): https://min.io/docs/minio/linux/reference/minio-mc.html
-mc alias set coremail http://localhost:9000 minioadmin "${MINIO_ROOT_PASSWORD}"
-mc ls coremail/mail-attachments
-mc du coremail/mail-attachments
-```
-
-### Trigger an admin backup via the API
-
-```bash
-curl -s -X POST http://localhost:3000/api/v1/admin/backup/trigger \
-  -H "Authorization: Bearer $TOKEN" | jq
-```
-
----
-
-## 12. Updates
-
-### Update to a new version
-
-```bash
-# 1. Pull new images
-docker compose pull
-
-# 2. Restart the stack (downtime < 30 seconds)
-docker compose up -d
-
-# 3. Check versions
-docker images | grep magpeek
-docker compose ps
-curl -s http://localhost:3000/healthz | jq
-```
-
-### Deploy a specific version
-
-```bash
-# Adjust the image line in docker-compose.yml:
-#   image: magpeek/coremail-app:3.17.8
-# Then:
-docker compose up -d --pull always
-```
-
-### Full reinstall (keep data)
-
-```bash
-# Remove old containers (volumes are kept!)
-docker compose down
-
-# Pull the latest images
-docker compose pull
-
-# Restart the stack
-docker compose up -d
-```
-
----
-
-## Cheat sheet
-
-```bash
-# Start / stop the stack
-docker compose up -d
-docker compose down
-
-# Health check
-curl -s http://localhost:3000/healthz | jq
-
-# Services in the container
-docker exec coremail supervisorctl status
-
-# Live logs
-docker logs -f coremail
-
-# Admin token
-TOKEN=$(curl -s -X POST http://localhost:3000/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"email":"ADMIN@DOMAIN","password":"PASSWORD"}' | jq -r '.accessToken')
-
-# Create a user
-curl -s -X POST http://localhost:3000/api/v1/admin/mailboxes \
-  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"email":"user@domain.com","displayName":"Name","password":"pw","quotaBytes":5368709120}' | jq
-
-# Queue status
-curl -s http://localhost:3000/api/v1/admin/queues -H "Authorization: Bearer $TOKEN" | jq
-
-# Message trace
-curl -s "http://localhost:3000/api/v1/admin/message-trace?sender=user@domain.com&status=REJECTED" \
-  -H "Authorization: Bearer $TOKEN" | jq '.messages[] | {timestamp, recipient, subject, reason}'
-
-# Database shell
-docker exec -it coremail-postgres psql -U coremail -d coremail
-
-# BullMQ queue length (smtp-outbound)
-docker exec coremail-redis redis-cli -a "${REDIS_PASSWORD}" LLEN "bull:smtp-outbound:wait"
-
-# Update
-docker compose pull && docker compose up -d
-```
+The Compose file names the version it installs. Steps: [docs/deploy.md → Update](docs/deploy.md#update).
