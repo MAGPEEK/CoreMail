@@ -11,6 +11,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+---
+
+## [12.8.6] — 2026-12-30 — Shorter side navigation in SMTP & Routing
+
 ### Changed
 
 - Admin panel, SMTP & Routing: the "References" links (greylisting, DNS records) in the side navigation are gone; both pages

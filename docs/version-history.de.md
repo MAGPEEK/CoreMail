@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v12.8.6** — Verwaltung: kürzere Seitennavigation bei SMTP & Routing ([Release Notes](releases/v12.8.6.md)).
 - **v12.8.5** — Sicherheit: Die Sperrliste gilt auch für WebSocket, Bibliotheken aktualisiert, Virenscanner mit weniger Speicher im Helm-Chart ([Release Notes](releases/v12.8.5.md)).
 - **v12.8.4** — Verwaltung: Das Dashboard zeigt zuerst die Mails von heute, gezählt ab Mitternacht ([Release Notes](releases/v12.8.4.md)).
 - **v12.8.3** — Webmail: Die S/MIME-Einstellungen erklären, wofür man welche Datei braucht ([Release Notes](releases/v12.8.3.md)).
