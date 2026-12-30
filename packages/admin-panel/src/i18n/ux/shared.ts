@@ -13,7 +13,6 @@ export const sharedUxDe = {
   hint_default:            'Standard',
   subnav_frequent:         'Häufig',
   subnav_advanced:         'Erweitert',
-  subnav_references:       'Verweise',
   list_capped_note:        'Es werden nur die ersten {n} Einträge angezeigt — bitte die Suche verwenden.',
 };
 
@@ -31,6 +30,5 @@ export const sharedUxEn: Record<keyof typeof sharedUxDe, string> = {
   hint_default:            'Default',
   subnav_frequent:         'Frequent',
   subnav_advanced:         'Advanced',
-  subnav_references:       'References',
   list_capped_note:        'Only the first {n} entries are shown — please use the search.',
 };

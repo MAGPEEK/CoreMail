@@ -30,7 +30,6 @@ export const smtpProtectionDe = {
   smx_nav_banner:               'SMTP-Banner',
   smx_nav_devicerelay:          'Geräte-Relay',
   smx_nav_greylisting:          'Greylisting',
-  smx_nav_dns:                  'DNS-Einträge',
 
   // ── SMTP: Verbindung ──────────────────────────────────────────────────────
   smx_conn_title:               'Verbindungseinstellungen',
@@ -294,7 +293,6 @@ export const smtpProtectionEn: Record<keyof typeof smtpProtectionDe, string> = {
   smx_nav_banner:               'SMTP banner',
   smx_nav_devicerelay:          'Device relay',
   smx_nav_greylisting:          'Greylisting',
-  smx_nav_dns:                  'DNS records',
 
   smx_conn_title:               'Connection settings',
   smx_conn_desc:                'Limits and timeouts for SMTP connections and messages',

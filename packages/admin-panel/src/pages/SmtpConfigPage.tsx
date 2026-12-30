@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  Terminal, Package, MessageSquare, Clock, Network, CheckCircle, Info, SendHorizonal,
+  Terminal, Package, MessageSquare, Network, CheckCircle, Info, SendHorizonal,
   Loader2, XCircle, Globe, GitFork, Printer, Gauge,
 } from 'lucide-react';
 import { api } from '../api/client.js';
@@ -64,8 +64,6 @@ interface SmtpSettings {
 }
 
 type Section = 'connection' | 'outgoing' | 'delivery' | 'sendrate' | 'esmtp' | 'banner' | 'devicerelay';
-/** Reference items of the sub-nav (links to the page where that setting lives). */
-type NavId = Section | 'ref-greylisting' | 'ref-dns';
 const SECTIONS: Section[] = ['connection', 'outgoing', 'delivery', 'sendrate', 'esmtp', 'banner', 'devicerelay'];
 const isSection = (v: string | null): v is Section => SECTIONS.includes(v as Section);
 
@@ -799,7 +797,7 @@ export function SmtpConfigPage() {
     onError: (e) => toast.error(errorMessage(e, t('smx_save_error'))),
   });
 
-  const groups: SubNavGroup<NavId>[] = [
+  const groups: SubNavGroup<Section>[] = [
     { label: t('subnav_frequent'), items: [
       { id: 'connection',  label: t('smx_nav_connection'),  icon: Network },
       { id: 'outgoing',    label: t('smx_nav_outgoing'),    icon: SendHorizonal },
@@ -812,14 +810,10 @@ export function SmtpConfigPage() {
       { id: 'banner',      label: t('smx_nav_banner'),      icon: MessageSquare },
       { id: 'devicerelay', label: t('smx_nav_devicerelay'), icon: Printer },
     ] },
-    { label: t('subnav_references'), items: [
-      { id: 'ref-greylisting', label: t('smx_nav_greylisting'), icon: Clock, to: '/protection?section=greylisting' },
-      { id: 'ref-dns',         label: t('smx_nav_dns'),         icon: Globe, to: '/domains' },
-    ] },
   ];
 
-  async function select(id: NavId) {
-    if (!isSection(id) || id === section) return;
+  async function select(id: Section) {
+    if (id === section) return;
     if (hasUnsaved() && !(await confirm({
       title: t('unsaved_switch_title'), message: t('unsaved_leave_message'), confirmLabel: t('unsaved_switch_confirm'),
     }))) return;
