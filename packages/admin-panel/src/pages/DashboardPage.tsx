@@ -652,8 +652,8 @@ export function DashboardPage() {
       <KpiCard
         icon={Mail}
         label={t('dash_kpi_messages')}
-        value={messages.total}
-        sub={`${fmtNum(messages.newDay)} ${t('dash_kpi_messages_today')} · ${fmtNum(messages.newWeek)} ${t('dash_kpi_messages_week')}`}
+        value={messages.newDay}
+        sub={`${fmtNum(messages.newWeek)} ${t('dash_kpi_messages_week')} · ${fmtNum(messages.total)} ${t('dash_kpi_messages_total')}`}
       />
     ),
     'kpi-storage': (

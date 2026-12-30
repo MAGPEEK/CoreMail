@@ -1,6 +1,6 @@
 // Mail certificates (S/MIME): page and mailbox section (merged in ../translations.ts).
 export const smimeDe = {
-  nav_smime:                     'E-Mail-Zertifikate (S/MIME)',
+  nav_smime:                     'S/MIME',
   mbox_tab_smime:                'E-Mail-Zertifikat',
   smime_server_note:             'Der Schlüssel liegt auf dem Mailserver. Der Server kann verschlüsselte Nachrichten lesen.',
   smime_no_ca:                   'Erstellen Sie eine Zertifizierungsstelle für Ihre Organisation. Jedes Postfach erhält dann ein Zertifikat zum Signieren und Verschlüsseln. Innerhalb der Organisation funktioniert das sofort. Personen außerhalb müssen zuerst das CA-Zertifikat importieren oder das Zertifikat eines Absenders annehmen.',
@@ -91,7 +91,7 @@ export const smimeDe = {
 };
 
 export const smimeEn: Record<keyof typeof smimeDe, string> = {
-  nav_smime:                     'Mail certificates (S/MIME)',
+  nav_smime:                     'S/MIME',
   mbox_tab_smime:                'Mail certificate',
   smime_server_note:             'The key is kept on the mail server. The server can read encrypted mail.',
   smime_no_ca:                   'Create a certificate authority for your organisation. Every mailbox then gets a certificate for signing and encrypting mail. Inside the organisation this works at once. People outside must import the CA certificate or accept a sender’s certificate first.',

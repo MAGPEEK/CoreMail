@@ -78,7 +78,7 @@ also refuse to encrypt before that. For this reason mail to the outside is not s
 
 ## For administrators
 
-Admin panel → Infrastructure → "Mail certificates (S/MIME)", and the tab "Mail certificate" of a mailbox or shared
+Admin panel → Infrastructure → "S/MIME", and the tab "Mail certificate" of a mailbox or shared
 mailbox. Roles: [rbac.md](rbac.md). Creating, renewing and deleting the CA and exporting keys need the role
 Organization Management and a sign-in with a second factor.
 

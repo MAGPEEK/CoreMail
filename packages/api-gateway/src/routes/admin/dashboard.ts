@@ -3,6 +3,7 @@ import { prisma } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { requireArea } from '../../middleware/auth.js';
 import { areaAccess } from '../../lib/rbac.js';
+import { isTimeZone } from '../../lib/user-preferences.js';
 import { withQueue, withTimeout } from './queues.js';
 import { scopeOf } from '../../middleware/admin-scope.js';
 import { domainIdWhere, domainRowWhere, isScoped } from '../../lib/admin-scope.js';
@@ -78,25 +79,36 @@ adminDashboardRouter.get('/version', async (_req: Request, res: Response) => {
 // Counting the whole messages table on every 30 s dashboard refresh loads the
 // database IMAP and delivery share: the figures are cached for 5 minutes.
 export const MESSAGE_STATS_TTL_MS = 5 * 60 * 1000;
-type MessageStats = [total: number, week: number, day: number, perDay: { day: Date; count: bigint }[]];
+export interface MessageStats { total: number; week: number; day: number; chart: { day: string; count: number }[] }
 let messageStatsCache: { at: number; value: Promise<MessageStats> } | null = null;
+
+/** Days start at midnight in the time zone of the global settings; an unknown zone counts in UTC. */
+async function readMessageStats(now: Date): Promise<MessageStats> {
+  const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+  const settings = await prisma.serverSettings.findUnique({ where: { id: 'singleton' }, select: { timezone: true } });
+  const zone = settings && isTimeZone(settings.timezone) ? settings.timezone : 'UTC';
+  const [total, week, perDay] = await Promise.all([
+    prisma.message.count({ where: { deletedAt: null } }),
+    prisma.message.count({ where: { deletedAt: null, date: { gte: sevenDaysAgo } } }),
+    prisma.$queryRaw<{ day: string; count: bigint }[]>`
+      SELECT to_char(date AT TIME ZONE 'UTC' AT TIME ZONE ${zone}::text, 'YYYY-MM-DD') AS day, COUNT(*)::bigint AS count
+      FROM "messages"
+      WHERE "deletedAt" IS NULL AND date >= ${sevenDaysAgo}
+      GROUP BY 1
+    `,
+  ]);
+  const counts = new Map(perDay.map((r) => [r.day, Number(r.count)]));
+  const today = Date.parse(new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(now)); // YYYY-MM-DD
+  const chart = [6, 5, 4, 3, 2, 1, 0].map((back) => {
+    const day = new Date(today - back * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    return { day: day.slice(5), count: counts.get(day) ?? 0 }; // MM-DD
+  });
+  return { total, week, day: chart[6]!.count, chart };
+}
 
 export function messageStats(now: Date): Promise<MessageStats> {
   if (messageStatsCache && now.getTime() - messageStatsCache.at < MESSAGE_STATS_TTL_MS) return messageStatsCache.value;
-  const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-  const value = Promise.all([
-    prisma.message.count({ where: { deletedAt: null } }),
-    prisma.message.count({ where: { deletedAt: null, date: { gte: sevenDaysAgo } } }),
-    prisma.message.count({ where: { deletedAt: null, date: { gte: new Date(now.getTime() - 24 * 60 * 60 * 1000) } } }),
-    // Messages per day (last 7 days) — grouped in PostgreSQL
-    prisma.$queryRaw<{ day: Date; count: bigint }[]>`
-      SELECT DATE_TRUNC('day', date) AS day, COUNT(*)::bigint AS count
-      FROM "messages"
-      WHERE "deletedAt" IS NULL AND date >= ${sevenDaysAgo}
-      GROUP BY DATE_TRUNC('day', date)
-      ORDER BY day ASC
-    `.catch(() => [] as { day: Date; count: bigint }[]),
-  ]);
+  const value = readMessageStats(now);
   const entry = { at: now.getTime(), value };
   messageStatsCache = entry;
   // a failed read is not cached
@@ -126,7 +138,7 @@ adminDashboardRouter.get('/', async (req: Request, res: Response) => {
       topStorageUsers,
       domainTotal,
       domainList,
-      [messageTotal, messageNewWeek, messageNewDay, mailsPerDay],
+      messages,
       groupTotal,
       sharedMailboxTotal,
       recentErrors,
@@ -215,22 +227,6 @@ adminDashboardRouter.get('/', async (req: Request, res: Response) => {
       getAppVersion(),
     ]);
 
-    // ── Normalize mails-per-day data ──────────────────────────────────────────
-    const dayMap = new Map<string, number>();
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(now.getTime() - i * 24 * 60 * 60 * 1000);
-      const key = d.toISOString().slice(0, 10);
-      dayMap.set(key, 0);
-    }
-    for (const row of mailsPerDay) {
-      const key = new Date(row.day).toISOString().slice(0, 10);
-      if (dayMap.has(key)) dayMap.set(key, Number(row.count));
-    }
-    const mailsChart = Array.from(dayMap.entries()).map(([day, count]) => ({
-      day: day.slice(5), // MM-DD
-      count,
-    }));
-
     // ── Total storage ─────────────────────────────────────────────────────────
     const totalUsedBytes  = Number(userStorageAgg._sum.usedBytes ?? 0);
 
@@ -283,10 +279,10 @@ adminDashboardRouter.get('/', async (req: Request, res: Response) => {
         })),
       },
       messages: {
-        total:      messageTotal,
-        newDay:     messageNewDay,
-        newWeek:    messageNewWeek,
-        mailsChart,
+        total:      messages.total,
+        newDay:     messages.day,
+        newWeek:    messages.week,
+        mailsChart: messages.chart,
       },
       storage: {
         totalUsedBytes,

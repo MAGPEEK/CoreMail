@@ -89,7 +89,7 @@ const db: Record<string, Row[]> = {
   taskListShare: [],
   notebookShare: [],
 };
-const settings = { id: 'singleton', requireMfaForAdmins: false, auditLogEnabled: true };
+const settings = { id: 'singleton', requireMfaForAdmins: false, auditLogEnabled: true, timezone: 'UTC' };
 
 const models: Record<string, Record<string, (...a: unknown[]) => unknown>> = Object.fromEntries(
   Object.entries(db).map(([name, rows]) => [name, memoryModel(rows)]),
@@ -661,12 +661,22 @@ test('a domain that still scopes an admin cannot be deleted', async () => {
 test('10.9.6 dashboard: the message-table statistics are cached for 5 minutes', async () => {
   let counts = 0;
   models['message']!['count'] = () => { counts++; return 7; };
-  const t0 = new Date('2026-12-01T10:00:00Z');
+  // 23:30 UTC is already the next day in Berlin
+  const t0 = new Date('2026-12-01T23:30:00Z');
+  settings.timezone = 'Europe/Berlin';
+  const zones: unknown[] = [];
+  models['$raw'] = { queryRaw: (_s, zone) => { zones.push(zone); return [{ day: '2026-12-01', count: 5n }, { day: '2026-12-02', count: 2n }]; } };
   const first = await messageStats(t0);
-  assert.deepEqual(first.slice(0, 3), [7, 7, 7]);
-  assert.equal(counts, 3);
+  assert.deepEqual([first.total, first.week, first.day], [7, 7, 2]);
+  assert.deepEqual(first.chart.map((d) => `${d.day}:${d.count}`), ['11-26:0', '11-27:0', '11-28:0', '11-29:0', '11-30:0', '12-01:5', '12-02:2']);
+  assert.equal(counts, 2);
   await messageStats(new Date(t0.getTime() + MESSAGE_STATS_TTL_MS - 1));
-  assert.equal(counts, 3, 'served from the cache');
-  await messageStats(new Date(t0.getTime() + MESSAGE_STATS_TTL_MS));
-  assert.equal(counts, 6, 'recounted after 5 minutes');
+  assert.equal(counts, 2, 'served from the cache');
+  settings.timezone = 'Nowhere/Unknown';
+  const later = await messageStats(new Date(t0.getTime() + MESSAGE_STATS_TTL_MS));
+  assert.equal(counts, 4, 'recounted after 5 minutes');
+  assert.equal(later.day, 5, 'an unknown zone counts in UTC');
+  assert.deepEqual(zones, ['Europe/Berlin', 'UTC']);
+  delete models['$raw'];
+  settings.timezone = 'UTC';
 });
