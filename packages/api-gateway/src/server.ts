@@ -106,6 +106,7 @@ import { startLegacyWebAuthnMigration } from '@coremail/storage/auth/webauthn';
 import { wellKnownWebauthn } from './lib/passkeys-well-known.js';
 import { startAttackProtection, connectGuard } from '@coremail/storage';
 import { createIpBlocklistGuard, upgradeBlocked } from './lib/ip-blocklist-guard.js';
+import { createJmapProxy } from './lib/jmap-proxy.js';
 import { dockerGatewayCandidates, ipVerifiedMark, trustProxyKind, trustProxyWarnings } from './lib/client-ip-trust.js';
 import { startAttackProtectionWorker } from './lib/attack-protection-worker.js';
 import { startReminderWorker } from './lib/reminder-worker.js';
@@ -283,24 +284,8 @@ app.use('/mapi', internalProxy(MAPI_URL));
 // v5.7.1: JMAP — toggle in BCP → Server → „JMAP" (jmap-server returns 404 when off).
 // WebSocket upgrades (/jmap/ws, RFC 8887) are forwarded to jmapProxy.upgrade in
 // start() on the HTTP server and in the TLS proxy.
-const jmapProxy = createProxyMiddleware({
-  target: JMAP_URL,
-  changeOrigin: true,
-  ws: true,
-  on: {
-    proxyReq: (proxyReq, req) => {
-      proxyReq.path = (req as express.Request).originalUrl;
-      setUpstreamForwardedFor(proxyReq, req);
-    },
-    // WebSocket upgrades (/jmap/ws) are raw IncomingMessages — same overwrite
-    proxyReqWs: (proxyReq, req) => { setUpstreamForwardedFor(proxyReq, req); },
-    error: (err, _req, res) => {
-      log.warn({ err, target: JMAP_URL }, 'JMAP proxy error');
-      if ('writeHead' in res && !('headersSent' in res && res.headersSent)) {
-        (res as express.Response).status(502).json({ error: 'Service temporarily unavailable' });
-      }
-    },
-  },
+const jmapProxy = createJmapProxy(JMAP_URL, setUpstreamForwardedFor, (err) => {
+  log.warn({ err, target: JMAP_URL }, 'JMAP proxy error');
 });
 export const jmapUpgrade = jmapProxy.upgrade;
 app.use('/jmap',             jmapProxy as express.RequestHandler);

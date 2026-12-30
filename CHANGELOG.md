@@ -13,6 +13,26 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [12.8.5] — 2026-12-30 — Block list also covers WebSocket, updated libraries
+
+### Added
+
+- Helm chart 5.9.0: `clamav.lowMemory` keeps the virus signatures in memory only once (about 1.1 GiB instead of 2.4 GiB at the
+  daily reload); `clamav.priorityClassName`.
+
+### Security
+
+- A blocked IP address could still reach the JMAP service through a WebSocket upgrade, and so could upgrades to other paths,
+  once the server had answered a JMAP request. A sign-in was still required.
+- Updated libraries with known advisories: http-proxy-middleware, DOMPurify, node-forge, mailparser, axios, bcrypt 6
+  (without the download tool and its `tar`).
+
+### Removed
+
+- Unused dependency `uuid` of the CalDAV server.
+
+---
+
 ## [12.8.4] — 2026-12-30 — Dashboard leads with the mails of today
 
 ### Changed

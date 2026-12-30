@@ -41,6 +41,9 @@ spec:
       {{- end }}
       securityContext:
         {{- toYaml $c.podSecurityContext | nindent 8 }}
+      {{- with $c.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
       containers:
         - name: clamav
           image: {{ include "coremail.image" (dict "image" $c.image "default" "stable") }}
@@ -57,10 +60,17 @@ spec:
                     -e 's|^\(NotifyClamd \)|#\1|' /etc/clamav/freshclam.conf > /tmp/freshclam-initial.conf
                 freshclam --foreground --stdout --config-file=/tmp/freshclam-initial.conf
               fi
+              {{- if $c.lowMemory }}
+              # lowMemory: never hold the signatures twice (reload, freshclam test load)
+              sed -E '/^(ConcurrentDatabaseReload|MaxThreads|MaxScanSize|MaxFileSize) /d' /etc/clamav/clamd.conf > /tmp/clamd.conf
+              printf '\nConcurrentDatabaseReload no\nMaxThreads 2\nMaxScanSize 200M\nMaxFileSize 50M\n' >> /tmp/clamd.conf
+              sed '/^TestDatabases /d' /etc/clamav/freshclam.conf > /tmp/freshclam.conf
+              printf '\nTestDatabases no\n' >> /tmp/freshclam.conf
+              {{- end }}
               if [ "${CLAMAV_NO_FRESHCLAMD:-false}" != "true" ]; then
-                freshclam --checks="${FRESHCLAM_CHECKS:-1}" --daemon --foreground --stdout &
+                freshclam --checks="${FRESHCLAM_CHECKS:-1}" --daemon --foreground --stdout{{ if $c.lowMemory }} --config-file=/tmp/freshclam.conf{{ end }} &
               fi
-              exec clamd --foreground
+              exec clamd --foreground{{ if $c.lowMemory }} --config-file=/tmp/clamd.conf{{ end }}
           env:
             - name: CLAMAV_NO_FRESHCLAMD
               value: "false"       # daily signature updates

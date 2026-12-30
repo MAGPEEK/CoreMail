@@ -1,6 +1,6 @@
 {
   "name": "@coremail/imap-server",
-  "version": "12.8.4",
+  "version": "12.8.5",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -20,7 +20,7 @@
     "@types/node": "^22.0.0",
     "tsx": "4.16.0",
     "typescript": "^5.5.0",
-    "node-forge": "^1.4.3",
+    "node-forge": "^1.5.0",
     "@types/node-forge": "^1.3.11"
   }
 }

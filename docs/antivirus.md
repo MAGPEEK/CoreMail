@@ -156,6 +156,11 @@ Start from the image's own file (`docker exec coremail-clamav cat /etc/clamav/cl
 change the options above and keep `TCPSocket 3310`. Then `docker compose up -d clamav`.
 The image needs at least 3 GiB RAM (4 GiB preferred).
 
+Kubernetes, small node: `clamav.lowMemory: true` in the Helm chart sets `ConcurrentDatabaseReload no`, `MaxThreads 2` and the
+two size limits above. Measured with 3.6 million signatures: 0.95 GiB in use, 1.05 GiB at the reload, so a limit of 1400 MiB
+is enough. Scans wait about a minute during the reload; with the scan timeout of 20 s, mail that arrives then follows the
+"scanner failure" setting.
+
 Helm: the chart runs the same image with the compiled defaults (`infra/k8s/templates/clamav.yaml`)
 and has no value for a custom `clamd.conf` yet. To change the limits, run your own clamd and
 point the chart at it with `clamav.enabled: false` + `clamav.external.host`.

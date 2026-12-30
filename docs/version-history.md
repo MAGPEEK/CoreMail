@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v12.8.5** — Security: the block list also covers WebSocket upgrades, updated libraries, virus scanner with less memory in the Helm chart ([release notes](releases/v12.8.5.md)).
 - **v12.8.4** — Admin panel: the dashboard leads with the mails of today, counted from midnight ([release notes](releases/v12.8.4.md)).
 - **v12.8.3** — Webmail: the S/MIME settings say what each file is for ([release notes](releases/v12.8.3.md)).
 - **v12.8.2** — Webmail: clearer message when a certificate for encryption is missing ([release notes](releases/v12.8.2.md)).

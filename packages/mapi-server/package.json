@@ -1,6 +1,6 @@
 {
   "name": "@coremail/mapi-server",
-  "version": "12.8.4",
+  "version": "12.8.5",
   "private": true,
   "type": "module",
   "main": "./dist/server.js",
