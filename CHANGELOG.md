@@ -22,8 +22,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Fixed
 
-- Dashboard: "today" counts from midnight in the time zone of the global settings instead of the last 24 hours, and the
-  chart of the last days uses the same days.
+- Dashboard: "today" counts from midnight in the time zone of the server settings (default Europe/Berlin) instead of the last
+  24 hours, and the chart of the last days uses the same days.
 
 ---
 

@@ -82,7 +82,7 @@ export const MESSAGE_STATS_TTL_MS = 5 * 60 * 1000;
 export interface MessageStats { total: number; week: number; day: number; chart: { day: string; count: number }[] }
 let messageStatsCache: { at: number; value: Promise<MessageStats> } | null = null;
 
-/** Days start at midnight in the time zone of the global settings; an unknown zone counts in UTC. */
+/** Days start at midnight in the time zone of the server settings; an unknown zone counts in UTC. */
 async function readMessageStats(now: Date): Promise<MessageStats> {
   const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
   const settings = await prisma.serverSettings.findUnique({ where: { id: 'singleton' }, select: { timezone: true } });
